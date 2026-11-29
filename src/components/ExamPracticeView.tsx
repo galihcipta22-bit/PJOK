@@ -327,19 +327,79 @@ export function ExamPracticeView({
       );
     };
 
+    // Baseline area for detecting mobile/tablet Split-Screen or Floating Window shrinks
+    let baselineArea = Math.max(1, window.innerWidth * window.innerHeight);
+
+    const handleViewportResize = () => {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      const currentArea = Math.max(1, w * h);
+      // Only lock when viewport area shrinks drastically (<65%) to avoid false triggers on normal Portrait/Landscape rotation
+      if (currentArea < baselineArea * 0.65) {
+        triggerPrivacyCurtain(
+          'Mode Split Screen atau jendela mengambang (Floating Window) pada HP/Tablet terdeteksi. Kembalikan tampilan ke Full Screen untuk melanjutkan ujian.'
+        );
+      } else if (currentArea > baselineArea) {
+        baselineArea = currentArea;
+      }
+    };
+
+    const handleMobileInterrupt = () => {
+      triggerPrivacyCurtain(
+        'Aplikasi berpindah ke latar belakang, bilah notifikasi/pusat kontrol dibuka, atau tangkapan layar sistem terdeteksi. Konten soal dikunci otomatis.'
+      );
+    };
+
+    const handleTouchGuard = (e: TouchEvent) => {
+      if (e.touches && e.touches.length >= 3) {
+        if (e.cancelable) e.preventDefault();
+        e.stopPropagation();
+        triggerPrivacyCurtain(
+          'Gestur 3 jari / tangkapan layar HP & Tablet terdeteksi dan diblokir.'
+        );
+        showSecurityWarning(
+          'Gestur screenshot multi-jari diblokir selama ujian aktif.'
+        );
+      } else if (e.touches && e.touches.length === 2) {
+        if (e.cancelable) e.preventDefault();
+        showSecurityWarning(
+          'Zoom atau gestur dua jari dinonaktifkan selama ujian.'
+        );
+      }
+    };
+
+    const handleGestureBlock = (e: Event) => {
+      if (e.cancelable) e.preventDefault();
+    };
+
+    const handleSelectionWipe = () => {
+      const sel = window.getSelection();
+      if (sel && sel.rangeCount > 0 && !sel.isCollapsed) {
+        sel.removeAllRanges();
+        showSecurityWarning('Menyeleksi atau menyalin teks soal tidak diizinkan.');
+      }
+    };
+
     const handleKeyGuard = (e: KeyboardEvent) => {
       const key = e.key.toLowerCase();
       const ctrlOrMeta = e.ctrlKey || e.metaKey;
+      const legacyKeyCode = (e as KeyboardEvent & { keyCode?: number }).keyCode;
 
-      // PrintScreen key
-      if (e.key === 'PrintScreen' || e.code === 'PrintScreen') {
+      // PrintScreen / SysRq / Android & iPad external keyboard Snapshot keys
+      if (
+        e.key === 'PrintScreen' ||
+        e.code === 'PrintScreen' ||
+        key === 'snapshot' ||
+        key === 'screencapture' ||
+        legacyKeyCode === 44
+      ) {
         e.preventDefault();
         e.stopPropagation();
         if (navigator.clipboard && navigator.clipboard.writeText) {
           void navigator.clipboard.writeText('').catch(() => {});
         }
         triggerPrivacyCurtain(
-          'Tangkapan layar (PrintScreen) diblokir selama ujian berlangsung.'
+          'Tangkapan layar (PrintScreen / Snapshot) diblokir selama ujian berlangsung.'
         );
         showSecurityWarning(
           'PrintScreen diblokir — soal tidak dapat di-screen capture.'
@@ -347,7 +407,7 @@ export function ExamPracticeView({
         return;
       }
 
-      // macOS screenshot shortcuts (Cmd+Shift+3 / 4 / 5 / 6) or Windows Snipping (Ctrl+Shift+S / Meta+Shift+S)
+      // macOS / iPadOS screenshot shortcuts (Cmd+Shift+3/4/5/6, Cmd+Ctrl+Shift+3/4) & Windows Snipping (Ctrl+Shift+S / Meta+Shift+S)
       if (
         (e.metaKey || e.ctrlKey) &&
         e.shiftKey &&
@@ -434,7 +494,7 @@ export function ExamPracticeView({
 
     const handleDocumentContextMenu = (ev: Event) => {
       ev.preventDefault();
-      showSecurityWarning('Klik kanan dinonaktifkan selama ujian berlangsung.');
+      showSecurityWarning('Klik kanan & tekan-tahan teks dinonaktifkan selama ujian.');
     };
 
     const handleDocumentDragStart = (ev: Event) => {
@@ -449,11 +509,31 @@ export function ExamPracticeView({
     document.addEventListener('fullscreenchange', handleFullscreenChange);
     document.addEventListener('webkitfullscreenchange', handleFullscreenChange);
     document.addEventListener('visibilitychange', handleVisibilityChange);
+    document.addEventListener('freeze', handleMobileInterrupt);
+    window.addEventListener('pagehide', handleMobileInterrupt);
     window.addEventListener('blur', handleWindowBlur);
+    window.addEventListener('resize', handleViewportResize);
     window.addEventListener('popstate', handlePopState);
     window.addEventListener('keydown', handleKeyGuard, true);
     window.addEventListener('keyup', handleKeyGuard, true);
     window.addEventListener('beforeprint', handleBeforePrint);
+    document.addEventListener('touchstart', handleTouchGuard, {
+      capture: true,
+      passive: false,
+    });
+    document.addEventListener('touchmove', handleTouchGuard, {
+      capture: true,
+      passive: false,
+    });
+    document.addEventListener('gesturestart', handleGestureBlock, {
+      capture: true,
+      passive: false,
+    });
+    document.addEventListener('gesturechange', handleGestureBlock, {
+      capture: true,
+      passive: false,
+    });
+    document.addEventListener('selectionchange', handleSelectionWipe);
     document.addEventListener('copy', handleDocumentCopy, true);
     document.addEventListener('cut', handleDocumentCopy, true);
     document.addEventListener('paste', handleDocumentCopy, true);
@@ -466,11 +546,19 @@ export function ExamPracticeView({
       document.removeEventListener('fullscreenchange', handleFullscreenChange);
       document.removeEventListener('webkitfullscreenchange', handleFullscreenChange);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
+      document.removeEventListener('freeze', handleMobileInterrupt);
+      window.removeEventListener('pagehide', handleMobileInterrupt);
       window.removeEventListener('blur', handleWindowBlur);
+      window.removeEventListener('resize', handleViewportResize);
       window.removeEventListener('popstate', handlePopState);
       window.removeEventListener('keydown', handleKeyGuard, true);
       window.removeEventListener('keyup', handleKeyGuard, true);
       window.removeEventListener('beforeprint', handleBeforePrint);
+      document.removeEventListener('touchstart', handleTouchGuard, true);
+      document.removeEventListener('touchmove', handleTouchGuard, true);
+      document.removeEventListener('gesturestart', handleGestureBlock, true);
+      document.removeEventListener('gesturechange', handleGestureBlock, true);
+      document.removeEventListener('selectionchange', handleSelectionWipe);
       document.removeEventListener('copy', handleDocumentCopy, true);
       document.removeEventListener('cut', handleDocumentCopy, true);
       document.removeEventListener('paste', handleDocumentCopy, true);

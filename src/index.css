@@ -40,6 +40,10 @@ body.exam-lock-active * {
   touch-action: manipulation;
 }
 
+.exam-protected-surface {
+  touch-action: pan-y !important;
+}
+
 body.exam-lock-active {
   overflow: hidden !important;
   overscroll-behavior: none !important;
