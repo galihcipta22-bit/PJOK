@@ -19,10 +19,13 @@ import type {
   AdminDashboardPayload,
   AdminStudentSummary,
   AttendanceRecord,
+  ExamQuestion,
+  ExamSettings,
   GradeRecord,
   MaterialCode,
   MaterialDefinition,
   NotificationRecord,
+  PublicExamPayload,
   PublicOverviewResponse,
   SchoolSettings,
   StudentPortalPayload,
@@ -49,6 +52,12 @@ import {
   reconcileAllGradesConsistency,
   stripSeedDefaultAttendance,
 } from '../utils/athleteAnalytics.ts';
+import {
+  DEFAULT_EXAM_QUESTIONS,
+  DEFAULT_EXAM_SETTINGS,
+  normalizeExamQuestionList,
+  normalizeExamSettings,
+} from '../utils/examBank.ts';
 import { buildAutoGradeDescription } from '../utils/gradeDescription.ts';
 import {
   OperationType,
@@ -1093,6 +1102,118 @@ export function subscribePublicOverviewFromCloud(
   };
 }
 
+export async function getPublicExamFromCloud(): Promise<PublicExamPayload | null> {
+  try {
+    const snap = await getDoc(doc(db, 'public_exam', 'main'));
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    return {
+      settings: normalizeExamSettings(data.settings as Partial<ExamSettings>),
+      questions: normalizeExamQuestionList(
+        data.questions as ExamQuestion[] | undefined
+      ),
+    };
+  } catch (err) {
+    console.warn('Cloud public exam fallback:', err);
+    return null;
+  }
+}
+
+export function subscribePublicExamFromCloud(
+  onUpdate: (exam: PublicExamPayload) => void
+): Unsubscribe {
+  return onSnapshot(
+    doc(db, 'public_exam', 'main'),
+    (snap) => {
+      if (!snap.exists()) return;
+      const data = snap.data();
+      onUpdate({
+        settings: normalizeExamSettings(data.settings as Partial<ExamSettings>),
+        questions: normalizeExamQuestionList(
+          data.questions as ExamQuestion[] | undefined
+        ),
+      });
+    },
+    (error) => {
+      console.warn('Public exam live subscription warning:', error.message);
+    }
+  );
+}
+
+function sanitizeExamPayloadForCloud(params: {
+  examSettings?: ExamSettings;
+  examQuestions?: ExamQuestion[];
+}): { settings: ExamSettings; questions: ExamQuestion[] } {
+  const settings = normalizeExamSettings(
+    params.examSettings ?? DEFAULT_EXAM_SETTINGS
+  );
+  const questions = normalizeExamQuestionList(
+    params.examQuestions ?? DEFAULT_EXAM_QUESTIONS
+  )
+    .slice(0, 500)
+    .map((q) => {
+      const cleaned: ExamQuestion = {
+        id: sanitizeFirestoreId(q.id, 'exq'),
+        question: q.question.slice(0, 800),
+        options: [
+          (q.options[0] ?? '').slice(0, 320),
+          (q.options[1] ?? '').slice(0, 320),
+          (q.options[2] ?? '').slice(0, 320),
+          (q.options[3] ?? '').slice(0, 320),
+        ],
+        correctIndex: q.correctIndex,
+        topic: (q.topic || 'Umum PJOK').slice(0, 80),
+        ...(q.explanation ? { explanation: q.explanation.slice(0, 500) } : {}),
+        ...(q.updatedAt ? { updatedAt: q.updatedAt.slice(0, 64) } : {}),
+      };
+      return stripUndefined(
+        cleaned as unknown as Record<string, unknown>
+      ) as unknown as ExamQuestion;
+    });
+  return sanitizeForFirestore({ settings, questions }) as {
+    settings: ExamSettings;
+    questions: ExamQuestion[];
+  };
+}
+
+async function upsertPublicExamDoc(params: {
+  ownerUid: string;
+  examSettings?: ExamSettings;
+  examQuestions?: ExamQuestion[];
+}): Promise<{ settings: ExamSettings; questions: ExamQuestion[] }> {
+  const { ownerUid, examSettings, examQuestions } = params;
+  const cleanExam = sanitizeExamPayloadForCloud({ examSettings, examQuestions });
+  const examRef = doc(db, 'public_exam', 'main');
+  try {
+    const existingSnap = await getDoc(examRef);
+    if (existingSnap.exists()) {
+      const existingData = existingSnap.data();
+      if (
+        !stableEqual(existingData.settings, cleanExam.settings) ||
+        !stableEqual(existingData.questions, cleanExam.questions)
+      ) {
+        await updateDoc(examRef, {
+          settings: cleanExam.settings,
+          questions: cleanExam.questions,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } else {
+      await setDoc(examRef, {
+        id: 'main',
+        settings: cleanExam.settings,
+        questions: cleanExam.questions,
+        ownerUid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'public_exam/main');
+  }
+  return cleanExam;
+}
+
 export async function getStudentReportFromCloudByNis(
   nis: string
 ): Promise<StudentPortalPayload | null> {
@@ -1931,10 +2052,37 @@ export async function syncConfigAndOverviewToCloud(
       classKkm,
     });
 
+    const syncedExam = await upsertPublicExamDoc({
+      ownerUid,
+      examSettings: payload.examSettings,
+      examQuestions: payload.examQuestions,
+    });
+
     return {
       ...payload,
       settings: cleanSettings,
       classKkm,
+      examSettings: syncedExam.settings,
+      examQuestions: syncedExam.questions,
+    };
+  });
+}
+
+export async function syncExamBankToCloud(
+  payload: AdminDashboardPayload
+): Promise<AdminDashboardPayload> {
+  return enqueueCloudSync(async () => {
+    const user = auth.currentUser;
+    if (!user || !isFirebaseAdminReady()) return payload;
+    const syncedExam = await upsertPublicExamDoc({
+      ownerUid: user.uid,
+      examSettings: payload.examSettings,
+      examQuestions: payload.examQuestions,
+    });
+    return {
+      ...payload,
+      examSettings: syncedExam.settings,
+      examQuestions: syncedExam.questions,
     };
   });
 }
@@ -2752,6 +2900,13 @@ async function syncFullDatabaseToCloudInternal(
     classKkm,
   });
 
+  // 9. Update /public_exam/main for public practice exam without login
+  const syncedExam = await upsertPublicExamDoc({
+    ownerUid,
+    examSettings: payload.examSettings,
+    examQuestions: payload.examQuestions,
+  });
+
   return {
     ...payload,
     settings: cleanSettings,
@@ -2760,6 +2915,8 @@ async function syncFullDatabaseToCloudInternal(
     attendance: cleanAtt,
     notifications: cleanNotifs,
     classKkm,
+    examSettings: syncedExam.settings,
+    examQuestions: syncedExam.questions,
   };
 }
 
@@ -3198,6 +3355,52 @@ export async function loadAdminDashboardFromCloud(
         : a.className.localeCompare(b.className)
     );
 
+  let cloudExamSnapData: {
+    settings?: ExamSettings;
+    questions?: ExamQuestion[];
+  } | null = null;
+  let cloudExamDocMissing = false;
+  try {
+    const examSnap = await getDoc(doc(db, 'public_exam', 'main'));
+    if (examSnap.exists()) {
+      const data = examSnap.data();
+      cloudExamSnapData = {
+        settings: normalizeExamSettings(data.settings as Partial<ExamSettings>),
+        questions: normalizeExamQuestionList(
+          data.questions as ExamQuestion[] | undefined
+        ),
+      };
+    } else {
+      cloudExamDocMissing = true;
+    }
+  } catch (examErr) {
+    console.warn('Public exam cloud read skipped:', examErr);
+  }
+
+  const effectiveExamSettings = normalizeExamSettings(
+    cloudExamSnapData?.settings ??
+      fallbackPayload?.examSettings ??
+      DEFAULT_EXAM_SETTINGS
+  );
+  const effectiveExamQuestions = normalizeExamQuestionList(
+    cloudExamSnapData?.questions ??
+      fallbackPayload?.examQuestions ??
+      DEFAULT_EXAM_QUESTIONS
+  );
+  const localExamDiffers =
+    Boolean(options?.forcePushAfterMerge && fallbackPayload?.examSettings) &&
+    Boolean(
+      cloudExamSnapData &&
+        (!stableEqual(
+          cloudExamSnapData.settings,
+          normalizeExamSettings(fallbackPayload!.examSettings)
+        ) ||
+          !stableEqual(
+            cloudExamSnapData.questions,
+            normalizeExamQuestionList(fallbackPayload!.examQuestions)
+          ))
+    );
+
   const loadedPayload: AdminDashboardPayload = {
     settings,
     students,
@@ -3209,10 +3412,16 @@ export async function loadAdminDashboardFromCloud(
     semesterKkm,
     classKkm,
     availableMaterials,
+    examSettings: localExamDiffers
+      ? normalizeExamSettings(fallbackPayload?.examSettings)
+      : effectiveExamSettings,
+    examQuestions: localExamDiffers
+      ? normalizeExamQuestionList(fallbackPayload?.examQuestions)
+      : effectiveExamQuestions,
     defaultSnapshotInfo: fallbackPayload?.defaultSnapshotInfo,
   };
 
-  let needsSnapshotHeal = false;
+  let needsSnapshotHeal = cloudExamDocMissing || localExamDiffers;
   const alreadyWillAutoSync =
     rawTeacherNip === LEGACY_TEACHER_NIP ||
     legacyMaterialsDetected ||

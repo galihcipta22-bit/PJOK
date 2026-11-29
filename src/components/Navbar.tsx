@@ -7,6 +7,8 @@ interface NavbarProps {
   schoolName: string;
   role: 'public' | 'student' | 'admin';
   userName?: string;
+  publicView?: 'dashboard' | 'exam';
+  onSelectPublicView?: (view: 'dashboard' | 'exam') => void;
   onOpenLogin: () => void;
   onLogout: () => void;
   onNavigateSection: (sectionId: string) => void;
@@ -17,6 +19,8 @@ export function Navbar({
   schoolName,
   role,
   userName,
+  publicView = 'dashboard',
+  onSelectPublicView,
   onOpenLogin,
   onLogout,
   onNavigateSection,
@@ -89,6 +93,22 @@ export function Navbar({
             >
               Portal NISN
             </button>
+            {onSelectPublicView && (
+              <button
+                type="button"
+                onClick={() => {
+                  onSelectPublicView('exam');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                className={`whitespace-nowrap shrink-0 rounded-lg px-3 py-1.5 text-sm font-semibold transition-colors ${
+                  publicView === 'exam'
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                }`}
+              >
+                Latihan Soal
+              </button>
+            )}
           </nav>
         ) : (
           <div className="hidden items-center gap-2 text-sm text-slate-600 md:flex">

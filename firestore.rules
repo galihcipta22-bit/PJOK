@@ -220,6 +220,23 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidPublicExamDoc(data) {
+      return data.keys().hasAll(['id', 'settings', 'questions', 'ownerUid', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'settings', 'questions', 'ownerUid', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.settings is map &&
+        data.settings.keys().hasAll(['title', 'questionCount', 'durationMinutes', 'isPublished']) &&
+        data.settings.title is string && data.settings.title.size() >= 1 && data.settings.title.size() <= 160 &&
+        data.settings.questionCount is number && data.settings.questionCount >= 1 && data.settings.questionCount <= 500 &&
+        data.settings.durationMinutes is number && data.settings.durationMinutes >= 1 && data.settings.durationMinutes <= 300 &&
+        data.settings.isPublished is bool &&
+        data.questions is list && data.questions.size() <= 500 &&
+        isValidId(data.ownerUid) &&
+        data.ownerUid == request.auth.uid &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // Collection 1: /admins/{uid}
     match /admins/{uid} {
       allow get: if isValidId(uid) && isVerifiedUser() && (request.auth.uid == uid || isAdmin());
@@ -428,6 +445,27 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly(['payload', 'updatedAt']);
       allow delete: if isValidId(reportId) && isAdmin();
+    }
+
+    // Collection 10: /public_exam/{docId} (Non-PII public practice exam settings & question bank; no unauthenticated list)
+    match /public_exam/{docId} {
+      allow get: if isValidId(docId);
+      allow list: if isAdmin() && resource.data.ownerUid == request.auth.uid;
+      allow create: if isValidId(docId) &&
+        isAdmin() &&
+        isValidPublicExamDoc(incoming()) &&
+        incoming().id == docId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(docId) &&
+        isAdmin() &&
+        isValidPublicExamDoc(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['settings', 'questions', 'updatedAt']);
+      allow delete: if isValidId(docId) && isAdmin();
     }
   }
 }

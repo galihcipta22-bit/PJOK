@@ -6,6 +6,7 @@ import {
   type GradeMutationUpdate,
 } from './components/AdminDashboard.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
+import { ExamPracticeView } from './components/ExamPracticeView.tsx';
 import { Footer } from './components/Footer.tsx';
 import { LoginModal } from './components/LoginModal.tsx';
 import { Navbar } from './components/Navbar.tsx';
@@ -17,6 +18,7 @@ import {
   AUTHORIZED_ADMIN_EMAIL,
   CLOUD_ADMIN_TOKEN,
   formatCloudSyncWarning,
+  getPublicExamFromCloud,
   getPublicOverviewFromCloud,
   getStudentReportFromCloudByNis,
   isCloudAdminToken,
@@ -24,11 +26,13 @@ import {
   loadAdminDashboardFromCloud,
   signInAdminWithGoogle,
   signOutFirebase,
+  subscribePublicExamFromCloud,
   subscribePublicOverviewFromCloud,
   subscribeStudentReportFromCloudByNis,
   syncAdminCloudBidirectional,
   syncAttendanceDeltaToCloud,
   syncConfigAndOverviewToCloud,
+  syncExamBankToCloud,
   syncFullDatabaseToCloud,
   syncGradeDeltaToCloud,
   syncStudentsDeltaToCloud,
@@ -36,6 +40,7 @@ import {
 import { auth } from './lib/firebase.ts';
 import type {
   AdminDashboardPayload,
+  PublicExamPayload,
   PublicOverviewResponse,
   SchoolSettings,
   StudentPortalPayload,
@@ -45,6 +50,12 @@ import {
   computeFutStats,
   pickFresherStudentPayload,
 } from './utils/athleteAnalytics.ts';
+import {
+  DEFAULT_EXAM_QUESTIONS,
+  DEFAULT_EXAM_SETTINGS,
+  normalizeExamQuestionList,
+  normalizeExamSettings,
+} from './utils/examBank.ts';
 
 const PENDING_CLOUD_SYNC_KEY = 'pjok_pending_cloud_sync';
 
@@ -109,12 +120,20 @@ export default function App() {
   const [loginOpen, setLoginOpen] = useState(false);
   const [loginTab, setLoginTab] = useState<'student' | 'admin'>('student');
 
+  const [publicView, setPublicView] = useState<'dashboard' | 'exam'>(
+    'dashboard'
+  );
   const [selectedClass, setSelectedClass] = useState('Semua Kelas');
   const [selectedSemester, setSelectedSemester] = useState('Ganjil 2026/2027');
   const [publicData, setPublicData] = useState<PublicOverviewResponse | null>(
     null
   );
   const [publicLoading, setPublicLoading] = useState(true);
+  const [publicExam, setPublicExam] = useState<PublicExamPayload>({
+    settings: DEFAULT_EXAM_SETTINGS,
+    questions: DEFAULT_EXAM_QUESTIONS,
+  });
+  const [publicExamLoading, setPublicExamLoading] = useState(true);
 
   const [studentData, setStudentData] = useState<StudentPortalPayload | null>(
     null
@@ -204,6 +223,29 @@ export default function App() {
     },
     []
   );
+
+  const fetchPublicExam = useCallback(async () => {
+    setPublicExamLoading(true);
+    try {
+      const cloudExam = await getPublicExamFromCloud();
+      if (cloudExam) {
+        setPublicExam(cloudExam);
+        return;
+      }
+      const apiRes =
+        await tryJsonApiFetch<PublicExamPayload>('/api/public/exam');
+      if (apiRes.reachable && apiRes.ok) {
+        setPublicExam({
+          settings: normalizeExamSettings(apiRes.data.settings),
+          questions: normalizeExamQuestionList(apiRes.data.questions),
+        });
+      }
+    } catch (err) {
+      console.warn('Public exam fetch failed:', err);
+    } finally {
+      setPublicExamLoading(false);
+    }
+  }, []);
 
   const fetchStudentPortal = useCallback(async (authToken: string) => {
     setAuthLoading(true);
@@ -328,6 +370,8 @@ export default function App() {
                   synced = await syncAttendanceDeltaToCloud(serverPayload);
                 } else if (effectiveSyncScope === 'students') {
                   synced = await syncStudentsDeltaToCloud(serverPayload);
+                } else if (effectiveSyncScope === 'exam') {
+                  synced = await syncExamBankToCloud(serverPayload);
                 } else {
                   synced = await syncFullDatabaseToCloud(serverPayload);
                 }
@@ -346,6 +390,7 @@ export default function App() {
                   );
                   setAdminData(syncedWithDefault);
                   void fetchPublicOverview(selectedClass, selectedSemester);
+                  void fetchPublicExam();
                 }
               } else {
                 const cloudPayload =
@@ -407,6 +452,8 @@ export default function App() {
               loadedCloud = await syncAttendanceDeltaToCloud(existingPayload);
             } else if (syncScope === 'students') {
               loadedCloud = await syncStudentsDeltaToCloud(existingPayload);
+            } else if (syncScope === 'exam') {
+              loadedCloud = await syncExamBankToCloud(existingPayload);
             } else {
               loadedCloud = await syncFullDatabaseToCloud(existingPayload);
             }
@@ -418,6 +465,7 @@ export default function App() {
             clearPendingCloudSync();
             setAdminData(loadedCloud);
             void fetchPublicOverview(selectedClass, selectedSemester);
+            void fetchPublicExam();
           } else {
             setAdminLoadError(
               'Database Cloud Firestore belum memiliki data portal. Pastikan sudah melakukan sinkronisasi dari portal utama atau klik Muat Ulang.'
@@ -445,8 +493,12 @@ export default function App() {
   }, [fetchPublicOverview, selectedClass, selectedSemester]);
 
   useEffect(() => {
+    void fetchPublicExam();
+  }, [fetchPublicExam]);
+
+  useEffect(() => {
     if (role !== 'public') return;
-    return subscribePublicOverviewFromCloud(
+    const unsubOverview = subscribePublicOverviewFromCloud(
       selectedClass,
       selectedSemester,
       (overview) => {
@@ -454,6 +506,14 @@ export default function App() {
         setPublicLoading(false);
       }
     );
+    const unsubExam = subscribePublicExamFromCloud((exam) => {
+      setPublicExam(exam);
+      setPublicExamLoading(false);
+    });
+    return () => {
+      unsubOverview();
+      unsubExam();
+    };
   }, [role, selectedClass, selectedSemester]);
 
   useEffect(() => {
@@ -634,7 +694,7 @@ export default function App() {
   const handleCommitCloudPayload = useCallback(
     async (
       nextPayload: AdminDashboardPayload,
-      scope: 'config' | 'attendance' | 'students' | 'full' = 'full'
+      scope: 'config' | 'attendance' | 'students' | 'exam' | 'full' = 'full'
     ): Promise<{ cloudSynced: boolean; warning?: string }> => {
       adminDataRef.current = nextPayload;
       setAdminData(nextPayload);
@@ -647,12 +707,15 @@ export default function App() {
             await syncAttendanceDeltaToCloud(nextPayload);
           } else if (scope === 'students') {
             await syncStudentsDeltaToCloud(nextPayload);
+          } else if (scope === 'exam') {
+            await syncExamBankToCloud(nextPayload);
           } else {
             await syncFullDatabaseToCloud(nextPayload);
           }
           clearPendingCloudSync();
           setAdminCloudWarning(null);
           void fetchPublicOverview(selectedClass, selectedSemester);
+          void fetchPublicExam();
           return { cloudSynced: true };
         } catch (err) {
           markPendingCloudSync();
@@ -669,7 +732,7 @@ export default function App() {
       setAdminCloudWarning(offlineWarn);
       return { cloudSynced: false, warning: offlineWarn };
     },
-    [fetchPublicOverview, selectedClass, selectedSemester]
+    [fetchPublicOverview, fetchPublicExam, selectedClass, selectedSemester]
   );
 
   function handleAdminLoginSuccess(newToken: string) {
@@ -685,11 +748,13 @@ export default function App() {
     sessionStorage.removeItem('pjok_token');
     sessionStorage.removeItem('pjok_student_nis');
     setRole('public');
+    setPublicView('dashboard');
     setToken('');
     setStudentData(null);
     setAdminData(null);
     void signOutFirebase();
     void fetchPublicOverview(selectedClass, selectedSemester);
+    void fetchPublicExam();
   }
 
   async function handleConnectCloud(): Promise<void> {
@@ -701,17 +766,27 @@ export default function App() {
     }
     await fetchAdminDashboard(activeToken, 'sync');
     await fetchPublicOverview(selectedClass, selectedSemester);
+    await fetchPublicExam();
   }
 
   function handleNavigateSection(sectionId: string) {
-    if (sectionId === 'top') {
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+    const scrollTarget = () => {
+      if (sectionId === 'top') {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+      const el = document.getElementById(sectionId);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    };
+
+    if (role === 'public' && publicView !== 'dashboard') {
+      setPublicView('dashboard');
+      window.setTimeout(scrollTarget, 60);
       return;
     }
-    const el = document.getElementById(sectionId);
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
+    scrollTarget();
   }
 
   const activeSettings =
@@ -743,6 +818,8 @@ export default function App() {
           schoolName={activeSettings.schoolName}
           role={role}
           userName={activeUserName}
+          publicView={publicView}
+          onSelectPublicView={setPublicView}
           onOpenLogin={() => {
             setLoginTab('student');
             setLoginOpen(true);
@@ -752,20 +829,43 @@ export default function App() {
         />
 
         <div className="flex-1">
-          {role === 'public' && (
-            <PublicDashboard
-              data={publicData}
-              loading={publicLoading}
-              selectedClass={selectedClass}
-              selectedSemester={selectedSemester}
-              onChangeClass={setSelectedClass}
-              onChangeSemester={setSelectedSemester}
-              onOpenLogin={(tab = 'student') => {
-                setLoginTab(tab);
-                setLoginOpen(true);
-              }}
-            />
-          )}
+          {role === 'public' &&
+            (publicView === 'exam' ? (
+              <ExamPracticeView
+                examData={publicExam}
+                loading={publicExamLoading}
+                schoolName={activeSettings.schoolName}
+                teacherName={activeSettings.teacherName}
+                onBackToDashboard={() => {
+                  setPublicView('dashboard');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+              />
+            ) : (
+              <PublicDashboard
+                data={publicData}
+                loading={publicLoading}
+                selectedClass={selectedClass}
+                selectedSemester={selectedSemester}
+                onChangeClass={setSelectedClass}
+                onChangeSemester={setSelectedSemester}
+                onOpenLogin={(tab = 'student') => {
+                  setLoginTab(tab);
+                  setLoginOpen(true);
+                }}
+                onOpenExam={() => {
+                  setPublicView('exam');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                examSummary={{
+                  title: publicExam.settings.title,
+                  questionCount: publicExam.settings.questionCount,
+                  durationMinutes: publicExam.settings.durationMinutes,
+                  totalBank: publicExam.questions.length,
+                  isPublished: publicExam.settings.isPublished,
+                }}
+              />
+            ))}
 
           {role === 'student' && (
             <>

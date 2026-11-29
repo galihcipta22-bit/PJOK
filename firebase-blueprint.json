@@ -339,6 +339,28 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "PublicExamDoc": {
+      "title": "PublicExamDoc",
+      "description": "Publicly accessible PJOK practice exam configuration and question bank (non-PII)",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "settings": { "type": "object" },
+        "questions": { "type": "array" },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "settings", "questions", "ownerUid", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -377,6 +399,10 @@
     "/student_reports/{reportId}": {
       "schema": { "$ref": "#/entities/StudentReport" },
       "description": "Hashed-NIS non-PII student report cards for cross-device student access"
+    },
+    "/public_exam/{docId}": {
+      "schema": { "$ref": "#/entities/PublicExamDoc" },
+      "description": "Non-PII practice exam settings and question bank for public practice attempts"
     }
   }
 }

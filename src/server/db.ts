@@ -6,6 +6,8 @@ import type {
   AttendanceRecord,
   AttendanceStatus,
   DefaultSnapshotInfo,
+  ExamQuestion,
+  ExamSettings,
   GradeRecord,
   MaterialCode,
   MaterialDefinition,
@@ -30,6 +32,12 @@ import {
   reconcileAllGradesConsistency,
   stripSeedDefaultAttendance,
 } from '../utils/athleteAnalytics.ts';
+import {
+  DEFAULT_EXAM_QUESTIONS,
+  DEFAULT_EXAM_SETTINGS,
+  normalizeExamQuestionList,
+  normalizeExamSettings,
+} from '../utils/examBank.ts';
 import { buildAutoGradeDescription } from '../utils/gradeDescription.ts';
 
 export interface StoredStudent extends StudentRecord {
@@ -52,6 +60,8 @@ export interface DatabaseState {
   grades: GradeRecord[];
   attendance: AttendanceRecord[];
   notifications: NotificationRecord[];
+  examSettings?: ExamSettings;
+  examQuestions?: ExamQuestion[];
 }
 
 export const DEFAULT_KKM = 78;
@@ -229,6 +239,27 @@ function applyDbMigrations(dbState: DatabaseState): boolean {
     dbState.notifications.length > MAX_STORED_NOTIFICATIONS
   ) {
     dbState.notifications = pruneNotifications(dbState.notifications);
+    needsMigration = true;
+  }
+  if (!dbState.examSettings || typeof dbState.examSettings !== 'object') {
+    dbState.examSettings = { ...DEFAULT_EXAM_SETTINGS };
+    needsMigration = true;
+  } else {
+    const normalizedExamCfg = normalizeExamSettings(dbState.examSettings);
+    if (
+      normalizedExamCfg.questionCount !== dbState.examSettings.questionCount ||
+      normalizedExamCfg.durationMinutes !== dbState.examSettings.durationMinutes ||
+      normalizedExamCfg.title !== dbState.examSettings.title
+    ) {
+      dbState.examSettings = normalizedExamCfg;
+      needsMigration = true;
+    }
+  }
+  if (!Array.isArray(dbState.examQuestions) || dbState.examQuestions.length === 0) {
+    dbState.examQuestions = DEFAULT_EXAM_QUESTIONS.map((q) => ({
+      ...q,
+      options: [...q.options] as [string, string, string, string],
+    }));
     needsMigration = true;
   }
   return needsMigration;
@@ -718,6 +749,11 @@ function createSeedDatabase(): DatabaseState {
     grades,
     attendance,
     notifications,
+    examSettings: { ...DEFAULT_EXAM_SETTINGS },
+    examQuestions: DEFAULT_EXAM_QUESTIONS.map((q) => ({
+      ...q,
+      options: [...q.options] as [string, string, string, string],
+    })),
   };
 }
 
@@ -923,6 +959,14 @@ export function getSemesterKkmMap(db: DatabaseState): Record<string, number> {
 
 export function getClassKkmMap(db: DatabaseState): Record<string, number> {
   return normalizeClassKkmMap(db.classKkm);
+}
+
+export function getExamSettings(db: DatabaseState): ExamSettings {
+  return normalizeExamSettings(db.examSettings);
+}
+
+export function getExamQuestions(db: DatabaseState): ExamQuestion[] {
+  return normalizeExamQuestionList(db.examQuestions);
 }
 
 export async function dispatchWhatsappGateway(

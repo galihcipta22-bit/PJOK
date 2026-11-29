@@ -4,6 +4,8 @@ import type {
   AttendanceMethod,
   AttendanceRecord,
   AttendanceStatus,
+  ExamQuestion,
+  ExamSettings,
   GradeRecord,
   MaterialCode,
   MaterialDefinition,
@@ -11,6 +13,12 @@ import type {
   SchoolSettings,
   StudentRecord,
 } from '../types.ts';
+import {
+  DEFAULT_EXAM_QUESTIONS,
+  DEFAULT_EXAM_SETTINGS,
+  normalizeExamQuestionList,
+  normalizeExamSettings,
+} from '../utils/examBank.ts';
 import {
   DEFAULT_CLASS_KKM,
   PJOK_MATERIALS,
@@ -1754,3 +1762,295 @@ export function applyResetDefaultCurriculumCloudLocal(
     students: nextStudents,
   };
 }
+
+export function applySaveExamSettingsCloudLocal(
+  payload: AdminDashboardPayload,
+  partialSettings: Partial<ExamSettings>
+): { nextPayload: AdminDashboardPayload; settings: ExamSettings } {
+  const currentSettings = normalizeExamSettings(
+    payload.examSettings ?? DEFAULT_EXAM_SETTINGS
+  );
+  const nextSettings = normalizeExamSettings({
+    ...currentSettings,
+    ...partialSettings,
+  });
+  return {
+    settings: nextSettings,
+    nextPayload: {
+      ...payload,
+      examSettings: nextSettings,
+    },
+  };
+}
+
+export function applySaveExamQuestionCloudLocal(
+  payload: AdminDashboardPayload,
+  input: {
+    id?: string;
+    question?: string;
+    options?: string[];
+    correctIndex?: number;
+    topic?: string;
+    explanation?: string;
+  }
+):
+  | {
+      ok: true;
+      nextPayload: AdminDashboardPayload;
+      question: ExamQuestion;
+      questions: ExamQuestion[];
+    }
+  | { ok: false; error: string } {
+  const questionText = String(input.question ?? '').trim();
+  const rawOptions = Array.isArray(input.options) ? input.options : [];
+  const options: [string, string, string, string] = [
+    String(rawOptions[0] ?? '').trim(),
+    String(rawOptions[1] ?? '').trim(),
+    String(rawOptions[2] ?? '').trim(),
+    String(rawOptions[3] ?? '').trim(),
+  ];
+  if (!questionText) {
+    return { ok: false, error: 'Teks pertanyaan wajib diisi.' };
+  }
+  if (options.some((opt) => !opt)) {
+    return {
+      ok: false,
+      error: 'Semua 4 pilihan jawaban (A, B, C, D) wajib diisi.',
+    };
+  }
+  const rawCorrect = Number(input.correctIndex);
+  if (!Number.isInteger(rawCorrect) || rawCorrect < 0 || rawCorrect > 3) {
+    return {
+      ok: false,
+      error: 'Kunci jawaban benar harus dipilih antara A, B, C, atau D.',
+    };
+  }
+  const cIdx: 0 | 1 | 2 | 3 =
+    rawCorrect === 1 || rawCorrect === 2 || rawCorrect === 3 ? rawCorrect : 0;
+
+  const currentBank = normalizeExamQuestionList(
+    payload.examQuestions ?? DEFAULT_EXAM_QUESTIONS
+  );
+  const targetId = String(input.id ?? '').trim();
+  const nowIso = new Date().toISOString();
+  const topic = String(input.topic ?? '').trim() || 'Umum PJOK';
+  const explanation = String(input.explanation ?? '').trim();
+
+  const existing = targetId
+    ? currentBank.find((q) => q.id === targetId)
+    : undefined;
+
+  let savedQuestion: ExamQuestion;
+  let nextQuestions: ExamQuestion[];
+
+  if (existing) {
+    savedQuestion = {
+      ...existing,
+      question: questionText,
+      options,
+      correctIndex: cIdx,
+      topic,
+      ...(explanation ? { explanation } : {}),
+      updatedAt: nowIso,
+    };
+    if (!explanation) {
+      delete savedQuestion.explanation;
+    }
+    nextQuestions = currentBank.map((q) =>
+      q.id === existing.id ? savedQuestion : q
+    );
+  } else {
+    if (currentBank.length >= 500) {
+      return {
+        ok: false,
+        error: 'Kapasitas bank soal mencapai batas maksimal (500 soal).',
+      };
+    }
+    savedQuestion = {
+      id:
+        targetId ||
+        `exq-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      question: questionText,
+      options,
+      correctIndex: cIdx,
+      topic,
+      ...(explanation ? { explanation } : {}),
+      updatedAt: nowIso,
+    };
+    nextQuestions = [...currentBank, savedQuestion];
+  }
+
+  return {
+    ok: true,
+    question: savedQuestion,
+    questions: nextQuestions,
+    nextPayload: {
+      ...payload,
+      examQuestions: nextQuestions,
+    },
+  };
+}
+
+export function applyDeleteExamQuestionCloudLocal(
+  payload: AdminDashboardPayload,
+  questionId: string
+):
+  | { ok: true; nextPayload: AdminDashboardPayload; questions: ExamQuestion[] }
+  | { ok: false; error: string } {
+  const currentBank = normalizeExamQuestionList(
+    payload.examQuestions ?? DEFAULT_EXAM_QUESTIONS
+  );
+  if (currentBank.length <= 1) {
+    return {
+      ok: false,
+      error: 'Minimal harus terdapat 1 soal di dalam bank soal latihan.',
+    };
+  }
+  const filtered = currentBank.filter((q) => q.id !== questionId);
+  if (filtered.length === currentBank.length) {
+    return { ok: false, error: 'Soal ujian tidak ditemukan.' };
+  }
+  return {
+    ok: true,
+    questions: filtered,
+    nextPayload: {
+      ...payload,
+      examQuestions: filtered,
+    },
+  };
+}
+
+export function applyImportExamQuestionsCloudLocal(
+  payload: AdminDashboardPayload,
+  rows: Array<{
+    id?: string;
+    topic?: string;
+    question?: string;
+    options?: string[];
+    optionA?: string;
+    optionB?: string;
+    optionC?: string;
+    optionD?: string;
+    correctIndex?: number;
+    explanation?: string;
+  }>,
+  mode: 'merge' | 'replace'
+):
+  | {
+      ok: true;
+      nextPayload: AdminDashboardPayload;
+      mode: 'merge' | 'replace';
+      createdCount: number;
+      updatedCount: number;
+      removedCount: number;
+      questions: ExamQuestion[];
+    }
+  | { ok: false; error: string } {
+  const normalizedRows = rows
+    .map((r) => {
+      const opts = Array.isArray(r.options) ? r.options : [];
+      const optA = String(opts[0] ?? r.optionA ?? '').trim();
+      const optB = String(opts[1] ?? r.optionB ?? '').trim();
+      const optC = String(opts[2] ?? r.optionC ?? '').trim();
+      const optD = String(opts[3] ?? r.optionD ?? '').trim();
+      const ci = Number(r.correctIndex);
+      const validCi: 0 | 1 | 2 | 3 =
+        ci === 1 || ci === 2 || ci === 3 ? ci : 0;
+      return {
+        id: String(r.id ?? '').trim(),
+        topic: String(r.topic ?? '').trim() || 'Umum PJOK',
+        question: String(r.question ?? '').trim(),
+        options: [optA, optB, optC, optD] as [string, string, string, string],
+        correctIndex: validCi,
+        valid:
+          String(r.question ?? '').trim().length > 0 &&
+          optA.length > 0 &&
+          optB.length > 0 &&
+          optC.length > 0 &&
+          optD.length > 0 &&
+          Number.isInteger(ci) &&
+          ci >= 0 &&
+          ci <= 3,
+        explanation: String(r.explanation ?? '').trim(),
+      };
+    })
+    .filter((r) => r.valid);
+
+  if (normalizedRows.length === 0) {
+    return {
+      ok: false,
+      error:
+        'Tidak ada baris soal ujian yang valid (wajib memiliki Pertanyaan, Opsi A-D, dan Jawaban Benar A/B/C/D).',
+    };
+  }
+
+  const importMode = mode === 'replace' ? 'replace' : 'merge';
+  const currentBank = normalizeExamQuestionList(
+    payload.examQuestions ?? DEFAULT_EXAM_QUESTIONS
+  );
+  const previousCount = currentBank.length;
+  const nowIso = new Date().toISOString();
+  const batchTs = Date.now();
+
+  let working: ExamQuestion[] =
+    importMode === 'replace' ? [] : currentBank.map((q) => ({ ...q }));
+  let createdCount = 0;
+  let updatedCount = 0;
+
+  normalizedRows.slice(0, 500).forEach((row, idx) => {
+    const qText = row.question;
+    const opts: [string, string, string, string] = [...row.options];
+    const cIdx: 0 | 1 | 2 | 3 = row.correctIndex;
+    const topic = row.topic;
+    const explanation = row.explanation;
+    const rawId = row.id;
+
+    const normText = qText.toLowerCase().replace(/\s+/g, ' ');
+    const existing = working.find(
+      (q) =>
+        (rawId && q.id === rawId) ||
+        q.question.toLowerCase().replace(/\s+/g, ' ') === normText
+    );
+
+    if (existing) {
+      existing.question = qText;
+      existing.options = opts;
+      existing.correctIndex = cIdx;
+      existing.topic = topic;
+      if (explanation) {
+        existing.explanation = explanation;
+      } else {
+        delete existing.explanation;
+      }
+      existing.updatedAt = nowIso;
+      updatedCount += 1;
+    } else if (working.length < 500) {
+      working.push({
+        id: rawId || `exq-imp-${batchTs}-${idx}`,
+        question: qText,
+        options: opts,
+        correctIndex: cIdx,
+        topic,
+        ...(explanation ? { explanation } : {}),
+        updatedAt: nowIso,
+      });
+      createdCount += 1;
+    }
+  });
+
+  working = normalizeExamQuestionList(working);
+
+  return {
+    ok: true,
+    mode: importMode,
+    createdCount,
+    updatedCount,
+    removedCount: importMode === 'replace' ? previousCount : 0,
+    questions: working,
+    nextPayload: {
+      ...payload,
+      examQuestions: working,
+    },
+  };
+}
+

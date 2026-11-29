@@ -207,6 +207,30 @@ export interface DefaultSnapshotInfo {
   source?: 'import' | 'manual' | 'cloud';
 }
 
+export interface ExamQuestion {
+  id: string;
+  question: string;
+  options: [string, string, string, string];
+  correctIndex: 0 | 1 | 2 | 3;
+  topic?: string;
+  explanation?: string;
+  updatedAt?: string;
+}
+
+export interface ExamSettings {
+  title: string;
+  description: string;
+  questionCount: number;
+  durationMinutes: number;
+  isPublished: boolean;
+}
+
+export interface PublicExamPayload {
+  settings: ExamSettings;
+  questions: ExamQuestion[];
+  updatedAt?: string;
+}
+
 export interface AdminDashboardPayload {
   settings: SchoolSettings;
   students: AdminStudentSummary[];
@@ -219,4 +243,6 @@ export interface AdminDashboardPayload {
   classKkm?: Record<string, number>;
   availableMaterials: { code: MaterialCode; name: string }[];
   defaultSnapshotInfo?: DefaultSnapshotInfo;
+  examSettings?: ExamSettings;
+  examQuestions?: ExamQuestion[];
 }

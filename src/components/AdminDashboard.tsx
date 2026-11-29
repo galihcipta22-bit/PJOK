@@ -6,6 +6,7 @@ import {
   Calendar,
   Camera,
   CheckCircle2,
+  ClipboardList,
   Clock,
   Cloud,
   CloudOff,
@@ -45,15 +46,19 @@ import {
 import {
   applyAttendanceScanCloudLocal,
   applyBatchGradesCloudLocal,
+  applyDeleteExamQuestionCloudLocal,
   applyDeleteMaterialCloudLocal,
   applyDeleteSemesterCloudLocal,
   applyDeleteStudentCloudLocal,
+  applyImportExamQuestionsCloudLocal,
   applyImportGradesCloudLocal,
   applyImportStudentsCloudLocal,
   applyLinkRfidCloudLocal,
   applyMarkAbsentCloudLocal,
   applyResetDefaultCurriculumCloudLocal,
   applySaveClassKkmCloudLocal,
+  applySaveExamQuestionCloudLocal,
+  applySaveExamSettingsCloudLocal,
   applySaveMaterialCloudLocal,
   applySaveSemesterCloudLocal,
   applySaveSettingsCloudLocal,
@@ -73,20 +78,32 @@ import type {
   AttendanceMethod,
   AttendanceStatus,
   DefaultSnapshotInfo,
+  ExamQuestion,
+  ExamSettings,
   GradeRecord,
   MaterialCode,
   NotificationRecord,
   SchoolSettings,
 } from '../types.ts';
 import {
+  downloadExamImportTemplate,
   downloadImportTemplate,
   downloadStudentImportTemplate,
+  exportExamQuestionsToFile,
   exportGradesToFile,
   exportStudentRecapToFile,
   exportStudentsToFile,
+  parseExamSpreadsheetFile,
   parseSpreadsheetFile,
   parseStudentSpreadsheetFile,
+  type ParsedExamImportRow,
 } from '../utils/excelHelper.ts';
+import {
+  DEFAULT_EXAM_QUESTIONS,
+  DEFAULT_EXAM_SETTINGS,
+  normalizeExamQuestionList,
+  normalizeExamSettings,
+} from '../utils/examBank.ts';
 import {
   analyzeTalent,
   computeFutStats,
@@ -121,6 +138,7 @@ export type AdminRefreshScope =
   | 'config'
   | 'attendance'
   | 'students'
+  | 'exam'
   | 'pull'
   | 'sync';
 
@@ -133,7 +151,7 @@ interface AdminDashboardProps {
   ) => Promise<{ cloudSynced: boolean; warning?: string }>;
   onCommitCloudPayload?: (
     nextPayload: AdminDashboardPayload,
-    scope?: 'config' | 'attendance' | 'students' | 'full'
+    scope?: 'config' | 'attendance' | 'students' | 'exam' | 'full'
   ) => Promise<{ cloudSynced: boolean; warning?: string }>;
   cloudConnected?: boolean;
   cloudWarning?: string | null;
@@ -147,6 +165,7 @@ type AdminTab =
   | 'curriculum'
   | 'attendance'
   | 'students'
+  | 'exam'
   | 'settings';
 
 type ImportMode = 'merge' | 'replace';
@@ -164,6 +183,12 @@ type PendingImportState =
       fileName: string;
       mode: ImportMode;
       rows: Awaited<ReturnType<typeof parseStudentSpreadsheetFile>>;
+    }
+  | {
+      target: 'exam';
+      fileName: string;
+      mode: ImportMode;
+      rows: ParsedExamImportRow[];
     };
 
 const MAX_CLOUD_MEDIA_CHARS = 360000;
@@ -264,8 +289,20 @@ export function AdminDashboard({
     semesterKkm,
     classKkm: rawClassKkm,
     availableMaterials,
+    examSettings: rawExamSettings,
+    examQuestions: rawExamQuestions,
     defaultSnapshotInfo,
   } = payload;
+
+  const examSettings = useMemo(
+    () => normalizeExamSettings(rawExamSettings ?? DEFAULT_EXAM_SETTINGS),
+    [rawExamSettings]
+  );
+
+  const examQuestions = useMemo(
+    () => normalizeExamQuestionList(rawExamQuestions ?? DEFAULT_EXAM_QUESTIONS),
+    [rawExamQuestions]
+  );
 
   const classKkm = useMemo(
     () => normalizeClassKkmMap(rawClassKkm),
@@ -452,6 +489,37 @@ export function AdminDashboard({
   const [savingSettings, setSavingSettings] = useState(false);
   const [cloudActionBusy, setCloudActionBusy] = useState(false);
 
+  // Exam Practice & Question Bank State
+  const [draftExamSettings, setDraftExamSettings] =
+    useState<ExamSettings>(examSettings);
+  const [savingExamSettings, setSavingExamSettings] = useState(false);
+  const [editingExamQuestion, setEditingExamQuestion] = useState<{
+    id?: string;
+    topic: string;
+    question: string;
+    optionA: string;
+    optionB: string;
+    optionC: string;
+    optionD: string;
+    correctIndex: number;
+    explanation: string;
+  }>({
+    topic: 'Sepak Bola',
+    question: '',
+    optionA: '',
+    optionB: '',
+    optionC: '',
+    optionD: '',
+    correctIndex: 0,
+    explanation: '',
+  });
+  const [savingExamQuestion, setSavingExamQuestion] = useState(false);
+  const [examSearch, setExamSearch] = useState('');
+  const [examImportMode, setExamImportMode] = useState<ImportMode>('merge');
+  const [confirmDeleteExamId, setConfirmDeleteExamId] = useState<string | null>(
+    null
+  );
+
   // Import Mode & Confirmation Modal State
   const [gradeImportMode, setGradeImportMode] = useState<ImportMode>('merge');
   const [setImportAsDefault, setSetImportAsDefault] = useState<boolean>(true);
@@ -476,6 +544,10 @@ export function AdminDashboard({
   useEffect(() => {
     setDraftSettings(settings);
   }, [settings]);
+
+  useEffect(() => {
+    setDraftExamSettings(examSettings);
+  }, [examSettings]);
 
   useEffect(() => {
     setDraftClassKkm({
@@ -1549,6 +1621,69 @@ export function AdminDashboard({
           type: 'success',
           text: summaryMsg,
         });
+        return;
+      } else if (pendingImport.target === 'exam') {
+        const apiRes = await tryJsonApiFetchWithRetry<{
+          mode?: ImportMode;
+          createdCount?: number;
+          updatedCount?: number;
+          removedCount?: number;
+          totalCount?: number;
+          error?: string;
+        }>(
+          '/api/admin/exam/questions/import',
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({
+              rows: pendingImport.rows,
+              mode: pendingImport.mode,
+            }),
+          },
+          isCloudAdminToken(token)
+        );
+
+        if (apiRes.reachable) {
+          if (!apiRes.ok) {
+            setFeedbackBanner({
+              type: 'error',
+              text: apiRes.data.error || 'Gagal mengimpor file bank soal ujian.',
+            });
+            return;
+          }
+          const summaryMsg =
+            apiRes.data.mode === 'replace'
+              ? `Replace bank soal selesai: ${apiRes.data.removedCount ?? 0} soal lama diganti dengan ${apiRes.data.createdCount ?? 0} soal baru (Total bank: ${apiRes.data.totalCount ?? 0} soal).`
+              : `Import bank soal selesai: ${apiRes.data.createdCount ?? 0} soal baru ditambahkan, ${apiRes.data.updatedCount ?? 0} soal diperbarui (Total bank: ${apiRes.data.totalCount ?? 0} soal).`;
+          setPendingImport(null);
+          await onRefresh('exam');
+          setFeedbackBanner({ type: 'success', text: summaryMsg });
+          return;
+        }
+
+        const localRes = applyImportExamQuestionsCloudLocal(
+          payload,
+          pendingImport.rows,
+          pendingImport.mode
+        );
+        if (!localRes.ok) {
+          setFeedbackBanner({ type: 'error', text: localRes.error });
+          return;
+        }
+        setPendingImport(null);
+        if (onCommitCloudPayload) {
+          await onCommitCloudPayload(localRes.nextPayload, 'exam');
+        } else {
+          await onRefresh('exam');
+        }
+        const summaryMsg =
+          localRes.mode === 'replace'
+            ? `Replace bank soal ke Cloud selesai: ${localRes.removedCount} soal lama diganti dengan ${localRes.createdCount} soal baru (Total bank: ${localRes.questions.length} soal).`
+            : `Import bank soal ke Cloud selesai: ${localRes.createdCount} soal baru ditambahkan, ${localRes.updatedCount} soal diperbarui (Total bank: ${localRes.questions.length} soal).`;
+        setFeedbackBanner({ type: 'success', text: summaryMsg });
         return;
       } else {
         const apiRes = await tryJsonApiFetchWithRetry<{
@@ -2946,6 +3081,230 @@ export function AdminDashboard({
     }
   }
 
+  async function handleSaveExamSettings(e: FormEvent) {
+    e.preventDefault();
+    setSavingExamSettings(true);
+    setFeedbackBanner(null);
+    try {
+      const normalized = normalizeExamSettings(draftExamSettings);
+      const apiRes = await tryJsonApiFetchWithRetry<{ error?: string }>(
+        '/api/admin/exam/settings',
+        {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify(normalized),
+        },
+        isCloudAdminToken(token)
+      );
+
+      if (apiRes.reachable) {
+        if (!apiRes.ok) {
+          setFeedbackBanner({
+            type: 'error',
+            text:
+              apiRes.data.error || 'Gagal menyimpan pengaturan latihan ujian.',
+          });
+          return;
+        }
+        await onRefresh('exam');
+      } else {
+        const localRes = applySaveExamSettingsCloudLocal(payload, normalized);
+        if (onCommitCloudPayload) {
+          await onCommitCloudPayload(localRes.nextPayload, 'exam');
+        }
+      }
+
+      setFeedbackBanner({
+        type: 'success',
+        text: `Pengaturan Latihan Soal Ujian disimpan (${normalized.questionCount} soal muncul, ${normalized.durationMinutes} menit, ${normalized.isPublished ? 'Aktif untuk Publik' : 'Dinonaktifkan'})${isFirebaseAdminReady() ? ' & disinkronkan ke Cloud' : ''}.`,
+      });
+    } catch {
+      setFeedbackBanner({
+        type: 'error',
+        text: 'Gagal menyimpan pengaturan latihan ujian.',
+      });
+    } finally {
+      setSavingExamSettings(false);
+    }
+  }
+
+  async function handleSaveExamQuestion(e: FormEvent) {
+    e.preventDefault();
+    setSavingExamQuestion(true);
+    setFeedbackBanner(null);
+    try {
+      const reqBody = {
+        id: editingExamQuestion.id,
+        topic: editingExamQuestion.topic,
+        question: editingExamQuestion.question,
+        options: [
+          editingExamQuestion.optionA,
+          editingExamQuestion.optionB,
+          editingExamQuestion.optionC,
+          editingExamQuestion.optionD,
+        ],
+        correctIndex: editingExamQuestion.correctIndex,
+        explanation: editingExamQuestion.explanation,
+      };
+      const apiRes = await tryJsonApiFetchWithRetry<{ error?: string }>(
+        '/api/admin/exam/questions',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify(reqBody),
+        },
+        isCloudAdminToken(token)
+      );
+
+      if (apiRes.reachable) {
+        if (!apiRes.ok) {
+          setFeedbackBanner({
+            type: 'error',
+            text: apiRes.data.error || 'Gagal menyimpan soal ujian.',
+          });
+          return;
+        }
+        await onRefresh('exam');
+      } else {
+        const localRes = applySaveExamQuestionCloudLocal(payload, reqBody);
+        if (!localRes.ok) {
+          setFeedbackBanner({ type: 'error', text: localRes.error });
+          return;
+        }
+        if (onCommitCloudPayload) {
+          await onCommitCloudPayload(localRes.nextPayload, 'exam');
+        }
+      }
+
+      const wasEdit = Boolean(editingExamQuestion.id);
+      setEditingExamQuestion({
+        topic: editingExamQuestion.topic || 'Sepak Bola',
+        question: '',
+        optionA: '',
+        optionB: '',
+        optionC: '',
+        optionD: '',
+        correctIndex: 0,
+        explanation: '',
+      });
+      setFeedbackBanner({
+        type: 'success',
+        text: wasEdit
+          ? 'Soal ujian berhasil diperbarui dan disinkronkan.'
+          : 'Soal ujian baru berhasil ditambahkan ke bank soal.',
+      });
+    } catch {
+      setFeedbackBanner({
+        type: 'error',
+        text: 'Gagal menyimpan soal ujian.',
+      });
+    } finally {
+      setSavingExamQuestion(false);
+    }
+  }
+
+  async function handleDeleteExamQuestion(qId: string) {
+    setFeedbackBanner(null);
+    try {
+      const apiRes = await tryJsonApiFetchWithRetry<{ error?: string }>(
+        `/api/admin/exam/questions/${encodeURIComponent(qId)}`,
+        {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${token}` },
+        },
+        isCloudAdminToken(token)
+      );
+
+      if (apiRes.reachable) {
+        if (!apiRes.ok) {
+          setFeedbackBanner({
+            type: 'error',
+            text: apiRes.data.error || 'Gagal menghapus soal ujian.',
+          });
+          return;
+        }
+        await onRefresh('exam');
+      } else {
+        const localRes = applyDeleteExamQuestionCloudLocal(payload, qId);
+        if (!localRes.ok) {
+          setFeedbackBanner({ type: 'error', text: localRes.error });
+          return;
+        }
+        if (onCommitCloudPayload) {
+          await onCommitCloudPayload(localRes.nextPayload, 'exam');
+        }
+      }
+
+      if (editingExamQuestion.id === qId) {
+        setEditingExamQuestion({
+          topic: 'Sepak Bola',
+          question: '',
+          optionA: '',
+          optionB: '',
+          optionC: '',
+          optionD: '',
+          correctIndex: 0,
+          explanation: '',
+        });
+      }
+      setConfirmDeleteExamId(null);
+      setFeedbackBanner({
+        type: 'success',
+        text: 'Soal ujian dihapus dari bank soal dan disinkronkan.',
+      });
+    } catch {
+      setFeedbackBanner({
+        type: 'error',
+        text: 'Gagal menghapus soal ujian.',
+      });
+    }
+  }
+
+  async function handleImportExamSpreadsheet(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setFeedbackBanner(null);
+    try {
+      const parsedRows = await parseExamSpreadsheetFile(file);
+      const validRows = parsedRows.filter(
+        (r) =>
+          r.question.trim().length > 0 &&
+          r.options[0].trim().length > 0 &&
+          r.options[1].trim().length > 0 &&
+          r.options[2].trim().length > 0 &&
+          r.options[3].trim().length > 0 &&
+          r.correctIndex >= 0 &&
+          r.correctIndex <= 3
+      );
+      if (validRows.length === 0) {
+        setFeedbackBanner({
+          type: 'error',
+          text: 'Tidak ditemukan baris soal valid. Pastikan memiliki kolom Pertanyaan, Opsi_A, Opsi_B, Opsi_C, Opsi_D, dan Jawaban_Benar (A/B/C/D).',
+        });
+        return;
+      }
+      setPendingImport({
+        target: 'exam',
+        fileName: file.name,
+        mode: examImportMode,
+        rows: validRows,
+      });
+    } catch {
+      setFeedbackBanner({
+        type: 'error',
+        text: 'File bank soal gagal dibaca. Gunakan format Excel (.xlsx) atau CSV sesuai template.',
+      });
+    } finally {
+      e.target.value = '';
+    }
+  }
+
   async function handleSyncAllGrades() {
     setSyncingAllGrades(true);
     setFeedbackBanner(null);
@@ -3336,6 +3695,7 @@ export function AdminDashboard({
             { id: 'curriculum', label: 'Materi & Semester', icon: BookOpen },
             { id: 'attendance', label: 'Absensi QR & RFID', icon: QrCode },
             { id: 'students', label: 'Data Siswa & Foto', icon: Users },
+            { id: 'exam', label: 'Bank Soal Ujian', icon: ClipboardList },
             { id: 'settings', label: 'Pengaturan & Logo', icon: Settings },
           ] as const
         ).map((item) => {
@@ -6557,6 +6917,598 @@ export function AdminDashboard({
         </div>
       )}
 
+      {/* TAB 7: EXAM PRACTICE SETTINGS & EXCEL QUESTION BANK */}
+      {activeTab === 'exam' && (
+        <div className="mt-6 space-y-6">
+          {/* Top Row: Exam Settings + Excel Import/Export */}
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+            <form
+              onSubmit={handleSaveExamSettings}
+              className="space-y-4 rounded-2xl border border-slate-200 bg-white p-6 lg:col-span-7"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="font-display text-base font-bold text-slate-900">
+                    Pengaturan Menu Latihan Soal Ujian Publik
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Siapa saja bisa langsung mengerjakan tanpa login. Atur jumlah soal
+                    acak yang muncul & batas waktu ujian.
+                  </p>
+                </div>
+                <span className="rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 font-mono text-[11px] font-semibold text-emerald-800 tabular-nums">
+                  Bank Soal: {examQuestions.length} Soal
+                </span>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">
+                  Judul Latihan Soal Ujian
+                </label>
+                <input
+                  type="text"
+                  required
+                  maxLength={160}
+                  value={draftExamSettings.title}
+                  onChange={(e) =>
+                    setDraftExamSettings((prev) => ({
+                      ...prev,
+                      title: e.target.value,
+                    }))
+                  }
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">
+                  Deskripsi / Petunjuk Singkat Peserta
+                </label>
+                <textarea
+                  rows={2}
+                  maxLength={400}
+                  value={draftExamSettings.description}
+                  onChange={(e) =>
+                    setDraftExamSettings((prev) => ({
+                      ...prev,
+                      description: e.target.value,
+                    }))
+                  }
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700">
+                    Jumlah Soal Muncul per Peserta
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={500}
+                    required
+                    value={draftExamSettings.questionCount}
+                    onChange={(e) =>
+                      setDraftExamSettings((prev) => ({
+                        ...prev,
+                        questionCount: Math.max(
+                          1,
+                          Math.min(500, Math.round(Number(e.target.value) || 20))
+                        ),
+                      }))
+                    }
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs font-semibold text-slate-900"
+                  />
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Peserta menerima acak{' '}
+                    <strong className="font-mono text-slate-800">
+                      {Math.min(
+                        draftExamSettings.questionCount,
+                        Math.max(1, examQuestions.length)
+                      )}
+                    </strong>{' '}
+                    dari {examQuestions.length} soal tersedia.
+                  </p>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700">
+                    Durasi Waktu Ujian (Menit)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={300}
+                    required
+                    value={draftExamSettings.durationMinutes}
+                    onChange={(e) =>
+                      setDraftExamSettings((prev) => ({
+                        ...prev,
+                        durationMinutes: Math.max(
+                          1,
+                          Math.min(300, Math.round(Number(e.target.value) || 20))
+                        ),
+                      }))
+                    }
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs font-semibold text-slate-900"
+                  />
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Timer hitung mundur otomatis mengumpulkan saat 00:00.
+                  </p>
+                </div>
+              </div>
+
+              <label className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-800">
+                <input
+                  type="checkbox"
+                  checked={draftExamSettings.isPublished}
+                  onChange={(e) =>
+                    setDraftExamSettings((prev) => ({
+                      ...prev,
+                      isPublished: e.target.checked,
+                    }))
+                  }
+                  className="h-4 w-4 rounded border-slate-400 text-emerald-600 focus:ring-emerald-600"
+                />
+                <span>
+                  <strong>Aktifkan Menu Latihan Soal untuk Publik</strong> (Pengunjung
+                  dapat langsung mengerjakan tanpa login)
+                </span>
+              </label>
+
+              <button
+                type="submit"
+                disabled={savingExamSettings}
+                className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-5 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-emerald-700 disabled:opacity-60"
+              >
+                <Save className="h-4 w-4" />
+                <span>
+                  {savingExamSettings
+                    ? 'Menyimpan...'
+                    : 'Simpan Pengaturan Ujian'}
+                </span>
+              </button>
+            </form>
+
+            {/* Export & Import Excel/CSV Question Bank */}
+            <div className="flex flex-col justify-between space-y-4 rounded-2xl border border-slate-200 bg-white p-6 lg:col-span-5">
+              <div className="space-y-3">
+                <h2 className="font-display text-base font-bold text-slate-900">
+                  Export & Import Excel Bank Soal
+                </h2>
+                <p className="text-xs leading-relaxed text-slate-600">
+                  Anda dapat mengunggah lebih dari 20 soal (hingga 500 soal). Sistem
+                  otomatis mengacak dan menampilkan sejumlah{' '}
+                  <strong className="font-mono text-slate-900">
+                    {examSettings.questionCount} soal
+                  </strong>{' '}
+                  beserta posisi jawaban acak untuk setiap peserta.
+                </p>
+
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      exportExamQuestionsToFile(examQuestions, 'xlsx')
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-100"
+                  >
+                    <Download className="h-3.5 w-3.5 text-emerald-600" />
+                    <span>Export Excel (.xlsx)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      exportExamQuestionsToFile(examQuestions, 'csv')
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-100"
+                  >
+                    <Download className="h-3.5 w-3.5 text-slate-600" />
+                    <span>Export CSV</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => downloadExamImportTemplate()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+                  >
+                    <FileSpreadsheet className="h-3.5 w-3.5" />
+                    <span>Unduh Template (.xlsx)</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-3 border-t border-slate-100 pt-4">
+                <p className="text-xs font-semibold text-slate-800">
+                  Import Soal dari File Excel (.xlsx) / CSV
+                </p>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setExamImportMode('merge')}
+                    className={`rounded-lg border px-3 py-2 text-left text-[11px] font-semibold transition-colors ${
+                      examImportMode === 'merge'
+                        ? 'border-emerald-600 bg-emerald-50 text-emerald-900'
+                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    Tambah & Update
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setExamImportMode('replace')}
+                    className={`rounded-lg border px-3 py-2 text-left text-[11px] font-semibold transition-colors ${
+                      examImportMode === 'replace'
+                        ? 'border-red-600 bg-red-50 text-red-900'
+                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    Replace Semua Soal
+                  </button>
+                </div>
+
+                <label className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-emerald-400 bg-emerald-50/60 px-4 py-3 text-xs font-semibold text-emerald-800 transition-colors hover:bg-emerald-100">
+                  <Upload className="h-4 w-4" />
+                  <span>Pilih & Upload File Excel/CSV Soal</span>
+                  <input
+                    type="file"
+                    accept=".xlsx,.xls,.csv"
+                    onChange={handleImportExamSpreadsheet}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+            </div>
+          </div>
+
+          {/* Bottom Row: Manual Question Editor + Bank Question List */}
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+            <form
+              onSubmit={handleSaveExamQuestion}
+              className="space-y-3 rounded-2xl border border-slate-200 bg-white p-6 lg:col-span-5 lg:self-start"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="font-display text-base font-bold text-slate-900">
+                  {editingExamQuestion.id
+                    ? 'Edit Soal Ujian'
+                    : 'Tambah Soal Ujian Manual'}
+                </h2>
+                {editingExamQuestion.id && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setEditingExamQuestion({
+                        topic: 'Sepak Bola',
+                        question: '',
+                        optionA: '',
+                        optionB: '',
+                        optionC: '',
+                        optionD: '',
+                        correctIndex: 0,
+                        explanation: '',
+                      })
+                    }
+                    className="text-xs font-semibold text-slate-500 hover:text-slate-900"
+                  >
+                    Batal Edit
+                  </button>
+                )}
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">
+                  Materi / Topik Soal
+                </label>
+                <input
+                  type="text"
+                  maxLength={80}
+                  value={editingExamQuestion.topic}
+                  onChange={(e) =>
+                    setEditingExamQuestion((p) => ({
+                      ...p,
+                      topic: e.target.value,
+                    }))
+                  }
+                  placeholder="Contoh: Sepak Bola / Kebugaran Jasmani"
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">
+                  Teks Pertanyaan
+                </label>
+                <textarea
+                  rows={3}
+                  required
+                  maxLength={800}
+                  value={editingExamQuestion.question}
+                  onChange={(e) =>
+                    setEditingExamQuestion((p) => ({
+                      ...p,
+                      question: e.target.value,
+                    }))
+                  }
+                  placeholder="Tuliskan soal ujian PJOK..."
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700">
+                    Pilihan A
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={320}
+                    value={editingExamQuestion.optionA}
+                    onChange={(e) =>
+                      setEditingExamQuestion((p) => ({
+                        ...p,
+                        optionA: e.target.value,
+                      }))
+                    }
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700">
+                    Pilihan B
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={320}
+                    value={editingExamQuestion.optionB}
+                    onChange={(e) =>
+                      setEditingExamQuestion((p) => ({
+                        ...p,
+                        optionB: e.target.value,
+                      }))
+                    }
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700">
+                    Pilihan C
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={320}
+                    value={editingExamQuestion.optionC}
+                    onChange={(e) =>
+                      setEditingExamQuestion((p) => ({
+                        ...p,
+                        optionC: e.target.value,
+                      }))
+                    }
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700">
+                    Pilihan D
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={320}
+                    value={editingExamQuestion.optionD}
+                    onChange={(e) =>
+                      setEditingExamQuestion((p) => ({
+                        ...p,
+                        optionD: e.target.value,
+                      }))
+                    }
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">
+                  Kunci Jawaban Benar (Saat Tampil Acak Otomatis Mengikuti Teks
+                  Jawaban)
+                </label>
+                <select
+                  value={editingExamQuestion.correctIndex}
+                  onChange={(e) =>
+                    setEditingExamQuestion((p) => ({
+                      ...p,
+                      correctIndex: Number(e.target.value),
+                    }))
+                  }
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-900"
+                >
+                  <option value={0}>A (Pilihan A)</option>
+                  <option value={1}>B (Pilihan B)</option>
+                  <option value={2}>C (Pilihan C)</option>
+                  <option value={3}>D (Pilihan D)</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">
+                  Pembahasan Singkat (Opsional)
+                </label>
+                <input
+                  type="text"
+                  maxLength={500}
+                  value={editingExamQuestion.explanation}
+                  onChange={(e) =>
+                    setEditingExamQuestion((p) => ({
+                      ...p,
+                      explanation: e.target.value,
+                    }))
+                  }
+                  placeholder="Catatan/pembahasan guru..."
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={savingExamQuestion}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
+              >
+                <Plus className="h-4 w-4" />
+                <span>
+                  {savingExamQuestion
+                    ? 'Menyimpan...'
+                    : editingExamQuestion.id
+                      ? 'Simpan Perubahan Soal'
+                      : 'Tambah ke Bank Soal'}
+                </span>
+              </button>
+            </form>
+
+            {/* Question Bank Directory */}
+            <div className="rounded-2xl border border-slate-200 bg-white p-6 lg:col-span-7">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <h2 className="font-display text-base font-bold text-slate-900">
+                    Daftar Bank Soal Ujian ({examQuestions.length} Soal)
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Peserta menerima{' '}
+                    <strong className="font-mono text-slate-800">
+                      {Math.min(
+                        examSettings.questionCount,
+                        examQuestions.length
+                      )}
+                    </strong>{' '}
+                    soal acak dari daftar ini.
+                  </p>
+                </div>
+
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-400" />
+                  <input
+                    type="text"
+                    value={examSearch}
+                    onChange={(e) => setExamSearch(e.target.value)}
+                    placeholder="Cari pertanyaan / materi..."
+                    className="w-full rounded-lg border border-slate-300 pl-8 pr-3 py-1.5 text-xs sm:w-64"
+                  />
+                </div>
+              </div>
+
+              <div className="mt-4 max-h-[640px] space-y-3 overflow-y-auto pr-1">
+                {examQuestions
+                  .filter((q) => {
+                    const query = examSearch.trim().toLowerCase();
+                    if (!query) return true;
+                    return (
+                      q.question.toLowerCase().includes(query) ||
+                      (q.topic || '').toLowerCase().includes(query) ||
+                      q.options.some((o) => o.toLowerCase().includes(query))
+                    );
+                  })
+                  .map((q, idx) => (
+                    <div
+                      key={q.id}
+                      className="rounded-xl border border-slate-200 bg-slate-50/60 p-4"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="rounded bg-slate-900 px-2 py-0.5 font-mono text-[10px] font-bold text-white tabular-nums">
+                              #{idx + 1}
+                            </span>
+                            <span className="rounded border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-600">
+                              {q.topic || 'Umum PJOK'}
+                            </span>
+                          </div>
+                          <p className="text-xs font-bold leading-relaxed text-slate-900">
+                            {q.question}
+                          </p>
+                        </div>
+
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setEditingExamQuestion({
+                                id: q.id,
+                                topic: q.topic || 'Umum PJOK',
+                                question: q.question,
+                                optionA: q.options[0] || '',
+                                optionB: q.options[1] || '',
+                                optionC: q.options[2] || '',
+                                optionD: q.options[3] || '',
+                                correctIndex: q.correctIndex,
+                                explanation: q.explanation || '',
+                              })
+                            }
+                            aria-label="Edit soal"
+                            className="rounded-lg border border-slate-300 bg-white p-1.5 text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </button>
+
+                          {confirmDeleteExamId === q.id ? (
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteExamQuestion(q.id)}
+                                className="rounded-lg bg-red-600 px-2 py-1 text-[10px] font-semibold text-white hover:bg-red-700"
+                              >
+                                Hapus
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteExamId(null)}
+                                className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-[10px] font-semibold text-slate-600"
+                              >
+                                Batal
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteExamId(q.id)}
+                              aria-label="Hapus soal"
+                              className="rounded-lg border border-red-200 bg-white p-1.5 text-red-600 hover:bg-red-50"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="mt-2.5 grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                        {q.options.map((opt, optIdx) => {
+                          const isCorrect = optIdx === q.correctIndex;
+                          const label = ['A', 'B', 'C', 'D'][optIdx];
+                          return (
+                            <div
+                              key={`${q.id}-opt-${optIdx}`}
+                              className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-[11px] ${
+                                isCorrect
+                                  ? 'border-emerald-300 bg-emerald-50 font-semibold text-emerald-900'
+                                  : 'border-slate-200 bg-white text-slate-600'
+                              }`}
+                            >
+                              <span className="font-mono font-bold">
+                                {label}.
+                              </span>
+                              <span className="truncate">{opt}</span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* FUT Card Preview Modal */}
       {previewStudent && previewFutData && (
         <div
@@ -7134,7 +8086,11 @@ export function AdminDashboard({
               <div>
                 <p className="text-xs font-semibold text-emerald-700">
                   Konfirmasi Import{' '}
-                  {pendingImport.target === 'grades' ? 'Data Nilai PJOK' : 'Data Siswa'}
+                  {pendingImport.target === 'grades'
+                    ? 'Data Nilai PJOK'
+                    : pendingImport.target === 'exam'
+                      ? 'Bank Soal Ujian'
+                      : 'Data Siswa'}
                 </p>
                 <h3 className="font-display text-lg font-bold text-slate-900">
                   {pendingImport.fileName}
@@ -7201,7 +8157,9 @@ export function AdminDashboard({
                       Menghapus seluruh{' '}
                       {pendingImport.target === 'grades'
                         ? `${grades.length} data nilai lama`
-                        : `${students.length} data siswa lama`}{' '}
+                        : pendingImport.target === 'exam'
+                          ? `${examQuestions.length} soal ujian lama`
+                          : `${students.length} data siswa lama`}{' '}
                       dan menggantinya penuh dengan isi file ini.
                     </p>
                   </button>
@@ -7213,7 +8171,9 @@ export function AdminDashboard({
                   <strong>Peringatan Replace Semua:</strong>{' '}
                   {pendingImport.target === 'grades'
                     ? `Seluruh ${grades.length} data nilai yang ada saat ini akan dihapus dan diganti oleh ${pendingImport.rows.length} baris dari file.`
-                    : `Siswa yang tidak tercantum di file ini akan dihapus beserta nilai & riwayat absensinya. Foto/QR siswa dengan NISN yang sama tetap dipertahankan.`}
+                    : pendingImport.target === 'exam'
+                      ? `Seluruh ${examQuestions.length} soal ujian lama akan dihapus dan diganti penuh oleh ${pendingImport.rows.length} soal baru dari file ini.`
+                      : `Siswa yang tidak tercantum di file ini akan dihapus beserta nilai & riwayat absensinya. Foto/QR siswa dengan NISN yang sama tetap dipertahankan.`}
                 </div>
               )}
 
@@ -7267,6 +8227,13 @@ export function AdminDashboard({
                           <th className="px-3 py-2 text-right">Praktik</th>
                           <th className="px-3 py-2 text-right">Pengetahuan</th>
                         </tr>
+                      ) : pendingImport.target === 'exam' ? (
+                        <tr>
+                          <th className="px-3 py-2">Materi</th>
+                          <th className="px-3 py-2">Pertanyaan</th>
+                          <th className="px-3 py-2">Kunci</th>
+                          <th className="px-3 py-2">Opsi A</th>
+                        </tr>
                       ) : (
                         <tr>
                           <th className="px-3 py-2">NISN</th>
@@ -7310,17 +8277,34 @@ export function AdminDashboard({
                               </tr>
                             ));
                           })()
-                        : pendingImport.rows.slice(0, 5).map((r, i) => (
-                            <tr key={`${r.nis}-${i}`}>
-                              <td className="px-3 py-2 font-mono">{r.nis}</td>
-                              <td className="px-3 py-2 font-semibold">{r.name}</td>
-                              <td className="px-3 py-2">{r.className}</td>
-                              <td className="px-3 py-2 font-mono">{r.gender}</td>
-                              <td className="px-3 py-2">
-                                {r.primarySportInterest || '-'}
-                              </td>
-                            </tr>
-                          ))}
+                        : pendingImport.target === 'exam'
+                          ? pendingImport.rows.slice(0, 5).map((r, i) => (
+                              <tr key={`ex-prev-${i}`}>
+                                <td className="px-3 py-2 font-semibold text-slate-700">
+                                  {r.topic}
+                                </td>
+                                <td className="px-3 py-2 max-w-[260px] truncate">
+                                  {r.question}
+                                </td>
+                                <td className="px-3 py-2 font-mono font-bold text-emerald-700">
+                                  {['A', 'B', 'C', 'D'][r.correctIndex] || 'A'}
+                                </td>
+                                <td className="px-3 py-2 max-w-[160px] truncate text-slate-600">
+                                  {r.options[0]}
+                                </td>
+                              </tr>
+                            ))
+                          : pendingImport.rows.slice(0, 5).map((r, i) => (
+                              <tr key={`${r.nis}-${i}`}>
+                                <td className="px-3 py-2 font-mono">{r.nis}</td>
+                                <td className="px-3 py-2 font-semibold">{r.name}</td>
+                                <td className="px-3 py-2">{r.className}</td>
+                                <td className="px-3 py-2 font-mono">{r.gender}</td>
+                                <td className="px-3 py-2">
+                                  {r.primarySportInterest || '-'}
+                                </td>
+                              </tr>
+                            ))}
                     </tbody>
                   </table>
                 </div>

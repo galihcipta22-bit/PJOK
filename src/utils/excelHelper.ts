@@ -1,6 +1,7 @@
 import * as XLSX from 'xlsx';
 import type {
   AdminStudentSummary,
+  ExamQuestion,
   GradeRecord,
   MaterialDefinition,
 } from '../types.ts';
@@ -729,3 +730,216 @@ export function exportStudentRecapToFile({
     XLSX.writeFile(workbook, filename, { bookType: 'xlsx' });
   }
 }
+
+export interface ExamQuestionExportRow {
+  No: number;
+  Materi_Topik: string;
+  Pertanyaan: string;
+  Opsi_A: string;
+  Opsi_B: string;
+  Opsi_C: string;
+  Opsi_D: string;
+  Jawaban_Benar: 'A' | 'B' | 'C' | 'D';
+  Pembahasan: string;
+}
+
+const EXAM_ANSWER_LETTERS: readonly ('A' | 'B' | 'C' | 'D')[] = ['A', 'B', 'C', 'D'];
+
+export function exportExamQuestionsToFile(
+  questions: ExamQuestion[],
+  format: 'xlsx' | 'csv' = 'xlsx'
+) {
+  const rows: ExamQuestionExportRow[] = questions.map((q, idx) => ({
+    No: idx + 1,
+    Materi_Topik: q.topic || 'Umum PJOK',
+    Pertanyaan: q.question,
+    Opsi_A: q.options[0] ?? '',
+    Opsi_B: q.options[1] ?? '',
+    Opsi_C: q.options[2] ?? '',
+    Opsi_D: q.options[3] ?? '',
+    Jawaban_Benar: EXAM_ANSWER_LETTERS[q.correctIndex] ?? 'A',
+    Pembahasan: q.explanation || '',
+  }));
+
+  const worksheet = XLSX.utils.json_to_sheet(rows);
+  worksheet['!cols'] = [
+    { wch: 6 },
+    { wch: 22 },
+    { wch: 52 },
+    { wch: 28 },
+    { wch: 28 },
+    { wch: 28 },
+    { wch: 28 },
+    { wch: 15 },
+    { wch: 38 },
+  ];
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, worksheet, 'Bank Soal Ujian');
+  const filename = `Bank_Soal_Ujian_PJOK_SMPN2Ciamis.${format}`;
+  if (format === 'csv') {
+    XLSX.writeFile(workbook, filename, { bookType: 'csv' });
+  } else {
+    XLSX.writeFile(workbook, filename, { bookType: 'xlsx' });
+  }
+}
+
+export function downloadExamImportTemplate() {
+  const sampleRows: ExamQuestionExportRow[] = [
+    {
+      No: 1,
+      Materi_Topik: 'Sepak Bola',
+      Pertanyaan:
+        'Jumlah pemain inti dalam satu regu pada pertandingan sepak bola resmi adalah...',
+      Opsi_A: '11 orang',
+      Opsi_B: '10 orang',
+      Opsi_C: '9 orang',
+      Opsi_D: '7 orang',
+      Jawaban_Benar: 'A',
+      Pembahasan: 'Setiap regu memainkan 11 pemain inti termasuk kiper.',
+    },
+    {
+      No: 2,
+      Materi_Topik: 'Atletik & Lari Sprint',
+      Pertanyaan:
+        'Jenis start yang digunakan pada nomor lari jarak pendek 100 meter adalah...',
+      Opsi_A: 'Start berdiri',
+      Opsi_B: 'Start jongkok',
+      Opsi_C: 'Start melayang',
+      Opsi_D: 'Start duduk',
+      Jawaban_Benar: 'B',
+      Pembahasan: 'Lari jarak pendek menggunakan start jongkok.',
+    },
+  ];
+  const worksheet = XLSX.utils.json_to_sheet(sampleRows);
+  worksheet['!cols'] = [
+    { wch: 6 },
+    { wch: 22 },
+    { wch: 52 },
+    { wch: 28 },
+    { wch: 28 },
+    { wch: 28 },
+    { wch: 28 },
+    { wch: 15 },
+    { wch: 38 },
+  ];
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, worksheet, 'Template Bank Soal');
+  XLSX.writeFile(workbook, 'Template_Import_Bank_Soal_PJOK_SMPN2Ciamis.xlsx');
+}
+
+function resolveImportedCorrectIndex(
+  rawAnswer: unknown,
+  options: [string, string, string, string]
+): 0 | 1 | 2 | 3 {
+  const raw = String(rawAnswer ?? '').trim();
+  const upper = raw.toUpperCase();
+  if (upper === 'A' || upper === '1' || upper === 'OPSI_A' || upper === 'OPSIA') {
+    return 0;
+  }
+  if (upper === 'B' || upper === '2' || upper === 'OPSI_B' || upper === 'OPSIB') {
+    return 1;
+  }
+  if (upper === 'C' || upper === '3' || upper === 'OPSI_C' || upper === 'OPSIC') {
+    return 2;
+  }
+  if (upper === 'D' || upper === '4' || upper === 'OPSI_D' || upper === 'OPSID') {
+    return 3;
+  }
+  if (/^[ABCD][\.\)]/.test(upper)) {
+    const ch = upper[0];
+    if (ch === 'B') return 1;
+    if (ch === 'C') return 2;
+    if (ch === 'D') return 3;
+    return 0;
+  }
+  const lower = raw.toLowerCase();
+  if (lower) {
+    const matchedIdx = options.findIndex((o) => o.toLowerCase() === lower);
+    if (matchedIdx === 1 || matchedIdx === 2 || matchedIdx === 3) {
+      return matchedIdx;
+    }
+  }
+  return 0;
+}
+
+export interface ParsedExamImportRow {
+  topic: string;
+  question: string;
+  options: [string, string, string, string];
+  correctIndex: 0 | 1 | 2 | 3;
+  explanation: string;
+}
+
+export async function parseExamSpreadsheetFile(
+  file: File
+): Promise<ParsedExamImportRow[]> {
+  const buffer = await file.arrayBuffer();
+  const workbook = readWorkbookFromBuffer(buffer, file.name);
+  const firstSheetName = workbook.SheetNames[0];
+  const sheet = workbook.Sheets[firstSheetName];
+  const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, {
+    defval: '',
+  });
+
+  const parsed: ParsedExamImportRow[] = [];
+  rawRows.forEach((row) => {
+    const lookup = buildNormalizedRowLookup(row);
+    const question = String(
+      pickLookupValue(lookup, [
+        'pertanyaan',
+        'soal',
+        'question',
+        'butirsoal',
+        'isisoal',
+        'tekssoal',
+      ]) ?? ''
+    ).trim();
+    const optA = String(
+      pickLookupValue(lookup, ['opsia', 'pilihan_a', 'pilihana', 'a', 'jawabana', 'optiona']) ??
+        ''
+    ).trim();
+    const optB = String(
+      pickLookupValue(lookup, ['opsib', 'pilihan_b', 'pilihanb', 'b', 'jawabanb', 'optionb']) ??
+        ''
+    ).trim();
+    const optC = String(
+      pickLookupValue(lookup, ['opsic', 'pilihan_c', 'pilihanc', 'c', 'jawabanc', 'optionc']) ??
+        ''
+    ).trim();
+    const optD = String(
+      pickLookupValue(lookup, ['opsid', 'pilihan_d', 'pilihand', 'd', 'jawaband', 'optiond']) ??
+        ''
+    ).trim();
+
+    if (!question || !optA || !optB || !optC || !optD) return;
+
+    const options: [string, string, string, string] = [optA, optB, optC, optD];
+    const rawCorrect = pickLookupValue(lookup, [
+      'jawabanbenar',
+      'kuncijawaban',
+      'kunci',
+      'jawaban',
+      'correctanswer',
+      'correct',
+      'answer',
+    ]);
+    const topic = String(
+      pickLookupValue(lookup, ['materitopik', 'materi', 'topik', 'topic', 'bab']) ??
+        'Umum PJOK'
+    ).trim();
+    const explanation = String(
+      pickLookupValue(lookup, ['pembahasan', 'penjelasan', 'explanation', 'ket']) ?? ''
+    ).trim();
+
+    parsed.push({
+      topic: topic || 'Umum PJOK',
+      question,
+      options,
+      correctIndex: resolveImportedCorrectIndex(rawCorrect, options),
+      explanation,
+    });
+  });
+
+  return parsed;
+}
+
