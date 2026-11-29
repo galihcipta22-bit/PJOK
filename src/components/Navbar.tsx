@@ -8,6 +8,7 @@ interface NavbarProps {
   role: 'public' | 'student' | 'admin';
   userName?: string;
   publicView?: 'dashboard' | 'exam';
+  showExamMenu?: boolean;
   onSelectPublicView?: (view: 'dashboard' | 'exam') => void;
   onOpenLogin: () => void;
   onLogout: () => void;
@@ -20,6 +21,7 @@ export function Navbar({
   role,
   userName,
   publicView = 'dashboard',
+  showExamMenu = true,
   onSelectPublicView,
   onOpenLogin,
   onLogout,
@@ -93,7 +95,7 @@ export function Navbar({
             >
               Portal NISN
             </button>
-            {onSelectPublicView && (
+            {showExamMenu && onSelectPublicView && (
               <button
                 type="button"
                 onClick={() => {

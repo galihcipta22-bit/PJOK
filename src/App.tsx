@@ -342,6 +342,17 @@ export default function App() {
           const effectiveSyncScope =
             !syncScope && hasPendingCloudSync() ? 'sync' : syncScope;
 
+          if (
+            effectiveSyncScope === 'exam' &&
+            serverPayload.examSettings &&
+            serverPayload.examQuestions
+          ) {
+            setPublicExam({
+              settings: normalizeExamSettings(serverPayload.examSettings),
+              questions: normalizeExamQuestionList(serverPayload.examQuestions),
+            });
+          }
+
           if (isFirebaseAdminReady()) {
             try {
               if (effectiveSyncScope === 'sync') {
@@ -698,6 +709,12 @@ export default function App() {
     ): Promise<{ cloudSynced: boolean; warning?: string }> => {
       adminDataRef.current = nextPayload;
       setAdminData(nextPayload);
+      if (scope === 'exam' && nextPayload.examSettings) {
+        setPublicExam({
+          settings: normalizeExamSettings(nextPayload.examSettings),
+          questions: normalizeExamQuestionList(nextPayload.examQuestions),
+        });
+      }
 
       if (isFirebaseAdminReady()) {
         try {
@@ -819,6 +836,7 @@ export default function App() {
           role={role}
           userName={activeUserName}
           publicView={publicView}
+          showExamMenu={!publicExamLoading && publicExam.settings.isPublished}
           onSelectPublicView={setPublicView}
           onOpenLogin={() => {
             setLoginTab('student');
@@ -862,7 +880,8 @@ export default function App() {
                   questionCount: publicExam.settings.questionCount,
                   durationMinutes: publicExam.settings.durationMinutes,
                   totalBank: publicExam.questions.length,
-                  isPublished: publicExam.settings.isPublished,
+                  isPublished:
+                    !publicExamLoading && publicExam.settings.isPublished,
                 }}
               />
             ))}

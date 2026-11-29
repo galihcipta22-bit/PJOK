@@ -126,6 +126,7 @@ export function PublicDashboard({
     Praktik: item.avgPraktik ?? 0,
     Pengetahuan: item.avgPengetahuan ?? 0,
   }));
+  const showExamMenu = examSummary?.isPublished ?? true;
 
   return (
     <main id="top" className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
@@ -159,14 +160,16 @@ export function PublicDashboard({
               <span>Masuk dengan NISN Siswa</span>
               <ArrowUpRight className="h-4 w-4" />
             </button>
-            <button
-              type="button"
-              onClick={onOpenExam}
-              className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 whitespace-nowrap shrink-0"
-            >
-              <ClipboardList className="h-4 w-4 text-emerald-400" />
-              <span>Latihan Soal Ujian</span>
-            </button>
+            {showExamMenu && (
+              <button
+                type="button"
+                onClick={onOpenExam}
+                className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 whitespace-nowrap shrink-0"
+              >
+                <ClipboardList className="h-4 w-4 text-emerald-400" />
+                <span>Latihan Soal Ujian</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onOpenLogin('admin')}
@@ -208,64 +211,66 @@ export function PublicDashboard({
       </section>
 
       {/* Menu Latihan Soal Ujian Publik (Tanpa Login) */}
-      <section
-        id="latihan-soal"
-        className="mt-8 flex flex-col items-start justify-between gap-5 rounded-2xl border border-emerald-200 bg-gradient-to-r from-emerald-50 via-white to-slate-50 p-6 sm:flex-row sm:items-center"
-      >
-        <div className="max-w-2xl">
-          <div className="flex items-center gap-2 text-xs font-semibold text-emerald-700">
-            <ShieldCheck className="h-4 w-4" />
-            <span>Akses Terbuka Tanpa Login · Soal & Jawaban Diacak Otomatis</span>
+      {showExamMenu && (
+        <section
+          id="latihan-soal"
+          className="mt-8 flex flex-col items-start justify-between gap-5 rounded-2xl border border-emerald-200 bg-gradient-to-r from-emerald-50 via-white to-slate-50 p-6 sm:flex-row sm:items-center"
+        >
+          <div className="max-w-2xl">
+            <div className="flex items-center gap-2 text-xs font-semibold text-emerald-700">
+              <ShieldCheck className="h-4 w-4" />
+              <span>Akses Terbuka Tanpa Login · Soal & Jawaban Diacak Otomatis</span>
+            </div>
+            <h2 className="mt-1.5 font-display text-xl font-bold text-slate-900">
+              {examSummary?.title || 'Latihan Soal Ujian PJOK SMPN 2 Ciamis'}
+            </h2>
+            <p className="mt-1 text-xs leading-relaxed text-slate-600">
+              Semua pengunjung dan siswa dapat langsung berlatih mengerjakan{' '}
+              <strong className="font-mono text-slate-900 tabular-nums">
+                {examSummary
+                  ? Math.min(
+                      examSummary.questionCount,
+                      Math.max(1, examSummary.totalBank)
+                    )
+                  : 20}{' '}
+                soal acak
+              </strong>{' '}
+              dalam waktu{' '}
+              <strong className="font-mono text-slate-900 tabular-nums">
+                {examSummary?.durationMinutes ?? 20} menit
+              </strong>{' '}
+              (dari {examSummary?.totalBank ?? 30} soal di bank soal guru).
+              Dilengkapi proteksi anti copy-paste & anti screen-capture, serta
+              perolehan skor muncul di akhir ujian.
+            </p>
           </div>
-          <h2 className="mt-1.5 font-display text-xl font-bold text-slate-900">
-            {examSummary?.title || 'Latihan Soal Ujian PJOK SMPN 2 Ciamis'}
-          </h2>
-          <p className="mt-1 text-xs leading-relaxed text-slate-600">
-            Semua pengunjung dan siswa dapat langsung berlatih mengerjakan{' '}
-            <strong className="font-mono text-slate-900 tabular-nums">
-              {examSummary
-                ? Math.min(
-                    examSummary.questionCount,
-                    Math.max(1, examSummary.totalBank)
-                  )
-                : 20}{' '}
-              soal acak
-            </strong>{' '}
-            dalam waktu{' '}
-            <strong className="font-mono text-slate-900 tabular-nums">
-              {examSummary?.durationMinutes ?? 20} menit
-            </strong>{' '}
-            (dari {examSummary?.totalBank ?? 30} soal di bank soal guru).
-            Dilengkapi proteksi anti copy-paste & anti screen-capture, serta
-            perolehan skor muncul di akhir ujian.
-          </p>
-        </div>
 
-        <div className="flex shrink-0 items-center gap-3">
-          <div className="hidden items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 sm:inline-flex">
-            <Clock className="h-4 w-4 text-emerald-600" />
-            <span className="font-mono tabular-nums">
-              {examSummary?.durationMinutes ?? 20} Menit ·{' '}
-              {examSummary
-                ? Math.min(
-                    examSummary.questionCount,
-                    Math.max(1, examSummary.totalBank)
-                  )
-                : 20}{' '}
-              Soal
-            </span>
+          <div className="flex shrink-0 items-center gap-3">
+            <div className="hidden items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 sm:inline-flex">
+              <Clock className="h-4 w-4 text-emerald-600" />
+              <span className="font-mono tabular-nums">
+                {examSummary?.durationMinutes ?? 20} Menit ·{' '}
+                {examSummary
+                  ? Math.min(
+                      examSummary.questionCount,
+                      Math.max(1, examSummary.totalBank)
+                    )
+                  : 20}{' '}
+                Soal
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={onOpenExam}
+              className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 whitespace-nowrap"
+            >
+              <ClipboardList className="h-4 w-4" />
+              <span>Mulai Latihan Soal</span>
+              <ArrowUpRight className="h-4 w-4" />
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={onOpenExam}
-            className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 whitespace-nowrap"
-          >
-            <ClipboardList className="h-4 w-4" />
-            <span>Mulai Latihan Soal</span>
-            <ArrowUpRight className="h-4 w-4" />
-          </button>
-        </div>
-      </section>
+        </section>
+      )}
 
       {/* Filter Bar per Kelas & Semester */}
       <section className="mt-8 flex flex-col gap-4 rounded-2xl border border-slate-200 bg-white p-5 sm:flex-row sm:items-center sm:justify-between">

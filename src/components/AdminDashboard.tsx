@@ -13,6 +13,8 @@ import {
   Compass,
   CreditCard,
   Download,
+  Eye,
+  EyeOff,
   FileSpreadsheet,
   FileText,
   ImagePlus,
@@ -3119,12 +3121,72 @@ export function AdminDashboard({
 
       setFeedbackBanner({
         type: 'success',
-        text: `Pengaturan Latihan Soal Ujian disimpan (${normalized.questionCount} soal muncul, ${normalized.durationMinutes} menit, ${normalized.isPublished ? 'Aktif untuk Publik' : 'Dinonaktifkan'})${isFirebaseAdminReady() ? ' & disinkronkan ke Cloud' : ''}.`,
+        text: `Pengaturan Latihan Soal Ujian disimpan (${normalized.questionCount} soal muncul, ${normalized.durationMinutes} menit, ${normalized.isPublished ? 'Tampil di Dashboard' : 'Disembunyikan (Hide)'})${isFirebaseAdminReady() ? ' & disinkronkan ke Cloud' : ''}.`,
       });
     } catch {
       setFeedbackBanner({
         type: 'error',
         text: 'Gagal menyimpan pengaturan latihan ujian.',
+      });
+    } finally {
+      setSavingExamSettings(false);
+    }
+  }
+
+  async function handleToggleExamVisibility(nextVisible: boolean) {
+    setSavingExamSettings(true);
+    setFeedbackBanner(null);
+    setDraftExamSettings((prev) => ({
+      ...prev,
+      isPublished: nextVisible,
+    }));
+    try {
+      const normalized = normalizeExamSettings({
+        ...examSettings,
+        ...draftExamSettings,
+        isPublished: nextVisible,
+      });
+      const apiRes = await tryJsonApiFetchWithRetry<{ error?: string }>(
+        '/api/admin/exam/settings',
+        {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify(normalized),
+        },
+        isCloudAdminToken(token)
+      );
+
+      if (apiRes.reachable) {
+        if (!apiRes.ok) {
+          setFeedbackBanner({
+            type: 'error',
+            text:
+              apiRes.data.error ||
+              'Gagal mengubah visibilitas menu Latihan Soal di Dashboard.',
+          });
+          return;
+        }
+        await onRefresh('exam');
+      } else {
+        const localRes = applySaveExamSettingsCloudLocal(payload, normalized);
+        if (onCommitCloudPayload) {
+          await onCommitCloudPayload(localRes.nextPayload, 'exam');
+        }
+      }
+
+      setFeedbackBanner({
+        type: 'success',
+        text: nextVisible
+          ? `Menu Latihan Soal Ujian sekarang DITAMPILKAN di Dashboard Publik${isFirebaseAdminReady() ? ' & disinkronkan ke Cloud' : ''}.`
+          : `Menu Latihan Soal Ujian sekarang DISEMBUNYIKAN (Hide) dari Dashboard Publik & navigasi pengunjung${isFirebaseAdminReady() ? ' & disinkronkan ke Cloud' : ''}.`,
+      });
+    } catch {
+      setFeedbackBanner({
+        type: 'error',
+        text: 'Gagal mengubah status tampil/sembunyi Latihan Soal.',
       });
     } finally {
       setSavingExamSettings(false);
@@ -6920,6 +6982,86 @@ export function AdminDashboard({
       {/* TAB 7: EXAM PRACTICE SETTINGS & EXCEL QUESTION BANK */}
       {activeTab === 'exam' && (
         <div className="mt-6 space-y-6">
+          {/* Quick Visibility Bar: Show or Hide Menu Latihan Soal on Dashboard */}
+          <div
+            className={`flex flex-col justify-between gap-4 rounded-2xl border p-5 sm:flex-row sm:items-center ${
+              examSettings.isPublished
+                ? 'border-emerald-200 bg-emerald-50/70'
+                : 'border-amber-300 bg-amber-50/80'
+            }`}
+          >
+            <div className="flex items-start gap-3.5">
+              <div
+                className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
+                  examSettings.isPublished
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-amber-600 text-white'
+                }`}
+              >
+                {examSettings.isPublished ? (
+                  <Eye className="h-5 w-5" />
+                ) : (
+                  <EyeOff className="h-5 w-5" />
+                )}
+              </div>
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="font-display text-sm font-bold text-slate-900">
+                    {examSettings.isPublished
+                      ? 'Menu Latihan Soal Sedang TAMPIL di Dashboard'
+                      : 'Menu Latihan Soal Sedang DISEMBUNYIKAN (Hide)'}
+                  </h2>
+                  <span
+                    className={`rounded-md px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide ${
+                      examSettings.isPublished
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-amber-600 text-white'
+                    }`}
+                  >
+                    {examSettings.isPublished ? 'Publik Aktif' : 'Mode Hide'}
+                  </span>
+                </div>
+                <p className="mt-1 text-xs text-slate-600">
+                  {examSettings.isPublished
+                    ? 'Tombol dan kartu Latihan Soal Ujian muncul di navigasi atas serta beranda Dashboard Publik untuk dikerjakan tanpa login.'
+                    : 'Tombol, kartu beranda, dan tautan navigasi Latihan Soal Ujian saat ini disembunyikan dari Dashboard Publik.'}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-2">
+              {examSettings.isPublished ? (
+                <button
+                  type="button"
+                  disabled={savingExamSettings}
+                  onClick={() => handleToggleExamVisibility(false)}
+                  className="inline-flex items-center gap-2 rounded-xl border border-amber-300 bg-white px-4 py-2.5 text-xs font-bold text-amber-800 shadow-xs transition-colors hover:bg-amber-100 disabled:opacity-60"
+                >
+                  <EyeOff className="h-4 w-4" />
+                  <span>
+                    {savingExamSettings
+                      ? 'Menyimpan...'
+                      : 'Sembunyikan (Hide) di Dashboard'}
+                  </span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={savingExamSettings}
+                  onClick={() => handleToggleExamVisibility(true)}
+                  className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white shadow-xs transition-colors hover:bg-emerald-700 disabled:opacity-60"
+                >
+                  <Eye className="h-4 w-4" />
+                  <span>
+                    {savingExamSettings
+                      ? 'Menyimpan...'
+                      : 'Tampilkan di Dashboard'}
+                  </span>
+                </button>
+              )}
+            </div>
+          </div>
+
           {/* Top Row: Exam Settings + Excel Import/Export */}
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
             <form
@@ -7039,21 +7181,32 @@ export function AdminDashboard({
                 </div>
               </div>
 
-              <label className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-800">
-                <input
-                  type="checkbox"
-                  checked={draftExamSettings.isPublished}
-                  onChange={(e) =>
-                    setDraftExamSettings((prev) => ({
-                      ...prev,
-                      isPublished: e.target.checked,
-                    }))
-                  }
-                  className="h-4 w-4 rounded border-slate-400 text-emerald-600 focus:ring-emerald-600"
-                />
-                <span>
-                  <strong>Aktifkan Menu Latihan Soal untuk Publik</strong> (Pengunjung
-                  dapat langsung mengerjakan tanpa login)
+              <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-800">
+                <div className="flex items-center gap-2.5">
+                  <input
+                    type="checkbox"
+                    checked={draftExamSettings.isPublished}
+                    onChange={(e) =>
+                      setDraftExamSettings((prev) => ({
+                        ...prev,
+                        isPublished: e.target.checked,
+                      }))
+                    }
+                    className="h-4 w-4 rounded border-slate-400 text-emerald-600 focus:ring-emerald-600"
+                  />
+                  <span>
+                    <strong>Tampilkan Menu Latihan Soal di Dashboard Publik</strong>{' '}
+                    (Hilangkan centang untuk menyembunyikan / Hide dari beranda)
+                  </span>
+                </div>
+                <span
+                  className={`shrink-0 rounded-md px-2 py-0.5 font-mono text-[10px] font-bold ${
+                    draftExamSettings.isPublished
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : 'bg-amber-100 text-amber-800'
+                  }`}
+                >
+                  {draftExamSettings.isPublished ? 'TAMPIL' : 'HIDE'}
                 </span>
               </label>
 
