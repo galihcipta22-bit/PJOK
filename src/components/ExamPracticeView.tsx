@@ -7,6 +7,7 @@ import {
   EyeOff,
   HelpCircle,
   Lock,
+  Maximize2,
   RotateCcw,
   ShieldAlert,
   ShieldCheck,
@@ -31,12 +32,52 @@ import {
   type RandomizedExamQuestion,
 } from '../utils/examBank.ts';
 
+export async function requestExamFullscreen(): Promise<boolean> {
+  try {
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+    };
+    if (doc.fullscreenElement || doc.webkitFullscreenElement) return true;
+    const el = document.documentElement as HTMLElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+    };
+    if (el.requestFullscreen) {
+      await el.requestFullscreen();
+      return true;
+    }
+    if (el.webkitRequestFullscreen) {
+      await el.webkitRequestFullscreen();
+      return true;
+    }
+  } catch {
+    // Fullscreen API can be rejected by browser permissions or embedded iframes
+  }
+  return Boolean(document.fullscreenElement);
+}
+
+export async function exitExamFullscreen(): Promise<void> {
+  try {
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => Promise<void> | void;
+    };
+    if (doc.fullscreenElement && doc.exitFullscreen) {
+      await doc.exitFullscreen();
+    } else if (doc.webkitFullscreenElement && doc.webkitExitFullscreen) {
+      await doc.webkitExitFullscreen();
+    }
+  } catch {
+    // Ignore exit errors
+  }
+}
+
 interface ExamPracticeViewProps {
   examData: PublicExamPayload;
   loading: boolean;
   schoolName: string;
   teacherName: string;
   onBackToDashboard: () => void;
+  onExamLockChange?: (locked: boolean) => void;
 }
 
 type ExamStage = 'intro' | 'running' | 'finished';
@@ -56,6 +97,7 @@ export function ExamPracticeView({
   schoolName,
   teacherName,
   onBackToDashboard,
+  onExamLockChange,
 }: ExamPracticeViewProps) {
   const { settings, questions } = examData;
   const effectiveQuestionCount = Math.min(
@@ -82,11 +124,19 @@ export function ExamPracticeView({
   );
   const [confirmSubmitOpen, setConfirmSubmitOpen] = useState(false);
 
-  // Anti-screen-capture / anti-copy-paste guard state
+  // Anti-screen-capture / anti-copy-paste / fullscreen guard state
   const [shieldActive, setShieldActive] = useState(false);
   const [shieldReason, setShieldReason] = useState<string>('');
   const [shieldCount, setShieldCount] = useState(0);
   const [securityBanner, setSecurityBanner] = useState<string | null>(null);
+  const [fullscreenActive, setFullscreenActive] = useState<boolean>(() =>
+    Boolean(
+      document.fullscreenElement ||
+        (document as Document & { webkitFullscreenElement?: Element | null })
+          .webkitFullscreenElement
+    )
+  );
+  const wasFullscreenRef = useRef(false);
   const securityTimerRef = useRef<number | null>(null);
 
   const showSecurityWarning = useCallback((msg: string) => {
@@ -97,7 +147,7 @@ export function ExamPracticeView({
     securityTimerRef.current = window.setTimeout(() => {
       setSecurityBanner(null);
       securityTimerRef.current = null;
-    }, 3200);
+    }, 3600);
   }, []);
 
   const triggerPrivacyCurtain = useCallback((reason: string) => {
@@ -106,10 +156,20 @@ export function ExamPracticeView({
     setShieldCount((c) => c + 1);
   }, []);
 
+  const handleResumeFromShield = useCallback(async () => {
+    const ok = await requestExamFullscreen();
+    if (ok) {
+      wasFullscreenRef.current = true;
+      setFullscreenActive(true);
+    }
+    setShieldActive(false);
+  }, []);
+
   const finishExam = useCallback(
     (reason: 'manual' | 'timeout') => {
       setConfirmSubmitOpen(false);
       setShieldActive(false);
+      wasFullscreenRef.current = false;
       const res = scoreExamSession(sessionQuestions, answers);
       const elapsed =
         startedAtMs > 0
@@ -119,6 +179,7 @@ export function ExamPracticeView({
       setSubmitReason(reason);
       setScoreResult(res);
       setStage('finished');
+      void exitExamFullscreen();
       window.scrollTo({ top: 0, behavior: 'smooth' });
     },
     [sessionQuestions, answers, startedAtMs, durationMinutes, secondsLeft]
@@ -126,6 +187,12 @@ export function ExamPracticeView({
 
   function startNewExamAttempt() {
     if (!settings.isPublished || questions.length === 0) return;
+    void requestExamFullscreen().then((entered) => {
+      if (entered) {
+        wasFullscreenRef.current = true;
+        setFullscreenActive(true);
+      }
+    });
     const picked = buildRandomizedExamSession(
       questions,
       effectiveQuestionCount
@@ -168,12 +235,83 @@ export function ExamPracticeView({
     }
   }, [stage, secondsLeft, sessionQuestions.length, finishExam]);
 
-  // Anti-copy-paste, anti-print, and anti-screen-capture hardening during active exam
+  // Sync exam lock state with App shell (hides Navbar/Footer during active exam)
   useEffect(() => {
+    const isLocked = stage === 'running';
+    onExamLockChange?.(isLocked);
+    if (isLocked) {
+      document.body.classList.add('exam-lock-active');
+    } else {
+      document.body.classList.remove('exam-lock-active');
+    }
+    return () => {
+      onExamLockChange?.(false);
+      document.body.classList.remove('exam-lock-active');
+    };
+  }, [stage, onExamLockChange]);
+
+  // Track Fullscreen status and enforce anti-tab-switch / anti-exit / anti-capture / anti-copy during active exam
+  useEffect(() => {
+    const syncFullscreenFlag = () => {
+      const doc = document as Document & {
+        webkitFullscreenElement?: Element | null;
+      };
+      const active = Boolean(
+        doc.fullscreenElement || doc.webkitFullscreenElement
+      );
+      setFullscreenActive(active);
+      return active;
+    };
+
     if (stage !== 'running') {
       setShieldActive(false);
+      syncFullscreenFlag();
       return;
     }
+
+    if (syncFullscreenFlag()) {
+      wasFullscreenRef.current = true;
+    }
+
+    // Push guard history entry so browser Back button cannot exit exam before finishing
+    try {
+      window.history.pushState(
+        { pjokExamLock: true },
+        '',
+        window.location.href
+      );
+    } catch {
+      // Ignore restricted history API errors
+    }
+
+    const handlePopState = () => {
+      try {
+        window.history.pushState(
+          { pjokExamLock: true },
+          '',
+          window.location.href
+        );
+      } catch {
+        // Ignore
+      }
+      showSecurityWarning(
+        'Tidak dapat keluar atau kembali sebelum menyelesaikan dan mengumpulkan ujian.'
+      );
+      triggerPrivacyCurtain(
+        'Percobaan keluar dari halaman ujian terdeteksi. Selesaikan dan kumpulkan jawaban untuk keluar dari mode ujian.'
+      );
+    };
+
+    const handleFullscreenChange = () => {
+      const isNowFull = syncFullscreenFlag();
+      if (isNowFull) {
+        wasFullscreenRef.current = true;
+      } else if (wasFullscreenRef.current) {
+        triggerPrivacyCurtain(
+          'Anda keluar dari mode Layar Penuh (Full Screen) sebelum ujian selesai. Klik tombol di bawah untuk kembali ke Layar Penuh dan melanjutkan ujian.'
+        );
+      }
+    };
 
     const handleVisibilityChange = () => {
       if (document.hidden) {
@@ -209,11 +347,11 @@ export function ExamPracticeView({
         return;
       }
 
-      // macOS screenshot shortcuts (Cmd+Shift+3 / 4 / 5) or Windows Snipping (Win+Shift+S / Ctrl+Shift+S)
+      // macOS screenshot shortcuts (Cmd+Shift+3 / 4 / 5 / 6) or Windows Snipping (Ctrl+Shift+S / Meta+Shift+S)
       if (
         (e.metaKey || e.ctrlKey) &&
         e.shiftKey &&
-        (key === '3' || key === '4' || key === '5' || key === 's')
+        (key === '3' || key === '4' || key === '5' || key === '6' || key === 's')
       ) {
         e.preventDefault();
         e.stopPropagation();
@@ -222,6 +360,22 @@ export function ExamPracticeView({
         );
         showSecurityWarning(
           'Shortcut screen capture diblokir selama ujian aktif.'
+        );
+        return;
+      }
+
+      // Block Tab switching / Window closing / Address bar / Escape attempts
+      if (
+        e.key === 'Escape' ||
+        e.key === 'F11' ||
+        (ctrlOrMeta &&
+          (key === 'w' || key === 't' || key === 'n' || key === 'l' || key === 'tab')) ||
+        (e.altKey && (key === 'tab' || key === 'f4'))
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        showSecurityWarning(
+          'Navigasi tab, penutupan halaman, dan keluar layar penuh dikunci sampai ujian selesai.'
         );
         return;
       }
@@ -274,28 +428,55 @@ export function ExamPracticeView({
       showSecurityWarning('Menyalin teks soal atau jawaban tidak diizinkan.');
     };
 
+    const handleDocumentSelectStart = (ev: Event) => {
+      ev.preventDefault();
+    };
+
+    const handleDocumentContextMenu = (ev: Event) => {
+      ev.preventDefault();
+      showSecurityWarning('Klik kanan dinonaktifkan selama ujian berlangsung.');
+    };
+
+    const handleDocumentDragStart = (ev: Event) => {
+      ev.preventDefault();
+    };
+
     const handleBeforeUnload = (ev: BeforeUnloadEvent) => {
       ev.preventDefault();
       ev.returnValue = '';
     };
 
+    document.addEventListener('fullscreenchange', handleFullscreenChange);
+    document.addEventListener('webkitfullscreenchange', handleFullscreenChange);
     document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('blur', handleWindowBlur);
+    window.addEventListener('popstate', handlePopState);
     window.addEventListener('keydown', handleKeyGuard, true);
     window.addEventListener('keyup', handleKeyGuard, true);
     window.addEventListener('beforeprint', handleBeforePrint);
-    document.addEventListener('copy', handleDocumentCopy);
-    document.addEventListener('cut', handleDocumentCopy);
+    document.addEventListener('copy', handleDocumentCopy, true);
+    document.addEventListener('cut', handleDocumentCopy, true);
+    document.addEventListener('paste', handleDocumentCopy, true);
+    document.addEventListener('selectstart', handleDocumentSelectStart, true);
+    document.addEventListener('contextmenu', handleDocumentContextMenu, true);
+    document.addEventListener('dragstart', handleDocumentDragStart, true);
     window.addEventListener('beforeunload', handleBeforeUnload);
 
     return () => {
+      document.removeEventListener('fullscreenchange', handleFullscreenChange);
+      document.removeEventListener('webkitfullscreenchange', handleFullscreenChange);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('blur', handleWindowBlur);
+      window.removeEventListener('popstate', handlePopState);
       window.removeEventListener('keydown', handleKeyGuard, true);
       window.removeEventListener('keyup', handleKeyGuard, true);
       window.removeEventListener('beforeprint', handleBeforePrint);
-      document.removeEventListener('copy', handleDocumentCopy);
-      document.removeEventListener('cut', handleDocumentCopy);
+      document.removeEventListener('copy', handleDocumentCopy, true);
+      document.removeEventListener('cut', handleDocumentCopy, true);
+      document.removeEventListener('paste', handleDocumentCopy, true);
+      document.removeEventListener('selectstart', handleDocumentSelectStart, true);
+      document.removeEventListener('contextmenu', handleDocumentContextMenu, true);
+      document.removeEventListener('dragstart', handleDocumentDragStart, true);
       window.removeEventListener('beforeunload', handleBeforeUnload);
       if (securityTimerRef.current !== null) {
         window.clearTimeout(securityTimerRef.current);
@@ -341,15 +522,36 @@ export function ExamPracticeView({
   if (stage === 'intro') {
     return (
       <main className="mx-auto max-w-5xl px-4 py-8 sm:px-6 lg:px-8">
-        <div className="mb-6">
+        <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
           <button
             type="button"
-            onClick={onBackToDashboard}
+            onClick={() => {
+              void exitExamFullscreen();
+              onBackToDashboard();
+            }}
             className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-100"
           >
             <ArrowLeft className="h-4 w-4" />
             <span>Kembali ke Dashboard</span>
           </button>
+
+          {!fullscreenActive && (
+            <button
+              type="button"
+              onClick={() => {
+                void requestExamFullscreen().then((entered) => {
+                  if (entered) {
+                    wasFullscreenRef.current = true;
+                    setFullscreenActive(true);
+                  }
+                });
+              }}
+              className="inline-flex items-center gap-2 rounded-lg border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800 transition-colors hover:bg-emerald-100"
+            >
+              <Maximize2 className="h-3.5 w-3.5" />
+              <span>Aktifkan Full Screen</span>
+            </button>
+          )}
         </div>
 
         <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
@@ -430,9 +632,16 @@ export function ExamPracticeView({
                       jawaban (A/B/C/D) yang diacak berbeda.
                     </li>
                     <li>
-                      Selama ujian berlangsung, teks soal/jawaban diproteksi dari
-                      copy-paste, klik kanan, cetak (Print/PDF), serta perpindahan
-                      layar/screen capture akan mengaburkan soal secara otomatis.
+                      Selama ujian berlangsung, layar otomatis masuk mode{' '}
+                      <strong>Full Screen (Layar Penuh) terkunci</strong>. Peserta
+                      tidak dapat berpindah tab atau keluar dari halaman ujian
+                      sebelum menyelesaikan seluruh soal dan menekan{' '}
+                      <strong>Selesai & Kumpulkan</strong>.
+                    </li>
+                    <li>
+                      Teks soal dan jawaban diproteksi penuh dari seleksi teks,
+                      copy-paste, klik kanan, cetak (Print/PDF), serta percobaan
+                      tangkapan layar / screen capture.
                     </li>
                     <li>
                       Skor akhir dan jumlah jawaban benar baru ditampilkan setelah
@@ -630,12 +839,12 @@ export function ExamPracticeView({
     );
   }
 
-  // STAGE 2: RUNNING (PROTECTED ANTI-CAPTURE & ANTI-COPY-PASTE)
+  // STAGE 2: RUNNING (FULLSCREEN LOCKED + ANTI-CAPTURE & ANTI-COPY-PASTE)
   const isCriticalTime = secondsLeft <= 60;
 
   return (
     <main
-      className="exam-protected-surface relative mx-auto max-w-6xl px-4 py-6 sm:px-6 lg:px-8"
+      className="exam-protected-surface fixed inset-0 z-50 overflow-y-auto bg-slate-50 px-4 py-5 sm:px-6 lg:px-8"
       onContextMenu={blockContextEvent}
       onCopy={blockClipboardEvent}
       onCut={blockClipboardEvent}
@@ -653,14 +862,20 @@ export function ExamPracticeView({
         </p>
       </div>
 
-      <div className="exam-no-print space-y-5">
-        {/* Sticky Exam Top Control Bar */}
-        <div className="sticky top-[62px] z-30 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-slate-900 px-5 py-3.5 text-white shadow-md">
+      <div className="exam-no-print mx-auto max-w-6xl space-y-5">
+        {/* Sticky Exam Top Control Bar (Full Screen Locked — No Exit Before Submit) */}
+        <div className="sticky top-0 z-30 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-slate-900 px-5 py-3.5 text-white shadow-md">
           <div className="min-w-0">
-            <p className="truncate text-xs font-semibold text-emerald-400">
-              {settings.title}
-            </p>
-            <p className="mt-0.5 text-xs text-slate-300 tabular-nums">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
+                <Lock className="h-3 w-3" />
+                <span>MODE UJIAN TERKUNCI</span>
+              </span>
+              <p className="truncate text-xs font-semibold text-emerald-400">
+                {settings.title}
+              </p>
+            </div>
+            <p className="mt-1 text-xs text-slate-300 tabular-nums">
               Terjawab{' '}
               <strong className="font-mono text-white">
                 {answeredCount} / {sessionQuestions.length}
@@ -670,7 +885,25 @@ export function ExamPracticeView({
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            {!fullscreenActive && (
+              <button
+                type="button"
+                onClick={() => {
+                  void requestExamFullscreen().then((entered) => {
+                    if (entered) {
+                      wasFullscreenRef.current = true;
+                      setFullscreenActive(true);
+                    }
+                  });
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-amber-400/50 bg-amber-500/20 px-3 py-2 text-[11px] font-bold text-amber-200 transition-colors hover:bg-amber-500/30 whitespace-nowrap"
+              >
+                <Maximize2 className="h-3.5 w-3.5" />
+                <span>Full Screen</span>
+              </button>
+            )}
+
             <div
               className={`inline-flex items-center gap-2 rounded-xl border px-3.5 py-2 font-mono text-sm font-bold tabular-nums ${
                 isCriticalTime
@@ -872,10 +1105,10 @@ export function ExamPracticeView({
         </div>
       </div>
 
-      {/* Privacy Curtain Overlay on Focus Loss / PrintScreen / Capture Attempt */}
+      {/* Privacy Curtain Overlay on Focus Loss / Fullscreen Exit / PrintScreen / Capture Attempt */}
       {shieldActive && (
         <div
-          className="exam-no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-950/95 p-6 text-white backdrop-blur-md"
+          className="exam-no-print fixed inset-0 z-[100] flex items-center justify-center bg-slate-950 p-6 text-white"
           role="dialog"
           aria-modal="true"
         >
@@ -884,18 +1117,19 @@ export function ExamPracticeView({
               <EyeOff className="h-6 w-6" />
             </div>
             <h3 className="mt-4 font-display text-lg font-bold">
-              Layar Soal Dikunci Sementara
+              Layar Soal Dikunci
             </h3>
             <p className="mt-2 text-xs leading-relaxed text-slate-300">
               {shieldReason ||
-                'Aktivitas berpindah jendela atau percobaan tangkapan layar terdeteksi.'}
+                'Aktivitas berpindah tab, keluar layar penuh, atau percobaan tangkapan layar terdeteksi.'}
             </p>
             <button
               type="button"
-              onClick={() => setShieldActive(false)}
-              className="mt-6 w-full rounded-xl bg-emerald-500 px-5 py-2.5 text-xs font-bold text-slate-950 transition-colors hover:bg-emerald-400"
+              onClick={() => void handleResumeFromShield()}
+              className="mt-6 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-5 py-2.5 text-xs font-bold text-slate-950 transition-colors hover:bg-emerald-400"
             >
-              Lanjutkan Mengerjakan Ujian
+              <Maximize2 className="h-4 w-4" />
+              <span>Masuk Full Screen & Lanjutkan Ujian</span>
             </button>
           </div>
         </div>

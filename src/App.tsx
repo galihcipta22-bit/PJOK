@@ -6,7 +6,11 @@ import {
   type GradeMutationUpdate,
 } from './components/AdminDashboard.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
-import { ExamPracticeView } from './components/ExamPracticeView.tsx';
+import {
+  ExamPracticeView,
+  exitExamFullscreen,
+  requestExamFullscreen,
+} from './components/ExamPracticeView.tsx';
 import { Footer } from './components/Footer.tsx';
 import { LoginModal } from './components/LoginModal.tsx';
 import { Navbar } from './components/Navbar.tsx';
@@ -123,6 +127,7 @@ export default function App() {
   const [publicView, setPublicView] = useState<'dashboard' | 'exam'>(
     'dashboard'
   );
+  const [examLocked, setExamLocked] = useState(false);
   const [selectedClass, setSelectedClass] = useState('Semua Kelas');
   const [selectedSemester, setSelectedSemester] = useState('Ganjil 2026/2027');
   const [publicData, setPublicData] = useState<PublicOverviewResponse | null>(
@@ -786,7 +791,19 @@ export default function App() {
     await fetchPublicExam();
   }
 
+  function handleSelectPublicView(nextView: 'dashboard' | 'exam') {
+    if (examLocked && nextView !== 'exam') return;
+    if (nextView === 'exam') {
+      void requestExamFullscreen();
+    } else {
+      void exitExamFullscreen();
+    }
+    setPublicView(nextView);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
   function handleNavigateSection(sectionId: string) {
+    if (examLocked) return;
     const scrollTarget = () => {
       if (sectionId === 'top') {
         window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -799,6 +816,7 @@ export default function App() {
     };
 
     if (role === 'public' && publicView !== 'dashboard') {
+      void exitExamFullscreen();
       setPublicView('dashboard');
       window.setTimeout(scrollTarget, 60);
       return;
@@ -830,21 +848,23 @@ export default function App() {
           onComplete={() => setShowSplash(false)}
         />
 
-        <Navbar
-          logoUrl={activeSettings.logoUrl}
-          schoolName={activeSettings.schoolName}
-          role={role}
-          userName={activeUserName}
-          publicView={publicView}
-          showExamMenu={!publicExamLoading && publicExam.settings.isPublished}
-          onSelectPublicView={setPublicView}
-          onOpenLogin={() => {
-            setLoginTab('student');
-            setLoginOpen(true);
-          }}
-          onLogout={handleLogout}
-          onNavigateSection={handleNavigateSection}
-        />
+        {!examLocked && (
+          <Navbar
+            logoUrl={activeSettings.logoUrl}
+            schoolName={activeSettings.schoolName}
+            role={role}
+            userName={activeUserName}
+            publicView={publicView}
+            showExamMenu={!publicExamLoading && publicExam.settings.isPublished}
+            onSelectPublicView={handleSelectPublicView}
+            onOpenLogin={() => {
+              setLoginTab('student');
+              setLoginOpen(true);
+            }}
+            onLogout={handleLogout}
+            onNavigateSection={handleNavigateSection}
+          />
+        )}
 
         <div className="flex-1">
           {role === 'public' &&
@@ -854,7 +874,10 @@ export default function App() {
                 loading={publicExamLoading}
                 schoolName={activeSettings.schoolName}
                 teacherName={activeSettings.teacherName}
+                onExamLockChange={setExamLocked}
                 onBackToDashboard={() => {
+                  setExamLocked(false);
+                  void exitExamFullscreen();
                   setPublicView('dashboard');
                   window.scrollTo({ top: 0, behavior: 'smooth' });
                 }}
@@ -871,10 +894,7 @@ export default function App() {
                   setLoginTab(tab);
                   setLoginOpen(true);
                 }}
-                onOpenExam={() => {
-                  setPublicView('exam');
-                  window.scrollTo({ top: 0, behavior: 'smooth' });
-                }}
+                onOpenExam={() => handleSelectPublicView('exam')}
                 examSummary={{
                   title: publicExam.settings.title,
                   questionCount: publicExam.settings.questionCount,
@@ -971,16 +991,18 @@ export default function App() {
           )}
         </div>
 
-        <Footer settings={activeSettings} />
+        {!examLocked && <Footer settings={activeSettings} />}
 
-        <LoginModal
-          key={loginTab}
-          open={loginOpen}
-          initialTab={loginTab}
-          onClose={() => setLoginOpen(false)}
-          onStudentSuccess={handleStudentLoginSuccess}
-          onAdminSuccess={handleAdminLoginSuccess}
-        />
+        {!examLocked && (
+          <LoginModal
+            key={loginTab}
+            open={loginOpen}
+            initialTab={loginTab}
+            onClose={() => setLoginOpen(false)}
+            onStudentSuccess={handleStudentLoginSuccess}
+            onAdminSuccess={handleAdminLoginSuccess}
+          />
+        )}
       </div>
     </ErrorBoundary>
   );
