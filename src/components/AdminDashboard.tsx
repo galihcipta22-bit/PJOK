@@ -122,6 +122,7 @@ import {
   MIN_LMS_LK2_QUESTIONS,
   computeStudentLmsSummary,
   getExamQuestionsForLmsTopic,
+  mergeStudentLmsProgressMaps,
   normalizeLmsModuleList,
 } from '../utils/lmsDefaults.ts';
 import {
@@ -697,7 +698,7 @@ export function AdminDashboard({
       1
     );
     if (res.reachable && res.ok && res.data.studentLmsProgress) {
-      onLmsProgressSync?.(res.data.studentLmsProgress, 'authoritative');
+      onLmsProgressSync?.(res.data.studentLmsProgress, 'merge');
       setLmsRecapLastSyncedAt(new Date());
     }
   }, [token, onLmsProgressSync]);
@@ -724,7 +725,7 @@ export function AdminDashboard({
               >;
             };
             if (parsed.studentLmsProgress) {
-              onLmsProgressSync?.(parsed.studentLmsProgress, 'authoritative');
+              onLmsProgressSync?.(parsed.studentLmsProgress, 'merge');
               setLmsRecapLastSyncedAt(new Date());
             }
           } catch {
@@ -747,14 +748,14 @@ export function AdminDashboard({
     };
   }, [activeTab, token, fetchLatestLmsRecap, onLmsProgressSync]);
 
-  // Cloud Firestore real-time subscription for multi-device LMS recap
+  // Cloud Firestore real-time subscription for multi-device LMS recap (runs while Admin Dashboard is open)
   useEffect(() => {
-    if (activeTab !== 'lms' || !cloudConnected || !onLmsProgressSync) return;
+    if (!cloudConnected || !onLmsProgressSync) return;
     return subscribeAdminStudentLmsProgressFromCloud((progressByStudent) => {
       onLmsProgressSync(progressByStudent, 'merge');
       setLmsRecapLastSyncedAt(new Date());
     });
-  }, [activeTab, cloudConnected, onLmsProgressSync]);
+  }, [cloudConnected, onLmsProgressSync]);
 
   useEffect(() => {
     if (
@@ -3900,7 +3901,8 @@ export function AdminDashboard({
     try {
       if (!isCloudAdminToken(token)) {
         await fetchLatestLmsRecap();
-      } else {
+      }
+      if (cloudConnected || isCloudAdminToken(token)) {
         await onRefresh('pull');
         setLmsRecapLastSyncedAt(new Date());
       }
@@ -3955,10 +3957,19 @@ export function AdminDashboard({
           return;
         }
         if (apiRes.data.studentLmsProgress) {
-          const mergedAll = {
-            ...(localRes.nextPayload.studentLmsProgress ?? {}),
-            ...apiRes.data.studentLmsProgress,
-          };
+          const localMap = localRes.nextPayload.studentLmsProgress ?? {};
+          const serverMap = apiRes.data.studentLmsProgress;
+          const mergedAll: Record<string, Record<string, LmsModuleProgress>> = {};
+          const allIds = new Set([
+            ...Object.keys(localMap),
+            ...Object.keys(serverMap),
+          ]);
+          allIds.forEach((sId) => {
+            mergedAll[sId] = mergeStudentLmsProgressMaps(
+              localMap[sId],
+              serverMap[sId]
+            );
+          });
           const targetModList = normalizeLmsModuleList(lmsModules);
           nextPayloadToCommit = {
             ...localRes.nextPayload,
@@ -3984,10 +3995,7 @@ export function AdminDashboard({
           studentId,
         ]);
       } else if (onLmsProgressSync && nextPayloadToCommit.studentLmsProgress) {
-        onLmsProgressSync(
-          nextPayloadToCommit.studentLmsProgress,
-          'authoritative'
-        );
+        onLmsProgressSync(nextPayloadToCommit.studentLmsProgress, 'merge');
       }
 
       setConfirmResetLmsKey(null);

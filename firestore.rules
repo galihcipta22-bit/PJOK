@@ -248,6 +248,18 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidStudentLmsProgressDoc(data) {
+      return data.keys().hasAll(['id', 'studentId', 'progress', 'ownerUid', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'studentId', 'progress', 'ownerUid', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.studentId) &&
+        data.progress is map &&
+        data.progress.size() <= 100 &&
+        isValidId(data.ownerUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // Collection 1: /admins/{uid}
     match /admins/{uid} {
       allow get: if isValidId(uid) && isVerifiedUser() && (request.auth.uid == uid || isAdmin());
@@ -498,6 +510,31 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly(['modules', 'updatedAt']);
       allow delete: if isValidId(docId) && isAdmin();
+    }
+
+    // Collection 12: /lms_student_progress/{reportId} (Hashed-NIS student LMS progress sync; zero PII; keyed to registered student_reports/{reportId})
+    match /lms_student_progress/{reportId} {
+      allow get: if isValidId(reportId);
+      allow list: if isAdmin() && resource.data.ownerUid == request.auth.uid;
+      allow create: if isValidId(reportId) &&
+        reportId.matches('^[a-f0-9]{64}$') &&
+        isValidStudentLmsProgressDoc(incoming()) &&
+        incoming().id == reportId &&
+        exists(/databases/$(database)/documents/student_reports/$(reportId)) &&
+        incoming().studentId == get(/databases/$(database)/documents/student_reports/$(reportId)).data.studentId &&
+        incoming().ownerUid == get(/databases/$(database)/documents/student_reports/$(reportId)).data.ownerUid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(reportId) &&
+        reportId.matches('^[a-f0-9]{64}$') &&
+        isValidStudentLmsProgressDoc(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().studentId == existing().studentId &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['progress', 'updatedAt']);
+      allow delete: if isValidId(reportId) && isAdmin();
     }
   }
 }

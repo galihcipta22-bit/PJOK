@@ -25,7 +25,10 @@ import {
 import {
   getPublicExamFromCloud,
   getPublicLmsFromCloud,
+  getStudentLmsProgressFromCloudByNis,
+  saveStudentLmsProgressToCloud,
   subscribePublicLmsFromCloud,
+  subscribeStudentLmsProgressFromCloudByNis,
 } from '../lib/cloudStore.ts';
 import type {
   ExamQuestion,
@@ -123,8 +126,27 @@ export function StudentPortal({
     }
   }, [lmsStorageKey]);
 
+  const [cloudDirectLmsProgress, setCloudDirectLmsProgress] = useState<
+    Record<string, LmsModuleProgress> | null
+  >(null);
+  const [cloudDirectLmsLoaded, setCloudDirectLmsLoaded] = useState(false);
+
   useEffect(() => {
     let mounted = true;
+    setCloudDirectLmsLoaded(false);
+    void getStudentLmsProgressFromCloudByNis(student.nis).then((prog) => {
+      if (!mounted) return;
+      setCloudDirectLmsProgress(prog);
+      setCloudDirectLmsLoaded(true);
+    });
+    const unsubDirectLms = subscribeStudentLmsProgressFromCloudByNis(
+      student.nis,
+      (prog) => {
+        if (!mounted) return;
+        setCloudDirectLmsProgress(prog);
+        setCloudDirectLmsLoaded(true);
+      }
+    );
     void getPublicLmsFromCloud().then((pub) => {
       if (mounted && pub?.modules) {
         setCloudLmsModules(normalizeLmsModuleList(pub.modules));
@@ -142,9 +164,10 @@ export function StudentPortal({
     });
     return () => {
       mounted = false;
+      unsubDirectLms();
       unsubLms();
     };
-  }, []);
+  }, [student.nis]);
 
   const effectiveLmsModules = useMemo(
     () =>
@@ -162,10 +185,62 @@ export function StudentPortal({
     [cloudExamBank, payload.lmsQuestions]
   );
 
-  const mergedLmsProgress = useMemo(
-    () => mergeStudentLmsProgressMaps(payload.lmsProgress, localLmsProgress),
-    [payload.lmsProgress, localLmsProgress]
+  const cloudCombinedLmsProgress = useMemo(
+    () =>
+      mergeStudentLmsProgressMaps(
+        cloudDirectLmsProgress ?? undefined,
+        payload.lmsProgress
+      ),
+    [cloudDirectLmsProgress, payload.lmsProgress]
   );
+
+  const mergedLmsProgress = useMemo(
+    () => mergeStudentLmsProgressMaps(cloudCombinedLmsProgress, localLmsProgress),
+    [cloudCombinedLmsProgress, localLmsProgress]
+  );
+
+  const lastBackfilledSignatureRef = useRef<string>('');
+  useEffect(() => {
+    if (!cloudDirectLmsLoaded) return;
+    const hasUnsyncedCompletion = Object.entries(mergedLmsProgress).some(
+      ([modId, mergedEntry]) => {
+        if (!mergedEntry.lk1Completed && !mergedEntry.lk2Completed) {
+          return false;
+        }
+        const cloudEntry = cloudDirectLmsProgress?.[modId];
+        if (!cloudEntry) return true;
+        if (mergedEntry.lk1Completed && !cloudEntry.lk1Completed) return true;
+        if (mergedEntry.lk2Completed && !cloudEntry.lk2Completed) return true;
+        if (mergedEntry.lk2Score > cloudEntry.lk2Score) return true;
+        return false;
+      }
+    );
+    if (!hasUnsyncedCompletion) return;
+
+    const sig = JSON.stringify(
+      Object.entries(mergedLmsProgress)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([k, v]) => [k, v.lk1Completed, v.lk2Completed, v.lk2Score, v.updatedAt])
+    );
+    if (lastBackfilledSignatureRef.current === sig) return;
+    lastBackfilledSignatureRef.current = sig;
+
+    void saveStudentLmsProgressToCloud({
+      nis: student.nis,
+      studentId: student.id,
+      progressMap: mergedLmsProgress,
+    }).then((res) => {
+      if (res.synced) {
+        setCloudDirectLmsProgress(res.progressMap);
+      }
+    });
+  }, [
+    cloudDirectLmsLoaded,
+    cloudDirectLmsProgress,
+    mergedLmsProgress,
+    student.nis,
+    student.id,
+  ]);
 
   // When Admin resets a module on server/Cloud, purge stale completion & attempt review from localStorage
   useEffect(() => {
@@ -218,6 +293,9 @@ export function StudentPortal({
   ) {
     const merged = mergeStudentLmsProgressMaps(nextProgress, mergedLmsProgress);
     setLocalLmsProgress(merged);
+    setCloudDirectLmsProgress((prev) =>
+      mergeStudentLmsProgressMaps(merged, prev ?? undefined)
+    );
     try {
       localStorage.setItem(lmsStorageKey, JSON.stringify(merged));
     } catch {

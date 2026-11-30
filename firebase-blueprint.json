@@ -382,6 +382,32 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "modules", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "LmsStudentProgressDoc": {
+      "title": "LmsStudentProgressDoc",
+      "description": "Hashed-NIS non-PII student LMS progress (LK 1 & LK 2 completion/scores/points) for real-time student-to-admin synchronization",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "studentId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "progress": { "type": "object" },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "studentId", "progress", "ownerUid", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -428,6 +454,10 @@
     "/public_lms/{docId}": {
       "schema": { "$ref": "#/entities/PublicLmsDoc" },
       "description": "Non-PII PJOK LMS modules (LK 1 reading content & LK 2 quiz configuration)"
+    },
+    "/lms_student_progress/{reportId}": {
+      "schema": { "$ref": "#/entities/LmsStudentProgressDoc" },
+      "description": "Hashed-NIS non-PII student LMS progress records synced directly from student workspaces to admin dashboard"
     }
   }
 }

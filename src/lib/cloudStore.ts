@@ -1370,6 +1370,186 @@ export function subscribeStudentReportFromCloudByNis(
   };
 }
 
+function sanitizeStudentLmsProgressMapForCloud(
+  progressMap: Record<string, LmsModuleProgress> | undefined | null
+): Record<string, LmsModuleProgress> {
+  if (!progressMap || typeof progressMap !== 'object') return {};
+  const cleaned: Record<string, LmsModuleProgress> = {};
+  Object.entries(progressMap)
+    .slice(0, 100)
+    .forEach(([modId, entry]) => {
+      if (!entry || typeof entry !== 'object') return;
+      const safeModId = sanitizeFirestoreId(entry.moduleId || modId, 'lms');
+      cleaned[safeModId] = stripUndefined({
+        moduleId: safeModId,
+        lk1Completed: Boolean(entry.lk1Completed),
+        ...(entry.lk1CompletedAt
+          ? { lk1CompletedAt: String(entry.lk1CompletedAt).slice(0, 64) }
+          : {}),
+        lk1PointsEarned: Math.max(0, Math.round(Number(entry.lk1PointsEarned) || 0)),
+        lk2Completed: Boolean(entry.lk2Completed),
+        lk2Score: Math.max(0, Math.min(100, Math.round(Number(entry.lk2Score) || 0))),
+        lk2CorrectCount: Math.max(0, Math.round(Number(entry.lk2CorrectCount) || 0)),
+        lk2TotalQuestions: Math.max(0, Math.round(Number(entry.lk2TotalQuestions) || 0)),
+        lk2PointsEarned: Math.max(0, Math.round(Number(entry.lk2PointsEarned) || 0)),
+        ...(entry.lk2CompletedAt
+          ? { lk2CompletedAt: String(entry.lk2CompletedAt).slice(0, 64) }
+          : {}),
+        ...(entry.resetAt ? { resetAt: String(entry.resetAt).slice(0, 64) } : {}),
+        updatedAt: String(entry.updatedAt || new Date().toISOString()).slice(0, 64),
+      } as unknown as Record<string, unknown>) as unknown as LmsModuleProgress;
+    });
+  return sanitizeForFirestore(cleaned);
+}
+
+export async function getStudentLmsProgressFromCloudByNis(
+  nis: string
+): Promise<Record<string, LmsModuleProgress> | null> {
+  const cleanNis = nis.trim();
+  if (!cleanNis) return null;
+  try {
+    const reportId = await sha256Hex(`smpn2pjok_${cleanNis}`);
+    const snap = await getDoc(doc(db, 'lms_student_progress', reportId));
+    if (!snap.exists()) return null;
+    const raw = snap.data().progress as
+      | Record<string, LmsModuleProgress>
+      | undefined;
+    return raw ? sanitizeStudentLmsProgressMapForCloud(raw) : {};
+  } catch (err) {
+    console.warn('Cloud student LMS progress fetch fallback:', err);
+    return null;
+  }
+}
+
+export function subscribeStudentLmsProgressFromCloudByNis(
+  nis: string,
+  onUpdate: (progress: Record<string, LmsModuleProgress>) => void
+): Unsubscribe {
+  const cleanNis = nis.trim();
+  if (!cleanNis) return () => {};
+
+  let active = true;
+  let unsubDoc: Unsubscribe | null = null;
+
+  void (async () => {
+    try {
+      const reportId = await sha256Hex(`smpn2pjok_${cleanNis}`);
+      if (!active) return;
+      unsubDoc = onSnapshot(
+        doc(db, 'lms_student_progress', reportId),
+        (snap) => {
+          if (!active || !snap.exists()) return;
+          const raw = snap.data().progress as
+            | Record<string, LmsModuleProgress>
+            | undefined;
+          if (raw && typeof raw === 'object') {
+            onUpdate(sanitizeStudentLmsProgressMapForCloud(raw));
+          }
+        },
+        (error) => {
+          console.warn(
+            'Student LMS progress live subscription warning:',
+            error.message
+          );
+        }
+      );
+    } catch (err) {
+      console.warn('Student LMS progress subscription setup failed:', err);
+    }
+  })();
+
+  return () => {
+    active = false;
+    if (unsubDoc) unsubDoc();
+  };
+}
+
+export async function saveStudentLmsProgressToCloud(params: {
+  nis: string;
+  studentId?: string;
+  progressMap: Record<string, LmsModuleProgress>;
+}): Promise<{
+  synced: boolean;
+  progressMap: Record<string, LmsModuleProgress>;
+  reason?: string;
+}> {
+  const cleanNis = params.nis.trim();
+  if (!cleanNis) {
+    return {
+      synced: false,
+      progressMap: params.progressMap,
+      reason: 'invalid_nis',
+    };
+  }
+  try {
+    const reportId = await sha256Hex(`smpn2pjok_${cleanNis}`);
+    const progressRef = doc(db, 'lms_student_progress', reportId);
+    const reportRef = doc(db, 'student_reports', reportId);
+    const [progressSnap, reportSnap] = await Promise.all([
+      getDoc(progressRef),
+      getDoc(reportRef),
+    ]);
+
+    const existingDocProg = progressSnap.exists()
+      ? (progressSnap.data().progress as
+          | Record<string, LmsModuleProgress>
+          | undefined)
+      : undefined;
+    const reportData = reportSnap.exists()
+      ? (reportSnap.data() as {
+          studentId?: string;
+          ownerUid?: string;
+          payload?: StudentPortalPayload;
+        })
+      : null;
+    const reportProg = reportData?.payload?.lmsProgress;
+
+    const mergedCloud = mergeStudentLmsProgressMaps(
+      params.progressMap,
+      mergeStudentLmsProgressMaps(existingDocProg, reportProg)
+    );
+    const cleanProgress = sanitizeStudentLmsProgressMapForCloud(mergedCloud);
+
+    if (progressSnap.exists()) {
+      await withCloudRetry(
+        () =>
+          updateDoc(progressRef, {
+            progress: cleanProgress,
+            updatedAt: serverTimestamp(),
+          }),
+        'student_lms_progress_update'
+      );
+      return { synced: true, progressMap: cleanProgress };
+    }
+
+    if (!reportData?.ownerUid || !reportData?.studentId) {
+      return {
+        synced: false,
+        progressMap: cleanProgress,
+        reason: 'missing_student_report',
+      };
+    }
+
+    await withCloudRetry(
+      () =>
+        setDoc(progressRef, {
+          id: reportId,
+          studentId: reportData.studentId,
+          progress: cleanProgress,
+          ownerUid: reportData.ownerUid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      'student_lms_progress_create'
+    );
+    return { synced: true, progressMap: cleanProgress };
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    console.warn('Cloud student LMS progress write warning:', reason);
+    return { synced: false, progressMap: params.progressMap, reason };
+  }
+}
+
 async function upsertPublicPortalSnapshots(params: {
   ownerUid: string;
   settings: SchoolSettings;
@@ -2279,6 +2459,57 @@ export async function syncStudentLmsProgressDeltaToCloud(
         lmsModules: payload.lmsModules,
         studentLmsProgress: payload.studentLmsProgress,
       });
+
+      await Promise.all(
+        targetStudents.map(async (stu) => {
+          const cleanNis = stu.nis.trim();
+          if (!cleanNis) return;
+          const reportId = await sha256Hex(`smpn2pjok_${cleanNis}`);
+          const progRef = doc(db, 'lms_student_progress', reportId);
+          const safeSid = sanitizeFirestoreId(stu.id, 'stu');
+          const stuProg = sanitizeStudentLmsProgressMapForCloud(
+            payload.studentLmsProgress?.[stu.id] ??
+              payload.studentLmsProgress?.[safeSid] ??
+              {}
+          );
+          const existingSnap = await getDoc(progRef).catch(() => null);
+          if (existingSnap?.exists()) {
+            const merged = sanitizeStudentLmsProgressMapForCloud(
+              mergeStudentLmsProgressMaps(
+                stuProg,
+                existingSnap.data().progress as
+                  | Record<string, LmsModuleProgress>
+                  | undefined
+              )
+            );
+            await updateDoc(progRef, {
+              progress: merged,
+              updatedAt: serverTimestamp(),
+            }).catch((err) =>
+              handleFirestoreError(
+                err,
+                OperationType.WRITE,
+                `lms_student_progress/${reportId}`
+              )
+            );
+          } else if (Object.keys(stuProg).length > 0) {
+            await setDoc(progRef, {
+              id: reportId,
+              studentId: safeSid,
+              progress: stuProg,
+              ownerUid,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            }).catch((err) =>
+              handleFirestoreError(
+                err,
+                OperationType.WRITE,
+                `lms_student_progress/${reportId}`
+              )
+            );
+          }
+        })
+      );
     }
 
     return payload;
@@ -2292,14 +2523,37 @@ export function subscribeAdminStudentLmsProgressFromCloud(
 ): Unsubscribe {
   const user = auth.currentUser;
   if (!user || !isFirebaseAdminReady()) return () => {};
-  const q = query(
+  const qReports = query(
     collection(db, 'student_reports'),
     where('ownerUid', '==', user.uid)
   );
-  return onSnapshot(
-    q,
+  const qDirectLms = query(
+    collection(db, 'lms_student_progress'),
+    where('ownerUid', '==', user.uid)
+  );
+
+  let latestFromReports: Record<string, Record<string, LmsModuleProgress>> = {};
+  let latestFromDirect: Record<string, Record<string, LmsModuleProgress>> = {};
+
+  const emitMerged = () => {
+    const merged: Record<string, Record<string, LmsModuleProgress>> = {};
+    const sids = new Set([
+      ...Object.keys(latestFromReports),
+      ...Object.keys(latestFromDirect),
+    ]);
+    sids.forEach((sid) => {
+      merged[sid] = mergeStudentLmsProgressMaps(
+        latestFromDirect[sid],
+        latestFromReports[sid]
+      );
+    });
+    onUpdate(merged);
+  };
+
+  const unsubReports = onSnapshot(
+    qReports,
     (snapshot) => {
-      const result: Record<string, Record<string, LmsModuleProgress>> = {};
+      const next: Record<string, Record<string, LmsModuleProgress>> = {};
       snapshot.docs.forEach((docSnap) => {
         const data = docSnap.data() as {
           studentId?: string;
@@ -2308,15 +2562,44 @@ export function subscribeAdminStudentLmsProgressFromCloud(
         const sid = data.studentId || data.payload?.student?.id;
         const prog = data.payload?.lmsProgress;
         if (sid && prog && typeof prog === 'object' && Object.keys(prog).length > 0) {
-          result[sid] = prog;
+          next[sid] = prog;
         }
       });
-      onUpdate(result);
+      latestFromReports = next;
+      emitMerged();
     },
     (error) => {
       handleFirestoreError(error, OperationType.GET, 'student_reports');
     }
   );
+
+  const unsubDirect = onSnapshot(
+    qDirectLms,
+    (snapshot) => {
+      const next: Record<string, Record<string, LmsModuleProgress>> = {};
+      snapshot.docs.forEach((docSnap) => {
+        const data = docSnap.data() as {
+          studentId?: string;
+          progress?: Record<string, LmsModuleProgress>;
+        };
+        const sid = data.studentId;
+        const prog = data.progress;
+        if (sid && prog && typeof prog === 'object' && Object.keys(prog).length > 0) {
+          next[sid] = prog;
+        }
+      });
+      latestFromDirect = next;
+      emitMerged();
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.GET, 'lms_student_progress');
+    }
+  );
+
+  return () => {
+    unsubReports();
+    unsubDirect();
+  };
 }
 
 export async function syncAttendanceDeltaToCloud(
@@ -3182,28 +3465,40 @@ export async function loadAdminDashboardFromCloud(
   }
 
   const cfg = configSnap.data();
-  const [studentsSnap, gradesSnap, attSnap, notifSnap, reportsSnap] =
-    await Promise.all([
-      getDocs(
-        query(collection(db, 'students'), where('ownerUid', '==', ownerUid))
-      ).catch((err) => handleFirestoreError(err, OperationType.LIST, 'students')),
-      getDocs(
-        query(collection(db, 'grades'), where('ownerUid', '==', ownerUid))
-      ).catch((err) => handleFirestoreError(err, OperationType.LIST, 'grades')),
-      getDocs(
-        query(collection(db, 'attendance'), where('ownerUid', '==', ownerUid))
-      ).catch((err) =>
-        handleFirestoreError(err, OperationType.LIST, 'attendance')
-      ),
-      getDocs(
-        query(collection(db, 'notifications'), where('ownerUid', '==', ownerUid))
-      ).catch((err) =>
-        handleFirestoreError(err, OperationType.LIST, 'notifications')
-      ),
-      getDocs(
-        query(collection(db, 'student_reports'), where('ownerUid', '==', ownerUid))
-      ).catch(() => null),
-    ]);
+  const [
+    studentsSnap,
+    gradesSnap,
+    attSnap,
+    notifSnap,
+    reportsSnap,
+    lmsProgressSnap,
+  ] = await Promise.all([
+    getDocs(
+      query(collection(db, 'students'), where('ownerUid', '==', ownerUid))
+    ).catch((err) => handleFirestoreError(err, OperationType.LIST, 'students')),
+    getDocs(
+      query(collection(db, 'grades'), where('ownerUid', '==', ownerUid))
+    ).catch((err) => handleFirestoreError(err, OperationType.LIST, 'grades')),
+    getDocs(
+      query(collection(db, 'attendance'), where('ownerUid', '==', ownerUid))
+    ).catch((err) =>
+      handleFirestoreError(err, OperationType.LIST, 'attendance')
+    ),
+    getDocs(
+      query(collection(db, 'notifications'), where('ownerUid', '==', ownerUid))
+    ).catch((err) =>
+      handleFirestoreError(err, OperationType.LIST, 'notifications')
+    ),
+    getDocs(
+      query(collection(db, 'student_reports'), where('ownerUid', '==', ownerUid))
+    ).catch(() => null),
+    getDocs(
+      query(
+        collection(db, 'lms_student_progress'),
+        where('ownerUid', '==', ownerUid)
+      )
+    ).catch(() => null),
+  ]);
 
   if (
     studentsSnap.empty &&
@@ -3680,6 +3975,22 @@ export async function loadAdminDashboardFromCloud(
         cloudStudentLmsProgress[sid] = mergeStudentLmsProgressMaps(
           cloudStudentLmsProgress[sid],
           prog
+        );
+      }
+    });
+  }
+  if (lmsProgressSnap) {
+    lmsProgressSnap.docs.forEach((docSnap) => {
+      const data = docSnap.data() as {
+        studentId?: string;
+        progress?: Record<string, LmsModuleProgress>;
+      };
+      const sid = data.studentId;
+      const prog = data.progress;
+      if (sid && prog && typeof prog === 'object') {
+        cloudStudentLmsProgress[sid] = mergeStudentLmsProgressMaps(
+          prog,
+          cloudStudentLmsProgress[sid]
         );
       }
     });

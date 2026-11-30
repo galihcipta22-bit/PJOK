@@ -22,6 +22,7 @@ import {
   exitAppFullscreen,
   useContentLockdown,
 } from '../hooks/useExamLockdown.ts';
+import { saveStudentLmsProgressToCloud } from '../lib/cloudStore.ts';
 import type {
   ExamQuestion,
   LmsModule,
@@ -348,6 +349,19 @@ export function StudentLmsWorkspace({
         }
       }
 
+      const cloudSyncRes = await saveStudentLmsProgressToCloud({
+        nis: student.nis,
+        studentId: student.id,
+        progressMap: updatedProgressMap,
+      });
+      if (cloudSyncRes.synced) {
+        updatedProgressMap = cloudSyncRes.progressMap;
+        const syncedMod = cloudSyncRes.progressMap[activeModule.id];
+        if (syncedMod) {
+          finalPointsEarned = syncedMod.lk2PointsEarned;
+        }
+      }
+
       onProgressUpdated(updatedProgressMap);
       const attemptSnapshot: LastLk2ResultState = {
         module: activeModule,
@@ -461,6 +475,15 @@ export function StudentLmsWorkspace({
       } catch {
         // Fallback to local progress state
       }
+    }
+
+    const cloudSyncRes = await saveStudentLmsProgressToCloud({
+      nis: student.nis,
+      studentId: student.id,
+      progressMap: nextMap,
+    });
+    if (cloudSyncRes.synced) {
+      nextMap = cloudSyncRes.progressMap;
     }
 
     onProgressUpdated(nextMap);
