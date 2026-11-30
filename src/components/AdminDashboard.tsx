@@ -7532,6 +7532,40 @@ export function AdminDashboard({
                     ))}
                 </select>
               </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">
+                  Nama Guru Mapel PJOK
+                </label>
+                <input
+                  type="text"
+                  value={draftSettings.teacherName}
+                  onChange={(e) =>
+                    setDraftSettings((p) => ({
+                      ...p,
+                      teacherName: e.target.value,
+                    }))
+                  }
+                  placeholder="Nama lengkap beserta gelar..."
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">
+                  NIP Guru PJOK
+                </label>
+                <input
+                  type="text"
+                  value={draftSettings.teacherNip}
+                  onChange={(e) =>
+                    setDraftSettings((p) => ({
+                      ...p,
+                      teacherNip: e.target.value,
+                    }))
+                  }
+                  placeholder="Contoh: 19890526 202221 1 006"
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs"
+                />
+              </div>
             </div>
 
             <div>
@@ -7549,6 +7583,99 @@ export function AdminDashboard({
                 }
                 className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
               />
+            </div>
+
+            <div className="border-t border-slate-100 pt-4 space-y-3">
+              <div>
+                <h3 className="text-xs font-bold text-slate-800">
+                  Link Sosial Media Resmi (Ditampilkan di Footer Portal)
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  Masukkan URL profil media sosial resmi sekolah atau kanal PJOK.
+                </p>
+              </div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700">
+                    Instagram
+                  </label>
+                  <input
+                    type="url"
+                    value={draftSettings.socialLinks?.instagram ?? ''}
+                    onChange={(e) =>
+                      setDraftSettings((p) => ({
+                        ...p,
+                        socialLinks: {
+                          ...p.socialLinks,
+                          instagram: e.target.value,
+                        },
+                      }))
+                    }
+                    placeholder="https://instagram.com/..."
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700">
+                    YouTube
+                  </label>
+                  <input
+                    type="url"
+                    value={draftSettings.socialLinks?.youtube ?? ''}
+                    onChange={(e) =>
+                      setDraftSettings((p) => ({
+                        ...p,
+                        socialLinks: {
+                          ...p.socialLinks,
+                          youtube: e.target.value,
+                        },
+                      }))
+                    }
+                    placeholder="https://youtube.com/..."
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700">
+                    Facebook
+                  </label>
+                  <input
+                    type="url"
+                    value={draftSettings.socialLinks?.facebook ?? ''}
+                    onChange={(e) =>
+                      setDraftSettings((p) => ({
+                        ...p,
+                        socialLinks: {
+                          ...p.socialLinks,
+                          facebook: e.target.value,
+                        },
+                      }))
+                    }
+                    placeholder="https://facebook.com/..."
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700">
+                    TikTok
+                  </label>
+                  <input
+                    type="url"
+                    value={draftSettings.socialLinks?.tiktok ?? ''}
+                    onChange={(e) =>
+                      setDraftSettings((p) => ({
+                        ...p,
+                        socialLinks: {
+                          ...p.socialLinks,
+                          tiktok: e.target.value,
+                        },
+                      }))
+                    }
+                    placeholder="https://tiktok.com/@..."
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs"
+                  />
+                </div>
+              </div>
             </div>
 
             <div className="border-t border-slate-100 pt-4 space-y-3">

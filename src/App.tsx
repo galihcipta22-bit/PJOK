@@ -450,10 +450,15 @@ export default function App() {
               console.warn('Cloud Firestore admin sync fallback:', rawMsg);
               setAdminCloudWarning(formatCloudSyncWarning(rawMsg, 'load'));
             }
-          } else if (hasPendingCloudSync()) {
-            setAdminCloudWarning(
-              'Perubahan data nilai tersimpan di server lokal namun belum tersinkron ke Cloud Firestore karena akun Google Admin belum terhubung. Klik "Hubungkan Cloud Google" agar nilai muncul di semua perangkat.'
-            );
+          } else {
+            if (effectiveSyncScope === 'config' || effectiveSyncScope === 'full') {
+              void fetchPublicOverview(selectedClass, selectedSemester);
+            }
+            if (hasPendingCloudSync()) {
+              setAdminCloudWarning(
+                'Perubahan data nilai tersimpan di server lokal namun belum tersinkron ke Cloud Firestore karena akun Google Admin belum terhubung. Klik "Hubungkan Cloud Google" agar nilai muncul di semua perangkat.'
+              );
+            }
           }
           return;
         }
