@@ -150,6 +150,7 @@ import {
 import { generateMonthlyPdfReport } from '../utils/pdfExport.ts';
 import { CloudImage, useResolvedMediaUrl } from './CloudImage.tsx';
 import { FutAthleteCard } from './FutAthleteCard.tsx';
+import { StudentIdCardModal } from './StudentIdCardModal.tsx';
 
 export interface GradeMutationUpdate {
   savedGrades: GradeRecord[];
@@ -388,6 +389,8 @@ export function AdminDashboard({
 
   // FUT Preview Modal & Participant Detail Modal
   const [previewStudent, setPreviewStudent] =
+    useState<AdminStudentSummary | null>(null);
+  const [idCardStudent, setIdCardStudent] =
     useState<AdminStudentSummary | null>(null);
   const [previewSemester, setPreviewSemester] = useState<string>(
     settings.activeSemester
@@ -8114,6 +8117,19 @@ export function AdminDashboard({
                 >
                   Template
                 </button>
+                <button
+                  type="button"
+                  disabled={students.length === 0}
+                  onClick={() => {
+                    const target =
+                      filteredDirectoryStudents[0] ?? students[0] ?? null;
+                    if (target) setIdCardStudent(target);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-900 bg-slate-900 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-slate-800 disabled:opacity-40"
+                >
+                  <CreditCard className="h-3.5 w-3.5" />
+                  <span>Generate ID Card</span>
+                </button>
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5">
@@ -8296,6 +8312,14 @@ export function AdminDashboard({
                           className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
                         >
                           FUT Card
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setIdCardStudent(stu)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50/80 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100"
+                        >
+                          <CreditCard className="h-3 w-3" />
+                          <span>ID Card</span>
                         </button>
                       </div>
 
@@ -11002,6 +11026,25 @@ export function AdminDashboard({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Student ID Card Generator Modal */}
+      {idCardStudent && (
+        <StudentIdCardModal
+          student={idCardStudent}
+          studentsList={
+            filteredDirectoryStudents.length > 0
+              ? filteredDirectoryStudents
+              : students
+          }
+          allStudents={students}
+          settings={settings}
+          onSelectStudent={(next) => {
+            const match = students.find((s) => s.id === next.id);
+            if (match) setIdCardStudent(match);
+          }}
+          onClose={() => setIdCardStudent(null)}
+        />
       )}
 
       {/* Participant Full Account Detail & Material Follow-up Modal */}
