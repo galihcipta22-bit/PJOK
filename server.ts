@@ -66,6 +66,7 @@ import {
   MIN_LMS_LK2_QUESTIONS,
   calculateLk2PointsEarned,
   computeStudentLmsSummary,
+  createResetLmsModuleProgress,
   mergeStudentLmsProgressMaps,
   normalizeLmsModule,
   normalizeLmsModuleList,
@@ -142,6 +143,25 @@ async function startServer() {
 
   // Initialize DB on startup
   getDb();
+
+  const lmsRecapListeners = new Set<Response>();
+  function broadcastLmsRecapUpdate(reason: string, studentId?: string) {
+    if (lmsRecapListeners.size === 0) return;
+    const latestDb = getDb();
+    const payload = JSON.stringify({
+      reason,
+      studentId: studentId ?? null,
+      studentLmsProgress: getAllStudentLmsProgress(latestDb),
+      updatedAt: new Date().toISOString(),
+    });
+    for (const client of lmsRecapListeners) {
+      try {
+        client.write(`event: lms-progress\ndata: ${payload}\n\n`);
+      } catch {
+        lmsRecapListeners.delete(client);
+      }
+    }
+  }
 
   // 1. Public Aggregated Overview (NO private per-student grade details exposed)
   app.get('/api/public/overview', (req, res) => {
@@ -663,6 +683,7 @@ async function startServer() {
         [moduleId]: nextModProg,
       };
       saveDb(db);
+      broadcastLmsRecapUpdate('lk1-complete', studentId);
       res.json({
         moduleProgress: nextModProg,
         lmsProgress: db.studentLmsProgress[studentId],
@@ -721,9 +742,9 @@ async function startServer() {
       const nowIso = new Date().toISOString();
 
       const nextModProg: LmsModuleProgress = {
-        ...prev,
         moduleId,
         lk1Completed: true,
+        lk1CompletedAt: prev.lk1CompletedAt || nowIso,
         lk1PointsEarned: Math.max(prev.lk1PointsEarned || 0, targetMod.lk1Points),
         lk2Completed: true,
         lk2Score: Math.max(prev.lk2Score || 0, safeScore),
@@ -739,6 +760,7 @@ async function startServer() {
         [moduleId]: nextModProg,
       };
       saveDb(db);
+      broadcastLmsRecapUpdate('lk2-submit', studentId);
       res.json({
         moduleProgress: nextModProg,
         lmsProgress: db.studentLmsProgress[studentId],
@@ -2659,6 +2681,106 @@ async function startServer() {
     res.json({ ok: true, modules: filtered });
   });
 
+  app.get('/api/admin/lms/recap', requireAuth('admin'), (_req, res) => {
+    const db = getDb();
+    res.json({
+      studentLmsProgress: getAllStudentLmsProgress(db),
+      updatedAt: new Date().toISOString(),
+    });
+  });
+
+  app.get('/api/admin/lms/stream', (req, res) => {
+    const queryToken =
+      typeof req.query.token === 'string' ? req.query.token.trim() : undefined;
+    const payload = verifyToken(extractBearer(req) || queryToken);
+    if (!payload || payload.role !== 'admin') {
+      res.status(401).json({ error: 'Sesi tidak valid atau telah berakhir.' });
+      return;
+    }
+
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    const db = getDb();
+    const initial = JSON.stringify({
+      reason: 'init',
+      studentId: null,
+      studentLmsProgress: getAllStudentLmsProgress(db),
+      updatedAt: new Date().toISOString(),
+    });
+    res.write(`event: lms-progress\ndata: ${initial}\n\n`);
+
+    lmsRecapListeners.add(res);
+    const keepAlive = setInterval(() => {
+      try {
+        res.write(': ping\n\n');
+      } catch {
+        clearInterval(keepAlive);
+        lmsRecapListeners.delete(res);
+      }
+    }, 25000);
+
+    req.on('close', () => {
+      clearInterval(keepAlive);
+      lmsRecapListeners.delete(res);
+    });
+  });
+
+  app.post('/api/admin/lms/reset-progress', requireAuth('admin'), (req, res) => {
+    const { studentId, moduleId } = req.body as {
+      studentId?: string;
+      moduleId?: string;
+    };
+    const cleanStudentId = String(studentId ?? '').trim();
+    if (!cleanStudentId) {
+      res.status(400).json({ error: 'ID siswa wajib disertakan.' });
+      return;
+    }
+
+    const db = getDb();
+    const student = db.students.find((s) => s.id === cleanStudentId);
+    if (!student) {
+      res.status(404).json({ error: 'Siswa tidak ditemukan.' });
+      return;
+    }
+
+    if (!db.studentLmsProgress || typeof db.studentLmsProgress !== 'object') {
+      db.studentLmsProgress = {};
+    }
+    const existingStuMap = { ...(db.studentLmsProgress[cleanStudentId] ?? {}) };
+    const nowIso = new Date().toISOString();
+    const cleanModId = String(moduleId ?? '').trim();
+
+    if (!cleanModId || cleanModId === 'ALL') {
+      const targetModuleIds = new Set([
+        ...getLmsModules(db).map((m) => m.id),
+        ...Object.keys(existingStuMap),
+      ]);
+      targetModuleIds.forEach((mId) => {
+        existingStuMap[mId] = createResetLmsModuleProgress(mId, nowIso);
+      });
+    } else {
+      existingStuMap[cleanModId] = createResetLmsModuleProgress(
+        cleanModId,
+        nowIso
+      );
+    }
+
+    db.studentLmsProgress[cleanStudentId] = existingStuMap;
+    saveDb(db);
+    broadcastLmsRecapUpdate('admin-reset', cleanStudentId);
+
+    res.json({
+      ok: true,
+      studentId: cleanStudentId,
+      moduleId: cleanModId || 'ALL',
+      studentProgress: existingStuMap,
+      studentLmsProgress: getAllStudentLmsProgress(db),
+    });
+  });
+
   // 14. Admin: Hydrate server cache from Cloud Firestore snapshot (keeps multi-instance & local cache aligned)
   app.post('/api/admin/hydrate', requireAuth('admin'), (req, res) => {
     const body = req.body as Partial<{
@@ -2694,6 +2816,7 @@ async function startServer() {
         nextAll[stuId] = mergeStudentLmsProgressMaps(nextAll[stuId], modMap);
       });
       db.studentLmsProgress = nextAll;
+      broadcastLmsRecapUpdate('hydrate');
     }
     if (body.settings) {
       db.settings = {

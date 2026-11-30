@@ -119,9 +119,66 @@ export function StudentLmsWorkspace({
   const [lk2StartedAtMs, setLk2StartedAtMs] = useState(0);
   const [savingLk2, setSavingLk2] = useState(false);
   const [confirmSubmitLk2, setConfirmSubmitLk2] = useState(false);
+
+  const attemptsStorageKey = `pjok_lms_attempts_${student.nis}`;
+  const [attemptsByModule, setAttemptsByModule] = useState<
+    Record<string, LastLk2ResultState>
+  >(() => {
+    try {
+      const raw = localStorage.getItem(attemptsStorageKey);
+      return raw ? (JSON.parse(raw) as Record<string, LastLk2ResultState>) : {};
+    } catch {
+      return {};
+    }
+  });
   const [lastLk2Result, setLastLk2Result] = useState<LastLk2ResultState | null>(
     null
   );
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(attemptsStorageKey);
+      setAttemptsByModule(
+        raw ? (JSON.parse(raw) as Record<string, LastLk2ResultState>) : {}
+      );
+    } catch {
+      setAttemptsByModule({});
+    }
+  }, [attemptsStorageKey]);
+
+  useEffect(() => {
+    setAttemptsByModule((prev) => {
+      const keysToRemove = Object.keys(prev).filter((modId) => {
+        const prog = progressMap[modId];
+        return prog && prog.resetAt && !prog.lk2Completed;
+      });
+      if (keysToRemove.length === 0) return prev;
+      const next = { ...prev };
+      keysToRemove.forEach((k) => {
+        delete next[k];
+      });
+      try {
+        localStorage.setItem(attemptsStorageKey, JSON.stringify(next));
+      } catch {
+        // Ignore storage quota errors
+      }
+      return next;
+    });
+
+    if (
+      viewMode === 'lk2_result' &&
+      lastLk2Result &&
+      progressMap[lastLk2Result.module.id]?.resetAt &&
+      !progressMap[lastLk2Result.module.id]?.lk2Completed
+    ) {
+      setBanner({
+        type: 'info',
+        text: `Hasil "${lastLk2Result.module.title}" telah di-reset oleh Guru PJOK. Silakan kerjakan ulang mulai dari LK 1.`,
+      });
+      setLastLk2Result(null);
+      setViewMode('overview');
+    }
+  }, [progressMap, attemptsStorageKey, viewMode, lastLk2Result]);
 
   const isLockdownActive =
     viewMode === 'lk1_reading' || viewMode === 'lk2_running';
@@ -272,14 +329,18 @@ export function StudentLmsWorkspace({
           });
           if (res.ok) {
             const data = (await res.json()) as {
+              lmsProgress?: Record<string, LmsModuleProgress>;
               progressMap?: Record<string, LmsModuleProgress>;
+              moduleProgress?: LmsModuleProgress;
               record?: LmsModuleProgress;
             };
-            if (data.progressMap) {
-              updatedProgressMap = data.progressMap;
+            const serverMap = data.lmsProgress ?? data.progressMap;
+            const serverRecord = data.moduleProgress ?? data.record;
+            if (serverMap) {
+              updatedProgressMap = serverMap;
             }
-            if (data.record) {
-              finalPointsEarned = data.record.lk2PointsEarned;
+            if (serverRecord) {
+              finalPointsEarned = serverRecord.lk2PointsEarned;
             }
           }
         } catch {
@@ -288,7 +349,7 @@ export function StudentLmsWorkspace({
       }
 
       onProgressUpdated(updatedProgressMap);
-      setLastLk2Result({
+      const attemptSnapshot: LastLk2ResultState = {
         module: activeModule,
         questions: lk2Questions,
         answers: lk2Answers,
@@ -296,7 +357,17 @@ export function StudentLmsWorkspace({
         pointsEarned: fallbackPoints,
         elapsedSeconds,
         submitReason: reason,
+      };
+      setAttemptsByModule((prev) => {
+        const next = { ...prev, [activeModule.id]: attemptSnapshot };
+        try {
+          localStorage.setItem(attemptsStorageKey, JSON.stringify(next));
+        } catch {
+          // Ignore storage quota errors
+        }
+        return next;
       });
+      setLastLk2Result(attemptSnapshot);
       setSavingLk2(false);
       setViewMode('lk2_result');
       void exitAppFullscreen();
@@ -313,6 +384,7 @@ export function StudentLmsWorkspace({
       progressMap,
       token,
       onProgressUpdated,
+      attemptsStorageKey,
     ]
   );
 
@@ -378,10 +450,12 @@ export function StudentLmsWorkspace({
         });
         if (res.ok) {
           const data = (await res.json()) as {
+            lmsProgress?: Record<string, LmsModuleProgress>;
             progressMap?: Record<string, LmsModuleProgress>;
           };
-          if (data.progressMap) {
-            nextMap = data.progressMap;
+          const serverMap = data.lmsProgress ?? data.progressMap;
+          if (serverMap) {
+            nextMap = serverMap;
           }
         }
       } catch {
@@ -1191,8 +1265,40 @@ export function StudentLmsWorkspace({
           <div className="mt-5 space-y-4">
             {resQuestions.map((q, idx) => {
               const userChoice = resAnswers[q.id];
-              const isCorrect = userChoice === q.correctDisplayIndex;
+              const rawCorrect = (
+                q as RandomizedExamQuestion & { correctIndex?: number }
+              ).correctDisplayIndex;
+              const legacyCorrect = (
+                q as RandomizedExamQuestion & { correctIndex?: number }
+              ).correctIndex;
+              const safeCorrectIdx =
+                typeof rawCorrect === 'number'
+                  ? rawCorrect
+                  : typeof legacyCorrect === 'number'
+                    ? legacyCorrect
+                    : 0;
+              const isCorrect = userChoice === safeCorrectIdx;
               const isUnanswered = userChoice === undefined;
+
+              const normalizedOpts = (Array.isArray(q.options) ? q.options : []).map(
+                (opt, optIdx) => {
+                  const key =
+                    (typeof opt === 'string'
+                      ? OPTION_LABELS[optIdx]
+                      : opt?.displayKey) ||
+                    OPTION_LABELS[optIdx] ||
+                    'A';
+                  const text =
+                    typeof opt === 'string' ? opt : String(opt?.text ?? '');
+                  return { key, text };
+                }
+              );
+
+              const correctOpt = normalizedOpts[safeCorrectIdx];
+              const userOpt =
+                typeof userChoice === 'number'
+                  ? normalizedOpts[userChoice]
+                  : undefined;
 
               return (
                 <div
@@ -1229,45 +1335,96 @@ export function StudentLmsWorkspace({
                     </span>
                   </div>
 
-                  <p className="mt-2.5 text-sm font-semibold text-slate-900">
+                  <p className="mt-2.5 text-sm font-semibold leading-relaxed text-slate-900">
                     {q.question}
                   </p>
 
+                  {/* Semua Opsi Jawaban A-D */}
                   <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    {q.options.map((opt, optIdx) => {
-                      const isTrueOpt = optIdx === q.correctDisplayIndex;
+                    {normalizedOpts.map((opt, optIdx) => {
+                      const isTrueOpt = optIdx === safeCorrectIdx;
                       const isUserOpt = optIdx === userChoice;
                       return (
                         <div
-                          key={`${q.id}-ans-${opt.displayKey}`}
-                          className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-xs ${
+                          key={`${q.id}-ans-${opt.key}-${optIdx}`}
+                          className={`flex items-start justify-between gap-2 rounded-lg border px-3 py-2.5 text-xs ${
                             isTrueOpt
-                              ? 'border-emerald-400 bg-emerald-50 font-semibold text-emerald-900'
+                              ? 'border-emerald-500 bg-emerald-50 font-semibold text-emerald-950'
                               : isUserOpt
-                                ? 'border-red-300 bg-red-50 font-semibold text-red-800'
-                                : 'border-slate-200 bg-white text-slate-600'
+                                ? 'border-red-300 bg-red-50 font-semibold text-red-900'
+                                : 'border-slate-200 bg-white text-slate-700'
                           }`}
                         >
-                          <span className="font-mono font-bold">
-                            {opt.displayKey || OPTION_LABELS[optIdx]}.
-                          </span>
-                          <span>
-                            {opt.text}
-                            {isTrueOpt && ' (Kunci)'}
-                            {isUserOpt && !isTrueOpt && ' (Pilihan Anda)'}
-                          </span>
+                          <div className="flex items-start gap-2">
+                            <span
+                              className={`font-mono font-bold ${
+                                isTrueOpt
+                                  ? 'text-emerald-700'
+                                  : isUserOpt
+                                    ? 'text-red-700'
+                                    : 'text-slate-600'
+                              }`}
+                            >
+                              {opt.key}.
+                            </span>
+                            <span>{opt.text}</span>
+                          </div>
+                          {(isTrueOpt || isUserOpt) && (
+                            <span
+                              className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                                isTrueOpt
+                                  ? 'bg-emerald-600 text-white'
+                                  : 'bg-red-600 text-white'
+                              }`}
+                            >
+                              {isTrueOpt && isUserOpt
+                                ? 'Pilihan Anda · Benar'
+                                : isTrueOpt
+                                  ? 'Jawaban Benar'
+                                  : 'Pilihan Anda'}
+                            </span>
+                          )}
                         </div>
                       );
                     })}
                   </div>
 
-                  <div className="mt-3 rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-xs text-slate-700">
-                    <span className="font-bold text-slate-900">
-                      Pembahasan:{' '}
-                    </span>
-                    {q.explanation?.trim()
-                      ? q.explanation
-                      : `Jawaban yang tepat adalah "${q.options[q.correctDisplayIndex]?.text ?? ''}" sesuai kaidah materi ajar ${resMod.topic}.`}
+                  {/* Ringkasan Kunci Jawaban & Pembahasan */}
+                  <div className="mt-3 space-y-1.5 rounded-xl border border-slate-200 bg-white p-3.5 text-xs text-slate-700">
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-slate-100 pb-2">
+                      <p className="font-semibold text-emerald-800">
+                        Jawaban Benar:{' '}
+                        <span className="font-bold text-emerald-900">
+                          {correctOpt
+                            ? `${correctOpt.key}. ${correctOpt.text}`
+                            : '-'}
+                        </span>
+                      </p>
+                      <p
+                        className={`font-semibold ${
+                          isCorrect
+                            ? 'text-emerald-700'
+                            : isUnanswered
+                              ? 'text-amber-700'
+                              : 'text-red-700'
+                        }`}
+                      >
+                        Jawaban Anda:{' '}
+                        <span>
+                          {userOpt
+                            ? `${userOpt.key}. ${userOpt.text}`
+                            : 'Tidak dijawab'}
+                        </span>
+                      </p>
+                    </div>
+                    <p className="leading-relaxed">
+                      <span className="font-bold text-slate-900">
+                        Pembahasan:{' '}
+                      </span>
+                      {q.explanation?.trim()
+                        ? q.explanation
+                        : `Jawaban yang benar adalah ${correctOpt ? `${correctOpt.key}. "${correctOpt.text}"` : '-'} sesuai kaidah materi ajar ${resMod.topic}.`}
+                    </p>
                   </div>
                 </div>
               );
@@ -1521,31 +1678,48 @@ export function StudentLmsWorkspace({
                       menit) + Pembahasan Otomatis dari Bank Soal {mod.topic}.
                     </p>
 
-                    <button
-                      type="button"
-                      disabled={!lk1Done}
-                      onClick={() => handleStartLk2(mod)}
-                      className={`mt-3 inline-flex w-full items-center justify-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-colors ${
-                        !lk1Done
-                          ? 'cursor-not-allowed bg-slate-200 text-slate-500'
-                          : lk2Done
-                            ? 'border border-emerald-300 bg-white text-emerald-800 hover:bg-emerald-50'
-                            : 'bg-emerald-600 text-white hover:bg-emerald-700'
-                      }`}
-                    >
-                      {lk1Done ? (
-                        <Trophy className="h-3.5 w-3.5" />
-                      ) : (
-                        <Lock className="h-3.5 w-3.5" />
+                    <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+                      {lk1Done && attemptsByModule[mod.id] && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setLastLk2Result(attemptsByModule[mod.id]);
+                            setViewMode('lk2_result');
+                            window.scrollTo({ top: 0, behavior: 'smooth' });
+                          }}
+                          className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-100"
+                        >
+                          <Award className="h-3.5 w-3.5 text-emerald-600" />
+                          <span>Lihat Pembahasan & Kunci</span>
+                        </button>
                       )}
-                      <span>
-                        {!lk1Done
-                          ? 'Terkunci · Selesaikan LK 1 Dahulu'
-                          : lk2Done
-                            ? 'Kerjakan Ulang LK 2 & Lihat Pembahasan'
-                            : 'Kerjakan Soal LK 2 Sekarang'}
-                      </span>
-                    </button>
+
+                      <button
+                        type="button"
+                        disabled={!lk1Done}
+                        onClick={() => handleStartLk2(mod)}
+                        className={`inline-flex flex-1 items-center justify-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-colors ${
+                          !lk1Done
+                            ? 'cursor-not-allowed bg-slate-200 text-slate-500'
+                            : lk2Done
+                              ? 'border border-emerald-300 bg-white text-emerald-800 hover:bg-emerald-50'
+                              : 'bg-emerald-600 text-white hover:bg-emerald-700'
+                        }`}
+                      >
+                        {lk1Done ? (
+                          <Trophy className="h-3.5 w-3.5" />
+                        ) : (
+                          <Lock className="h-3.5 w-3.5" />
+                        )}
+                        <span>
+                          {!lk1Done
+                            ? 'Terkunci · Selesaikan LK 1 Dahulu'
+                            : lk2Done
+                              ? 'Kerjakan Ulang LK 2'
+                              : 'Kerjakan Soal LK 2 Sekarang'}
+                        </span>
+                      </button>
+                    </div>
                   </div>
                 </div>
               </div>

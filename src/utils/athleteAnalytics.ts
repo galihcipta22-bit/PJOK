@@ -11,6 +11,7 @@ import {
   isReplaceableAutoOrPlaceholderNote,
   resolveUnifiedPengetahuanScore,
 } from './gradeDescription.ts';
+import { mergeStudentLmsProgressMaps } from './lmsDefaults.ts';
 
 export const PJOK_MATERIALS = [
   { code: 'ATLETIK', name: 'Atletik & Lari Sprint' },
@@ -1013,47 +1014,10 @@ export function pickFresherStudentPayload(
   const chosen = pickBase();
   const other = chosen === primary ? secondary : primary;
 
-  const mergedProgress: StudentPortalPayload['lmsProgress'] = {
-    ...(other.lmsProgress ?? {}),
-  };
-  Object.entries(chosen.lmsProgress ?? {}).forEach(([modId, prog]) => {
-    const prev = mergedProgress[modId];
-    if (!prev) {
-      mergedProgress[modId] = prog;
-      return;
-    }
-    mergedProgress[modId] = {
-      moduleId: modId,
-      lk1Completed: Boolean(prev.lk1Completed || prog.lk1Completed),
-      lk1CompletedAt: prog.lk1CompletedAt || prev.lk1CompletedAt,
-      lk1PointsEarned: Math.max(
-        prev.lk1PointsEarned || 0,
-        prog.lk1PointsEarned || 0
-      ),
-      lk2Completed: Boolean(prev.lk2Completed || prog.lk2Completed),
-      lk2Score: Math.max(prev.lk2Score || 0, prog.lk2Score || 0),
-      lk2CorrectCount: Math.max(
-        prev.lk2CorrectCount || 0,
-        prog.lk2CorrectCount || 0
-      ),
-      lk2TotalQuestions: Math.max(
-        prev.lk2TotalQuestions || 0,
-        prog.lk2TotalQuestions || 0
-      ),
-      lk2PointsEarned: Math.max(
-        prev.lk2PointsEarned || 0,
-        prog.lk2PointsEarned || 0
-      ),
-      lk2CompletedAt:
-        (prog.lk2PointsEarned || 0) >= (prev.lk2PointsEarned || 0)
-          ? prog.lk2CompletedAt || prev.lk2CompletedAt
-          : prev.lk2CompletedAt || prog.lk2CompletedAt,
-      updatedAt:
-        (prog.updatedAt || '') >= (prev.updatedAt || '')
-          ? prog.updatedAt
-          : prev.updatedAt,
-    };
-  });
+  const mergedProgress = mergeStudentLmsProgressMaps(
+    chosen.lmsProgress,
+    other.lmsProgress
+  );
 
   return {
     ...chosen,

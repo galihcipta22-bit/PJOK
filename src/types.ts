@@ -241,6 +241,7 @@ export interface LmsModuleProgress {
   lk2TotalQuestions: number;
   lk2PointsEarned: number;
   lk2CompletedAt?: string;
+  resetAt?: string;
   updatedAt?: string;
 }
 

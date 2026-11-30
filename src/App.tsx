@@ -40,16 +40,24 @@ import {
   syncFullDatabaseToCloud,
   syncGradeDeltaToCloud,
   syncLmsModulesToCloud,
+  syncStudentLmsProgressDeltaToCloud,
   syncStudentsDeltaToCloud,
 } from './lib/cloudStore.ts';
 import { auth } from './lib/firebase.ts';
 import type {
   AdminDashboardPayload,
+  LmsModuleProgress,
   PublicExamPayload,
   PublicOverviewResponse,
   SchoolSettings,
   StudentPortalPayload,
 } from './types.ts';
+import {
+  DEFAULT_LMS_MODULES,
+  computeStudentLmsSummary,
+  mergeStudentLmsProgressMaps,
+  normalizeLmsModuleList,
+} from './utils/lmsDefaults.ts';
 import {
   analyzeTalent,
   computeFutStats,
@@ -391,6 +399,9 @@ export default function App() {
                   synced = await syncExamBankToCloud(serverPayload);
                 } else if (effectiveSyncScope === 'lms') {
                   synced = await syncLmsModulesToCloud(serverPayload);
+                } else if (effectiveSyncScope === 'lms_progress') {
+                  synced =
+                    await syncStudentLmsProgressDeltaToCloud(serverPayload);
                 } else {
                   synced = await syncFullDatabaseToCloud(serverPayload);
                 }
@@ -475,6 +486,9 @@ export default function App() {
               loadedCloud = await syncExamBankToCloud(existingPayload);
             } else if (syncScope === 'lms') {
               loadedCloud = await syncLmsModulesToCloud(existingPayload);
+            } else if (syncScope === 'lms_progress') {
+              loadedCloud =
+                await syncStudentLmsProgressDeltaToCloud(existingPayload);
             } else {
               loadedCloud = await syncFullDatabaseToCloud(existingPayload);
             }
@@ -715,7 +729,15 @@ export default function App() {
   const handleCommitCloudPayload = useCallback(
     async (
       nextPayload: AdminDashboardPayload,
-      scope: 'config' | 'attendance' | 'students' | 'exam' | 'lms' | 'full' = 'full'
+      scope:
+        | 'config'
+        | 'attendance'
+        | 'students'
+        | 'exam'
+        | 'lms'
+        | 'lms_progress'
+        | 'full' = 'full',
+      targetStudentIds?: string[]
     ): Promise<{ cloudSynced: boolean; warning?: string }> => {
       adminDataRef.current = nextPayload;
       setAdminData(nextPayload);
@@ -738,13 +760,20 @@ export default function App() {
             await syncExamBankToCloud(nextPayload);
           } else if (scope === 'lms') {
             await syncLmsModulesToCloud(nextPayload);
+          } else if (scope === 'lms_progress') {
+            await syncStudentLmsProgressDeltaToCloud(
+              nextPayload,
+              targetStudentIds
+            );
           } else {
             await syncFullDatabaseToCloud(nextPayload);
           }
           clearPendingCloudSync();
           setAdminCloudWarning(null);
-          void fetchPublicOverview(selectedClass, selectedSemester);
-          void fetchPublicExam();
+          if (scope !== 'lms_progress') {
+            void fetchPublicOverview(selectedClass, selectedSemester);
+            void fetchPublicExam();
+          }
           return { cloudSynced: true };
         } catch (err) {
           markPendingCloudSync();
@@ -762,6 +791,61 @@ export default function App() {
       return { cloudSynced: false, warning: offlineWarn };
     },
     [fetchPublicOverview, fetchPublicExam, selectedClass, selectedSemester]
+  );
+
+  const handleLiveLmsProgressSync = useCallback(
+    (
+      incomingProgress: Record<string, Record<string, LmsModuleProgress>>,
+      mode: 'merge' | 'authoritative' = 'merge'
+    ) => {
+      setAdminData((prev) => {
+        if (!prev) return prev;
+        const modules = normalizeLmsModuleList(
+          prev.lmsModules ?? DEFAULT_LMS_MODULES
+        );
+        const currentAll = prev.studentLmsProgress ?? {};
+        const nextAll: Record<string, Record<string, LmsModuleProgress>> = {};
+        const allStudentIds = new Set([
+          ...Object.keys(currentAll),
+          ...Object.keys(incomingProgress),
+        ]);
+        allStudentIds.forEach((stuId) => {
+          nextAll[stuId] =
+            mode === 'authoritative'
+              ? { ...(incomingProgress[stuId] ?? {}) }
+              : mergeStudentLmsProgressMaps(
+                  incomingProgress[stuId],
+                  currentAll[stuId]
+                );
+        });
+
+        const nextStudents = prev.students.map((stu) => {
+          const summary = computeStudentLmsSummary(modules, nextAll[stu.id]);
+          if (
+            stu.lmsPoints === summary.totalPoints &&
+            stu.lmsCompletedLk1 === summary.completedLk1Count &&
+            stu.lmsCompletedLk2 === summary.completedLk2Count
+          ) {
+            return stu;
+          }
+          return {
+            ...stu,
+            lmsPoints: summary.totalPoints,
+            lmsCompletedLk1: summary.completedLk1Count,
+            lmsCompletedLk2: summary.completedLk2Count,
+          };
+        });
+
+        const nextState: AdminDashboardPayload = {
+          ...prev,
+          students: nextStudents,
+          studentLmsProgress: nextAll,
+        };
+        adminDataRef.current = nextState;
+        return nextState;
+      });
+    },
+    []
   );
 
   function handleAdminLoginSuccess(newToken: string) {
@@ -944,6 +1028,7 @@ export default function App() {
                   onConnectCloud={handleConnectCloud}
                   onApplyGradeMutations={handleApplyGradeMutations}
                   onCommitCloudPayload={handleCommitCloudPayload}
+                  onLmsProgressSync={handleLiveLmsProgressSync}
                   onRefresh={async (scope = 'full') => {
                     await fetchAdminDashboard(token, scope);
                     await fetchPublicOverview(

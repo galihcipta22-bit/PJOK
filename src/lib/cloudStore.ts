@@ -65,6 +65,7 @@ import { buildAutoGradeDescription } from '../utils/gradeDescription.ts';
 import {
   DEFAULT_LMS_MODULES,
   computeStudentLmsSummary,
+  mergeStudentLmsProgressMaps,
   normalizeLmsModuleList,
 } from '../utils/lmsDefaults.ts';
 import {
@@ -1826,14 +1827,14 @@ export async function syncGradeDeltaToCloud(params: {
         }))
       );
 
-      let existingReportIds: Set<string>;
+      const existingReportDataMap = new Map<string, Record<string, unknown>>();
       if (reportTargets.length <= 25) {
         const snaps = await Promise.all(
           reportTargets.map((t) => getDoc(doc(db, 'student_reports', t.rId)))
         );
-        existingReportIds = new Set(
-          snaps.filter((s) => s.exists()).map((s) => s.id)
-        );
+        snaps.forEach((s) => {
+          if (s.exists()) existingReportDataMap.set(s.id, s.data());
+        });
       } else {
         const snap = await getDocs(
           query(
@@ -1843,7 +1844,7 @@ export async function syncGradeDeltaToCloud(params: {
         ).catch((err) =>
           handleFirestoreError(err, OperationType.LIST, 'student_reports')
         );
-        existingReportIds = new Set(snap.docs.map((d) => d.id));
+        snap.docs.forEach((d) => existingReportDataMap.set(d.id, d.data()));
       }
 
       let rBatch = writeBatch(db);
@@ -1862,6 +1863,15 @@ export async function syncGradeDeltaToCloud(params: {
           ...stu,
           id: sanitizeFirestoreId(stu.id, 'stu'),
         };
+        const existingDoc = existingReportDataMap.get(rId);
+        const existingLmsProg = (
+          existingDoc?.payload as StudentPortalPayload | undefined
+        )?.lmsProgress;
+        const mergedStuLmsProg = mergeStudentLmsProgressMaps(
+          payload.studentLmsProgress?.[stu.id] ??
+            payload.studentLmsProgress?.[safeStu.id],
+          existingLmsProg
+        );
         const reportPayload = sanitizeForFirestore(
           buildStudentReportPayload({
             student: safeStu,
@@ -1873,10 +1883,15 @@ export async function syncGradeDeltaToCloud(params: {
             semesterKkm: payload.semesterKkm,
             classKkm,
             materials: payload.availableMaterials,
+            lmsModules: payload.lmsModules,
+            lmsProgress:
+              Object.keys(mergedStuLmsProg).length > 0
+                ? mergedStuLmsProg
+                : undefined,
           })
         );
         const reportRef = doc(db, 'student_reports', rId);
-        if (existingReportIds.has(rId)) {
+        if (existingDoc) {
           rBatch.update(reportRef, {
             payload: reportPayload,
             updatedAt: serverTimestamp(),
@@ -1924,6 +1939,8 @@ async function syncStudentReportsSubset(params: {
   semesterKkm: Record<string, number>;
   classKkm: Record<string, number>;
   materials: MaterialDefinition[];
+  lmsModules?: LmsModule[];
+  studentLmsProgress?: Record<string, Record<string, LmsModuleProgress>>;
   pruneOrphans?: boolean;
 }): Promise<void> {
   const {
@@ -1938,6 +1955,8 @@ async function syncStudentReportsSubset(params: {
     semesterKkm,
     classKkm,
     materials,
+    lmsModules,
+    studentLmsProgress,
     pruneOrphans = false,
   } = params;
 
@@ -1961,6 +1980,7 @@ async function syncStudentReportsSubset(params: {
 
   const reportTargets = await Promise.all(
     students.map(async (stu) => ({
+      rawId: stu.id,
       stu: { ...stu, id: sanitizeFirestoreId(stu.id, 'stu') },
       rId: await sha256Hex(`smpn2pjok_${stu.nis.trim()}`),
     }))
@@ -1994,7 +2014,15 @@ async function syncStudentReportsSubset(params: {
     }
   };
 
-  for (const { stu, rId } of reportTargets) {
+  for (const { rawId, stu, rId } of reportTargets) {
+    const existing = existingReportMap.get(rId);
+    const existingLmsProg = (
+      existing?.payload as StudentPortalPayload | undefined
+    )?.lmsProgress;
+    const mergedStuLmsProg = mergeStudentLmsProgressMaps(
+      studentLmsProgress?.[rawId] ?? studentLmsProgress?.[stu.id],
+      existingLmsProg
+    );
     const reportPayload = sanitizeForFirestore(
       buildStudentReportPayload({
         student: stu,
@@ -2006,10 +2034,14 @@ async function syncStudentReportsSubset(params: {
         semesterKkm,
         classKkm,
         materials,
+        lmsModules,
+        lmsProgress:
+          Object.keys(mergedStuLmsProg).length > 0
+            ? mergedStuLmsProg
+            : undefined,
       })
     );
     const reportRef = doc(db, 'student_reports', rId);
-    const existing = existingReportMap.get(rId);
     if (existing) {
       if (!stableEqual(existing.payload, reportPayload)) {
         batch.update(reportRef, {
@@ -2138,6 +2170,8 @@ export async function syncConfigAndOverviewToCloud(
         semesterKkm: payload.semesterKkm,
         classKkm,
         materials: payload.availableMaterials,
+        lmsModules: payload.lmsModules,
+        studentLmsProgress: payload.studentLmsProgress,
       });
     }
 
@@ -2208,6 +2242,81 @@ export async function syncLmsModulesToCloud(
       lmsModules: syncedModules,
     };
   });
+}
+
+export async function syncStudentLmsProgressDeltaToCloud(
+  payload: AdminDashboardPayload,
+  targetStudentIds?: string[]
+): Promise<AdminDashboardPayload> {
+  return enqueueCloudSync(async () => {
+    const user = auth.currentUser;
+    if (!user || !isFirebaseAdminReady()) return payload;
+    const ownerUid = user.uid;
+    const classKkm = normalizeClassKkmMap(payload.classKkm);
+
+    const targetStudents =
+      targetStudentIds && targetStudentIds.length > 0
+        ? payload.students.filter((s) => targetStudentIds.includes(s.id))
+        : payload.students.filter(
+            (s) =>
+              payload.studentLmsProgress?.[s.id] &&
+              Object.keys(payload.studentLmsProgress[s.id]).length > 0
+          );
+
+    if (targetStudents.length > 0) {
+      await syncStudentReportsSubset({
+        ownerUid,
+        students: targetStudents,
+        allStudents: payload.students,
+        settings: payload.settings,
+        grades: payload.grades,
+        attendance: payload.attendance,
+        notifications: payload.notifications,
+        semesters: payload.availableSemesters,
+        semesterKkm: payload.semesterKkm,
+        classKkm,
+        materials: payload.availableMaterials,
+        lmsModules: payload.lmsModules,
+        studentLmsProgress: payload.studentLmsProgress,
+      });
+    }
+
+    return payload;
+  });
+}
+
+export function subscribeAdminStudentLmsProgressFromCloud(
+  onUpdate: (
+    progressByStudent: Record<string, Record<string, LmsModuleProgress>>
+  ) => void
+): Unsubscribe {
+  const user = auth.currentUser;
+  if (!user || !isFirebaseAdminReady()) return () => {};
+  const q = query(
+    collection(db, 'student_reports'),
+    where('ownerUid', '==', user.uid)
+  );
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const result: Record<string, Record<string, LmsModuleProgress>> = {};
+      snapshot.docs.forEach((docSnap) => {
+        const data = docSnap.data() as {
+          studentId?: string;
+          payload?: StudentPortalPayload;
+        };
+        const sid = data.studentId || data.payload?.student?.id;
+        const prog = data.payload?.lmsProgress;
+        if (sid && prog && typeof prog === 'object' && Object.keys(prog).length > 0) {
+          result[sid] = prog;
+        }
+      });
+      onUpdate(result);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.GET, 'student_reports');
+    }
+  );
 }
 
 export async function syncAttendanceDeltaToCloud(
@@ -3007,6 +3116,8 @@ async function syncFullDatabaseToCloudInternal(
     semesterKkm: payload.semesterKkm,
     classKkm,
     materials: payload.availableMaterials,
+    lmsModules: payload.lmsModules,
+    studentLmsProgress: payload.studentLmsProgress,
     pruneOrphans: true,
   });
 
@@ -3071,24 +3182,28 @@ export async function loadAdminDashboardFromCloud(
   }
 
   const cfg = configSnap.data();
-  const [studentsSnap, gradesSnap, attSnap, notifSnap] = await Promise.all([
-    getDocs(
-      query(collection(db, 'students'), where('ownerUid', '==', ownerUid))
-    ).catch((err) => handleFirestoreError(err, OperationType.LIST, 'students')),
-    getDocs(
-      query(collection(db, 'grades'), where('ownerUid', '==', ownerUid))
-    ).catch((err) => handleFirestoreError(err, OperationType.LIST, 'grades')),
-    getDocs(
-      query(collection(db, 'attendance'), where('ownerUid', '==', ownerUid))
-    ).catch((err) =>
-      handleFirestoreError(err, OperationType.LIST, 'attendance')
-    ),
-    getDocs(
-      query(collection(db, 'notifications'), where('ownerUid', '==', ownerUid))
-    ).catch((err) =>
-      handleFirestoreError(err, OperationType.LIST, 'notifications')
-    ),
-  ]);
+  const [studentsSnap, gradesSnap, attSnap, notifSnap, reportsSnap] =
+    await Promise.all([
+      getDocs(
+        query(collection(db, 'students'), where('ownerUid', '==', ownerUid))
+      ).catch((err) => handleFirestoreError(err, OperationType.LIST, 'students')),
+      getDocs(
+        query(collection(db, 'grades'), where('ownerUid', '==', ownerUid))
+      ).catch((err) => handleFirestoreError(err, OperationType.LIST, 'grades')),
+      getDocs(
+        query(collection(db, 'attendance'), where('ownerUid', '==', ownerUid))
+      ).catch((err) =>
+        handleFirestoreError(err, OperationType.LIST, 'attendance')
+      ),
+      getDocs(
+        query(collection(db, 'notifications'), where('ownerUid', '==', ownerUid))
+      ).catch((err) =>
+        handleFirestoreError(err, OperationType.LIST, 'notifications')
+      ),
+      getDocs(
+        query(collection(db, 'student_reports'), where('ownerUid', '==', ownerUid))
+      ).catch(() => null),
+    ]);
 
   if (
     studentsSnap.empty &&
@@ -3549,7 +3664,42 @@ export async function loadAdminDashboardFromCloud(
     ? normalizeLmsModuleList(fallbackPayload?.lmsModules)
     : effectiveLmsModules;
 
-  const studentLmsProgress = fallbackPayload?.studentLmsProgress ?? {};
+  const cloudStudentLmsProgress: Record<
+    string,
+    Record<string, LmsModuleProgress>
+  > = {};
+  if (reportsSnap) {
+    reportsSnap.docs.forEach((docSnap) => {
+      const data = docSnap.data() as {
+        studentId?: string;
+        payload?: StudentPortalPayload;
+      };
+      const sid = data.studentId || data.payload?.student?.id;
+      const prog = data.payload?.lmsProgress;
+      if (sid && prog && typeof prog === 'object') {
+        cloudStudentLmsProgress[sid] = mergeStudentLmsProgressMaps(
+          cloudStudentLmsProgress[sid],
+          prog
+        );
+      }
+    });
+  }
+
+  const studentLmsProgress: Record<
+    string,
+    Record<string, LmsModuleProgress>
+  > = {};
+  const allProgressStuIds = new Set([
+    ...Object.keys(cloudStudentLmsProgress),
+    ...Object.keys(fallbackPayload?.studentLmsProgress ?? {}),
+  ]);
+  allProgressStuIds.forEach((stuId) => {
+    studentLmsProgress[stuId] = mergeStudentLmsProgressMaps(
+      fallbackPayload?.studentLmsProgress?.[stuId],
+      cloudStudentLmsProgress[stuId]
+    );
+  });
+
   const studentsWithLms = students.map((stu) => {
     const lmsSummary = computeStudentLmsSummary(
       finalLmsModules,
@@ -3557,9 +3707,9 @@ export async function loadAdminDashboardFromCloud(
     );
     return {
       ...stu,
-      lmsPoints: stu.lmsPoints ?? lmsSummary.totalPoints,
-      lmsCompletedLk1: stu.lmsCompletedLk1 ?? lmsSummary.completedLk1Count,
-      lmsCompletedLk2: stu.lmsCompletedLk2 ?? lmsSummary.completedLk2Count,
+      lmsPoints: lmsSummary.totalPoints,
+      lmsCompletedLk1: lmsSummary.completedLk1Count,
+      lmsCompletedLk2: lmsSummary.completedLk2Count,
     };
   });
 

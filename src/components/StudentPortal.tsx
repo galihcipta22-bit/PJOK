@@ -167,6 +167,47 @@ export function StudentPortal({
     [payload.lmsProgress, localLmsProgress]
   );
 
+  // When Admin resets a module on server/Cloud, purge stale completion & attempt review from localStorage
+  useEffect(() => {
+    const resetModIds: string[] = [];
+    Object.entries(mergedLmsProgress).forEach(([modId, prog]) => {
+      const localPrev = localLmsProgress[modId];
+      if (
+        prog.resetAt &&
+        !prog.lk1Completed &&
+        !prog.lk2Completed &&
+        (localPrev?.lk1Completed ||
+          localPrev?.lk2Completed ||
+          localPrev?.resetAt !== prog.resetAt)
+      ) {
+        resetModIds.push(modId);
+      }
+    });
+
+    if (resetModIds.length === 0) return;
+    setLocalLmsProgress(mergedLmsProgress);
+    try {
+      localStorage.setItem(lmsStorageKey, JSON.stringify(mergedLmsProgress));
+      const attemptsKey = `pjok_lms_attempts_${student.nis}`;
+      const rawAttempts = localStorage.getItem(attemptsKey);
+      if (rawAttempts) {
+        const parsed = JSON.parse(rawAttempts) as Record<string, unknown>;
+        let changed = false;
+        resetModIds.forEach((mId) => {
+          if (mId in parsed) {
+            delete parsed[mId];
+            changed = true;
+          }
+        });
+        if (changed) {
+          localStorage.setItem(attemptsKey, JSON.stringify(parsed));
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }, [mergedLmsProgress, localLmsProgress, lmsStorageKey, student.nis]);
+
   const lmsSummary = useMemo(
     () => computeStudentLmsSummary(effectiveLmsModules, mergedLmsProgress),
     [effectiveLmsModules, mergedLmsProgress]
@@ -175,7 +216,7 @@ export function StudentPortal({
   function handleLmsProgressUpdated(
     nextProgress: Record<string, LmsModuleProgress>
   ) {
-    const merged = mergeStudentLmsProgressMaps(mergedLmsProgress, nextProgress);
+    const merged = mergeStudentLmsProgressMaps(nextProgress, mergedLmsProgress);
     setLocalLmsProgress(merged);
     try {
       localStorage.setItem(lmsStorageKey, JSON.stringify(merged));
@@ -239,6 +280,16 @@ export function StudentPortal({
     window.addEventListener('focus', handleFocus);
     return () => window.removeEventListener('focus', handleFocus);
   }, [onRefresh]);
+
+  useEffect(() => {
+    if (activePortalTab !== 'lms' || token.startsWith('cloud-student:')) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      void onRefresh();
+    }, 6000);
+    return () => window.clearInterval(timer);
+  }, [activePortalTab, token, onRefresh]);
 
   const semesterGrades = useMemo(
     () => grades.filter((g) => g.semester === selectedSemester),

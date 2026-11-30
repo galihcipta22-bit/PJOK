@@ -473,6 +473,42 @@ export function computeStudentLmsSummary(
   };
 }
 
+function parseIsoTimestampMs(ts?: string): number {
+  if (!ts) return 0;
+  const ms = Date.parse(ts);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function getProgressLatestActivityMs(prog: LmsModuleProgress): number {
+  return Math.max(
+    parseIsoTimestampMs(prog.lk1CompletedAt),
+    parseIsoTimestampMs(prog.lk2CompletedAt),
+    parseIsoTimestampMs(prog.updatedAt)
+  );
+}
+
+function isActiveLmsResetRecord(prog: LmsModuleProgress): boolean {
+  return Boolean(prog.resetAt) && !prog.lk1Completed && !prog.lk2Completed;
+}
+
+export function createResetLmsModuleProgress(
+  moduleId: string,
+  nowIso = new Date().toISOString()
+): LmsModuleProgress {
+  return {
+    moduleId,
+    lk1Completed: false,
+    lk1PointsEarned: 0,
+    lk2Completed: false,
+    lk2Score: 0,
+    lk2CorrectCount: 0,
+    lk2TotalQuestions: 0,
+    lk2PointsEarned: 0,
+    resetAt: nowIso,
+    updatedAt: nowIso,
+  };
+}
+
 export function mergeStudentLmsProgressMaps(
   primary: Record<string, LmsModuleProgress> | undefined | null,
   secondary: Record<string, LmsModuleProgress> | undefined | null
@@ -495,7 +531,43 @@ export function mergeStudentLmsProgressMaps(
       merged[moduleId] = { ...a };
       return;
     }
-    merged[moduleId] = {
+
+    const aReset = isActiveLmsResetRecord(a);
+    const bReset = isActiveLmsResetRecord(b);
+
+    if (aReset && bReset) {
+      merged[moduleId] =
+        parseIsoTimestampMs(a.resetAt) >= parseIsoTimestampMs(b.resetAt)
+          ? { ...a }
+          : { ...b };
+      return;
+    }
+
+    if (aReset && !bReset) {
+      const aResetMs = parseIsoTimestampMs(a.resetAt);
+      const bActMs = getProgressLatestActivityMs(b);
+      if (aResetMs >= bActMs) {
+        merged[moduleId] = { ...a };
+        return;
+      }
+      merged[moduleId] = { ...b };
+      delete merged[moduleId].resetAt;
+      return;
+    }
+
+    if (bReset && !aReset) {
+      const bResetMs = parseIsoTimestampMs(b.resetAt);
+      const aActMs = getProgressLatestActivityMs(a);
+      if (bResetMs >= aActMs) {
+        merged[moduleId] = { ...b };
+        return;
+      }
+      merged[moduleId] = { ...a };
+      delete merged[moduleId].resetAt;
+      return;
+    }
+
+    const nextEntry: LmsModuleProgress = {
       moduleId,
       lk1Completed: Boolean(a.lk1Completed || b.lk1Completed),
       lk1CompletedAt: a.lk1CompletedAt || b.lk1CompletedAt,
@@ -524,6 +596,7 @@ export function mergeStudentLmsProgressMaps(
       updatedAt:
         (a.updatedAt || '') >= (b.updatedAt || '') ? a.updatedAt : b.updatedAt,
     };
+    merged[moduleId] = nextEntry;
   });
 
   return merged;

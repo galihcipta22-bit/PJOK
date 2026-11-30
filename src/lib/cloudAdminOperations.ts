@@ -8,6 +8,7 @@ import type {
   ExamSettings,
   GradeRecord,
   LmsModule,
+  LmsModuleProgress,
   MaterialCode,
   MaterialDefinition,
   NotificationRecord,
@@ -23,6 +24,8 @@ import {
 import {
   DEFAULT_LMS_MODULES,
   MIN_LMS_LK2_QUESTIONS,
+  computeStudentLmsSummary,
+  createResetLmsModuleProgress,
   normalizeLmsModule,
   normalizeLmsModuleList,
 } from '../utils/lmsDefaults.ts';
@@ -2165,6 +2168,69 @@ export function applyDeleteLmsModuleCloudLocal(
     nextPayload: {
       ...payload,
       lmsModules: filtered,
+    },
+  };
+}
+
+export function applyResetStudentLmsModuleCloudLocal(
+  payload: AdminDashboardPayload,
+  studentId: string,
+  moduleId?: string
+):
+  | {
+      ok: true;
+      nextPayload: AdminDashboardPayload;
+      studentProgress: Record<string, LmsModuleProgress>;
+    }
+  | { ok: false; error: string } {
+  const cleanStudentId = String(studentId ?? '').trim();
+  const targetStudent = payload.students.find((s) => s.id === cleanStudentId);
+  if (!targetStudent) {
+    return { ok: false, error: 'Siswa tidak ditemukan.' };
+  }
+
+  const modules = normalizeLmsModuleList(
+    payload.lmsModules ?? DEFAULT_LMS_MODULES
+  );
+  const allProgress = { ...(payload.studentLmsProgress ?? {}) };
+  const stuMap: Record<string, LmsModuleProgress> = {
+    ...(allProgress[cleanStudentId] ?? {}),
+  };
+  const nowIso = new Date().toISOString();
+  const cleanModId = String(moduleId ?? '').trim();
+
+  if (!cleanModId || cleanModId === 'ALL') {
+    const targetIds = new Set([
+      ...modules.map((m) => m.id),
+      ...Object.keys(stuMap),
+    ]);
+    targetIds.forEach((mId) => {
+      stuMap[mId] = createResetLmsModuleProgress(mId, nowIso);
+    });
+  } else {
+    stuMap[cleanModId] = createResetLmsModuleProgress(cleanModId, nowIso);
+  }
+
+  allProgress[cleanStudentId] = stuMap;
+  const summary = computeStudentLmsSummary(modules, stuMap);
+  const nextStudents = payload.students.map((s) =>
+    s.id === cleanStudentId
+      ? {
+          ...s,
+          lmsPoints: summary.totalPoints,
+          lmsCompletedLk1: summary.completedLk1Count,
+          lmsCompletedLk2: summary.completedLk2Count,
+        }
+      : s
+  );
+
+  return {
+    ok: true,
+    studentProgress: stuMap,
+    nextPayload: {
+      ...payload,
+      students: nextStudents,
+      studentLmsProgress: allProgress,
     },
   };
 }
