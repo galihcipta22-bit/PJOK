@@ -39,6 +39,7 @@ import {
   syncExamBankToCloud,
   syncFullDatabaseToCloud,
   syncGradeDeltaToCloud,
+  syncLmsModulesToCloud,
   syncStudentsDeltaToCloud,
 } from './lib/cloudStore.ts';
 import { auth } from './lib/firebase.ts';
@@ -388,6 +389,8 @@ export default function App() {
                   synced = await syncStudentsDeltaToCloud(serverPayload);
                 } else if (effectiveSyncScope === 'exam') {
                   synced = await syncExamBankToCloud(serverPayload);
+                } else if (effectiveSyncScope === 'lms') {
+                  synced = await syncLmsModulesToCloud(serverPayload);
                 } else {
                   synced = await syncFullDatabaseToCloud(serverPayload);
                 }
@@ -470,6 +473,8 @@ export default function App() {
               loadedCloud = await syncStudentsDeltaToCloud(existingPayload);
             } else if (syncScope === 'exam') {
               loadedCloud = await syncExamBankToCloud(existingPayload);
+            } else if (syncScope === 'lms') {
+              loadedCloud = await syncLmsModulesToCloud(existingPayload);
             } else {
               loadedCloud = await syncFullDatabaseToCloud(existingPayload);
             }
@@ -710,7 +715,7 @@ export default function App() {
   const handleCommitCloudPayload = useCallback(
     async (
       nextPayload: AdminDashboardPayload,
-      scope: 'config' | 'attendance' | 'students' | 'exam' | 'full' = 'full'
+      scope: 'config' | 'attendance' | 'students' | 'exam' | 'lms' | 'full' = 'full'
     ): Promise<{ cloudSynced: boolean; warning?: string }> => {
       adminDataRef.current = nextPayload;
       setAdminData(nextPayload);
@@ -731,6 +736,8 @@ export default function App() {
             await syncStudentsDeltaToCloud(nextPayload);
           } else if (scope === 'exam') {
             await syncExamBankToCloud(nextPayload);
+          } else if (scope === 'lms') {
+            await syncLmsModulesToCloud(nextPayload);
           } else {
             await syncFullDatabaseToCloud(nextPayload);
           }
@@ -918,6 +925,7 @@ export default function App() {
                     token={token}
                     payload={studentData}
                     onRefresh={() => fetchStudentPortal(token)}
+                    onLockChange={setExamLocked}
                   />
                 )
               )}

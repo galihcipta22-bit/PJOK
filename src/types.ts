@@ -178,26 +178,6 @@ export interface TopStudentOverviewItem {
   bestMaterialName: string;
 }
 
-export interface StudentPortalPayload {
-  student: StudentRecord;
-  settings: SchoolSettings;
-  grades: GradeRecord[];
-  attendance: AttendanceRecord[];
-  notifications: NotificationRecord[];
-  availableSemesters: string[];
-  semesterKkm: Record<string, number>;
-  classKkm?: Record<string, number>;
-  availableMaterials: { code: MaterialCode; name: string }[];
-  futStats: FutCardStats;
-  talent: TalentRecommendation;
-}
-
-export interface AdminStudentSummary extends StudentRecord {
-  futStats: FutCardStats;
-  talent: TalentRecommendation;
-  latestAttendance?: AttendanceRecord;
-  gradesCount: number;
-}
 
 export interface DefaultSnapshotInfo {
   exists: boolean;
@@ -231,6 +211,79 @@ export interface PublicExamPayload {
   updatedAt?: string;
 }
 
+export interface LmsModule {
+  id: string;
+  order: number;
+  topic: string;
+  title: string;
+  summary: string;
+  lk1Title: string;
+  lk1Content: string;
+  lk1MinReadSeconds: number;
+  lk1Points: number;
+  lk2Title: string;
+  lk2QuestionCount: number;
+  lk2DurationMinutes: number;
+  lk2Points: number;
+  lk2MinPassScore: number;
+  isPublished: boolean;
+  updatedAt?: string;
+}
+
+export interface LmsModuleProgress {
+  moduleId: string;
+  lk1Completed: boolean;
+  lk1CompletedAt?: string;
+  lk1PointsEarned: number;
+  lk2Completed: boolean;
+  lk2Score: number;
+  lk2CorrectCount: number;
+  lk2TotalQuestions: number;
+  lk2PointsEarned: number;
+  lk2CompletedAt?: string;
+  updatedAt?: string;
+}
+
+export interface StudentLmsSummary {
+  totalPoints: number;
+  maxPoints: number;
+  completedLk1Count: number;
+  completedLk2Count: number;
+  totalModules: number;
+}
+
+export interface PublicLmsPayload {
+  modules: LmsModule[];
+  updatedAt?: string;
+}
+
+export interface StudentPortalPayload {
+  student: StudentRecord;
+  settings: SchoolSettings;
+  grades: GradeRecord[];
+  attendance: AttendanceRecord[];
+  notifications: NotificationRecord[];
+  availableSemesters: string[];
+  semesterKkm: Record<string, number>;
+  classKkm?: Record<string, number>;
+  availableMaterials: { code: MaterialCode; name: string }[];
+  futStats: FutCardStats;
+  talent: TalentRecommendation;
+  lmsModules?: LmsModule[];
+  lmsProgress?: Record<string, LmsModuleProgress>;
+  lmsQuestions?: ExamQuestion[];
+}
+
+export interface AdminStudentSummary extends StudentRecord {
+  futStats: FutCardStats;
+  talent: TalentRecommendation;
+  latestAttendance?: AttendanceRecord;
+  gradesCount: number;
+  lmsPoints?: number;
+  lmsCompletedLk1?: number;
+  lmsCompletedLk2?: number;
+}
+
 export interface AdminDashboardPayload {
   settings: SchoolSettings;
   students: AdminStudentSummary[];
@@ -245,4 +298,7 @@ export interface AdminDashboardPayload {
   defaultSnapshotInfo?: DefaultSnapshotInfo;
   examSettings?: ExamSettings;
   examQuestions?: ExamQuestion[];
+  lmsModules?: LmsModule[];
+  studentLmsProgress?: Record<string, Record<string, LmsModuleProgress>>;
 }
+

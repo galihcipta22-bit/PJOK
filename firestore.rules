@@ -237,6 +237,17 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidPublicLmsDoc(data) {
+      return data.keys().hasAll(['id', 'modules', 'ownerUid', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'modules', 'ownerUid', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.modules is list && data.modules.size() <= 100 &&
+        isValidId(data.ownerUid) &&
+        data.ownerUid == request.auth.uid &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // Collection 1: /admins/{uid}
     match /admins/{uid} {
       allow get: if isValidId(uid) && isVerifiedUser() && (request.auth.uid == uid || isAdmin());
@@ -465,6 +476,27 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly(['settings', 'questions', 'updatedAt']);
+      allow delete: if isValidId(docId) && isAdmin();
+    }
+
+    // Collection 11: /public_lms/{docId} (Non-PII PJOK LMS modules for LK 1 & LK 2; no unauthenticated list)
+    match /public_lms/{docId} {
+      allow get: if isValidId(docId);
+      allow list: if isAdmin() && resource.data.ownerUid == request.auth.uid;
+      allow create: if isValidId(docId) &&
+        isAdmin() &&
+        isValidPublicLmsDoc(incoming()) &&
+        incoming().id == docId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(docId) &&
+        isAdmin() &&
+        isValidPublicLmsDoc(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['modules', 'updatedAt']);
       allow delete: if isValidId(docId) && isAdmin();
     }
   }

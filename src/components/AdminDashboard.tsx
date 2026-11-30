@@ -17,7 +17,9 @@ import {
   EyeOff,
   FileSpreadsheet,
   FileText,
+  GraduationCap,
   ImagePlus,
+  Lock,
   MessageCircle,
   Nfc,
   Pencil,
@@ -49,6 +51,7 @@ import {
   applyAttendanceScanCloudLocal,
   applyBatchGradesCloudLocal,
   applyDeleteExamQuestionCloudLocal,
+  applyDeleteLmsModuleCloudLocal,
   applyDeleteMaterialCloudLocal,
   applyDeleteSemesterCloudLocal,
   applyDeleteStudentCloudLocal,
@@ -61,6 +64,7 @@ import {
   applySaveClassKkmCloudLocal,
   applySaveExamQuestionCloudLocal,
   applySaveExamSettingsCloudLocal,
+  applySaveLmsModuleCloudLocal,
   applySaveMaterialCloudLocal,
   applySaveSemesterCloudLocal,
   applySaveSettingsCloudLocal,
@@ -83,6 +87,7 @@ import type {
   ExamQuestion,
   ExamSettings,
   GradeRecord,
+  LmsModule,
   MaterialCode,
   NotificationRecord,
   SchoolSettings,
@@ -106,6 +111,13 @@ import {
   normalizeExamQuestionList,
   normalizeExamSettings,
 } from '../utils/examBank.ts';
+import {
+  DEFAULT_LMS_MODULES,
+  MIN_LMS_LK2_QUESTIONS,
+  computeStudentLmsSummary,
+  getExamQuestionsForLmsTopic,
+  normalizeLmsModuleList,
+} from '../utils/lmsDefaults.ts';
 import {
   analyzeTalent,
   computeFutStats,
@@ -141,6 +153,7 @@ export type AdminRefreshScope =
   | 'attendance'
   | 'students'
   | 'exam'
+  | 'lms'
   | 'pull'
   | 'sync';
 
@@ -153,7 +166,7 @@ interface AdminDashboardProps {
   ) => Promise<{ cloudSynced: boolean; warning?: string }>;
   onCommitCloudPayload?: (
     nextPayload: AdminDashboardPayload,
-    scope?: 'config' | 'attendance' | 'students' | 'exam' | 'full'
+    scope?: 'config' | 'attendance' | 'students' | 'exam' | 'lms' | 'full'
   ) => Promise<{ cloudSynced: boolean; warning?: string }>;
   cloudConnected?: boolean;
   cloudWarning?: string | null;
@@ -168,6 +181,7 @@ type AdminTab =
   | 'attendance'
   | 'students'
   | 'exam'
+  | 'lms'
   | 'settings';
 
 type ImportMode = 'merge' | 'replace';
@@ -293,6 +307,8 @@ export function AdminDashboard({
     availableMaterials,
     examSettings: rawExamSettings,
     examQuestions: rawExamQuestions,
+    lmsModules: rawLmsModules,
+    studentLmsProgress: rawStudentLmsProgress,
     defaultSnapshotInfo,
   } = payload;
 
@@ -304,6 +320,16 @@ export function AdminDashboard({
   const examQuestions = useMemo(
     () => normalizeExamQuestionList(rawExamQuestions ?? DEFAULT_EXAM_QUESTIONS),
     [rawExamQuestions]
+  );
+
+  const lmsModules = useMemo(
+    () => normalizeLmsModuleList(rawLmsModules ?? DEFAULT_LMS_MODULES),
+    [rawLmsModules]
+  );
+
+  const studentLmsProgress = useMemo(
+    () => rawStudentLmsProgress ?? {},
+    [rawStudentLmsProgress]
   );
 
   const classKkm = useMemo(
@@ -521,6 +547,33 @@ export function AdminDashboard({
   const [confirmDeleteExamId, setConfirmDeleteExamId] = useState<string | null>(
     null
   );
+
+  // LMS & LK Pembelajaran State
+  const createEmptyLmsDraft = (nextOrder: number) => ({
+    id: undefined as string | undefined,
+    order: nextOrder,
+    topic: 'Bola Basket',
+    title: '',
+    summary: '',
+    lk1Title: '',
+    lk1Content: '',
+    lk1MinReadSeconds: 15,
+    lk1Points: 50,
+    lk2Title: '',
+    lk2QuestionCount: MIN_LMS_LK2_QUESTIONS,
+    lk2DurationMinutes: 15,
+    lk2Points: 100,
+    lk2MinPassScore: 70,
+    isPublished: true,
+  });
+  const [editingLmsModule, setEditingLmsModule] = useState(() =>
+    createEmptyLmsDraft(lmsModules.length + 1)
+  );
+  const [savingLmsModule, setSavingLmsModule] = useState(false);
+  const [confirmDeleteLmsId, setConfirmDeleteLmsId] = useState<string | null>(
+    null
+  );
+  const [lmsStudentSearch, setLmsStudentSearch] = useState('');
 
   // Import Mode & Confirmation Modal State
   const [gradeImportMode, setGradeImportMode] = useState<ImportMode>('merge');
@@ -3328,6 +3381,215 @@ export function AdminDashboard({
     }
   }
 
+  function handleResetLmsDraft() {
+    setEditingLmsModule({
+      id: undefined,
+      order: lmsModules.length + 1,
+      topic: 'Bola Basket',
+      title: '',
+      summary: '',
+      lk1Title: '',
+      lk1Content: '',
+      lk1MinReadSeconds: 15,
+      lk1Points: 50,
+      lk2Title: '',
+      lk2QuestionCount: MIN_LMS_LK2_QUESTIONS,
+      lk2DurationMinutes: 15,
+      lk2Points: 100,
+      lk2MinPassScore: 70,
+      isPublished: true,
+    });
+  }
+
+  function handleSelectLmsModuleForEdit(mod: LmsModule) {
+    setEditingLmsModule({
+      id: mod.id,
+      order: mod.order,
+      topic: mod.topic,
+      title: mod.title,
+      summary: mod.summary,
+      lk1Title: mod.lk1Title,
+      lk1Content: mod.lk1Content,
+      lk1MinReadSeconds: mod.lk1MinReadSeconds,
+      lk1Points: mod.lk1Points,
+      lk2Title: mod.lk2Title,
+      lk2QuestionCount: Math.max(MIN_LMS_LK2_QUESTIONS, mod.lk2QuestionCount),
+      lk2DurationMinutes: mod.lk2DurationMinutes,
+      lk2Points: mod.lk2Points,
+      lk2MinPassScore: mod.lk2MinPassScore,
+      isPublished: mod.isPublished,
+    });
+  }
+
+  async function handleSaveLmsModule(e: FormEvent) {
+    e.preventDefault();
+    setSavingLmsModule(true);
+    setFeedbackBanner(null);
+    try {
+      const reqBody = {
+        ...editingLmsModule,
+        lk2QuestionCount: Math.max(
+          MIN_LMS_LK2_QUESTIONS,
+          Number(editingLmsModule.lk2QuestionCount) || MIN_LMS_LK2_QUESTIONS
+        ),
+      };
+      const apiRes = await tryJsonApiFetchWithRetry<{ error?: string }>(
+        '/api/admin/lms/modules',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify(reqBody),
+        },
+        isCloudAdminToken(token)
+      );
+
+      if (apiRes.reachable) {
+        if (!apiRes.ok) {
+          setFeedbackBanner({
+            type: 'error',
+            text: apiRes.data.error || 'Gagal menyimpan modul LMS.',
+          });
+          return;
+        }
+        await onRefresh('lms');
+      } else {
+        const localRes = applySaveLmsModuleCloudLocal(payload, reqBody);
+        if (!localRes.ok) {
+          setFeedbackBanner({ type: 'error', text: localRes.error });
+          return;
+        }
+        if (onCommitCloudPayload) {
+          await onCommitCloudPayload(localRes.nextPayload, 'lms');
+        }
+      }
+
+      const wasEdit = Boolean(editingLmsModule.id);
+      handleResetLmsDraft();
+      setFeedbackBanner({
+        type: 'success',
+        text: wasEdit
+          ? 'Modul LMS (LK 1 & LK 2) beserta pengaturan poin berhasil diperbarui.'
+          : 'Modul LMS baru berhasil ditambahkan dan dipublikasikan ke akun siswa.',
+      });
+    } catch {
+      setFeedbackBanner({
+        type: 'error',
+        text: 'Gagal menyimpan modul LMS.',
+      });
+    } finally {
+      setSavingLmsModule(false);
+    }
+  }
+
+  async function handleToggleLmsModulePublish(mod: LmsModule) {
+    setSavingLmsModule(true);
+    setFeedbackBanner(null);
+    try {
+      const reqBody: LmsModule = {
+        ...mod,
+        isPublished: !mod.isPublished,
+        updatedAt: new Date().toISOString(),
+      };
+      const apiRes = await tryJsonApiFetchWithRetry<{ error?: string }>(
+        '/api/admin/lms/modules',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify(reqBody),
+        },
+        isCloudAdminToken(token)
+      );
+
+      if (apiRes.reachable) {
+        if (!apiRes.ok) {
+          setFeedbackBanner({
+            type: 'error',
+            text: apiRes.data.error || 'Gagal mengubah status modul LMS.',
+          });
+          return;
+        }
+        await onRefresh('lms');
+      } else {
+        const localRes = applySaveLmsModuleCloudLocal(payload, reqBody);
+        if (!localRes.ok) {
+          setFeedbackBanner({ type: 'error', text: localRes.error });
+          return;
+        }
+        if (onCommitCloudPayload) {
+          await onCommitCloudPayload(localRes.nextPayload, 'lms');
+        }
+      }
+
+      setFeedbackBanner({
+        type: 'success',
+        text: reqBody.isPublished
+          ? `Modul LMS "${mod.title}" sekarang TAMPIL di akun siswa.`
+          : `Modul LMS "${mod.title}" sekarang DISEMBUNYIKAN dari akun siswa.`,
+      });
+    } catch {
+      setFeedbackBanner({
+        type: 'error',
+        text: 'Gagal mengubah visibilitas modul LMS.',
+      });
+    } finally {
+      setSavingLmsModule(false);
+    }
+  }
+
+  async function handleDeleteLmsModule(moduleId: string) {
+    setFeedbackBanner(null);
+    try {
+      const apiRes = await tryJsonApiFetchWithRetry<{ error?: string }>(
+        `/api/admin/lms/modules/${encodeURIComponent(moduleId)}`,
+        {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${token}` },
+        },
+        isCloudAdminToken(token)
+      );
+
+      if (apiRes.reachable) {
+        if (!apiRes.ok) {
+          setFeedbackBanner({
+            type: 'error',
+            text: apiRes.data.error || 'Gagal menghapus modul LMS.',
+          });
+          return;
+        }
+        await onRefresh('lms');
+      } else {
+        const localRes = applyDeleteLmsModuleCloudLocal(payload, moduleId);
+        if (!localRes.ok) {
+          setFeedbackBanner({ type: 'error', text: localRes.error });
+          return;
+        }
+        if (onCommitCloudPayload) {
+          await onCommitCloudPayload(localRes.nextPayload, 'lms');
+        }
+      }
+
+      if (editingLmsModule.id === moduleId) {
+        handleResetLmsDraft();
+      }
+      setConfirmDeleteLmsId(null);
+      setFeedbackBanner({
+        type: 'success',
+        text: 'Modul LMS dihapus dan disinkronkan.',
+      });
+    } catch {
+      setFeedbackBanner({
+        type: 'error',
+        text: 'Gagal menghapus modul LMS.',
+      });
+    }
+  }
+
   async function handleImportExamSpreadsheet(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -3758,6 +4020,7 @@ export function AdminDashboard({
             { id: 'attendance', label: 'Absensi QR & RFID', icon: QrCode },
             { id: 'students', label: 'Data Siswa & Foto', icon: Users },
             { id: 'exam', label: 'Bank Soal Ujian', icon: ClipboardList },
+            { id: 'lms', label: 'LMS & LK Materi', icon: GraduationCap },
             { id: 'settings', label: 'Pengaturan & Logo', icon: Settings },
           ] as const
         ).map((item) => {
@@ -7656,6 +7919,616 @@ export function AdminDashboard({
                       </div>
                     </div>
                   ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 8: LMS & LK MATERI AJAR + POIN PESERTA DIDIK */}
+      {activeTab === 'lms' && (
+        <div className="mt-6 space-y-6">
+          <div className="rounded-2xl border border-slate-200 bg-slate-900 p-6 text-white">
+            <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+              <div>
+                <p className="text-xs font-semibold text-emerald-400">
+                  Manajemen LMS Peserta Didik · LK 1 Materi & LK 2 Latihan
+                </p>
+                <h2 className="mt-1 font-display text-xl font-bold text-white">
+                  Atur Materi Ajar Terkunci (LK 1), Soal Pembahasan (LK 2), & Poin LMS
+                </h2>
+                <p className="mt-1 text-xs leading-relaxed text-slate-300">
+                  Siswa wajib membaca materi LK 1 dalam mode Full Screen anti-capture sampai tuntas sebelum LK 2 (min. {MIN_LMS_LK2_QUESTIONS} soal acak + pembahasan otomatis dari Bank Soal) terbuka.
+                </p>
+              </div>
+              <div className="flex shrink-0 items-center gap-3 rounded-xl border border-slate-800 bg-slate-950 px-4 py-3 text-center">
+                <div>
+                  <p className="text-[10px] text-slate-400">Modul Aktif</p>
+                  <p className="font-mono text-xl font-bold text-emerald-400 tabular-nums">
+                    {lmsModules.filter((m) => m.isPublished).length}
+                  </p>
+                </div>
+                <div className="border-l border-slate-800 pl-3">
+                  <p className="text-[10px] text-slate-400">Total Soal Bank</p>
+                  <p className="font-mono text-xl font-bold text-white tabular-nums">
+                    {examQuestions.length}
+                  </p>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+            {/* Left Form: Create / Edit LMS Module */}
+            <form
+              onSubmit={handleSaveLmsModule}
+              className="space-y-4 rounded-2xl border border-slate-200 bg-white p-6 lg:col-span-5 lg:self-start"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="font-display text-base font-bold text-slate-900">
+                  {editingLmsModule.id ? 'Edit Modul LMS' : 'Tambah Modul LMS Baru'}
+                </h3>
+                {editingLmsModule.id && (
+                  <button
+                    type="button"
+                    onClick={handleResetLmsDraft}
+                    className="text-xs font-semibold text-slate-500 hover:text-slate-900"
+                  >
+                    Batal Edit
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-700">
+                    Judul Modul Pembelajaran
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={140}
+                    value={editingLmsModule.title}
+                    onChange={(e) =>
+                      setEditingLmsModule((p) => ({ ...p, title: e.target.value }))
+                    }
+                    placeholder="Contoh: Permainan Bola Basket"
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700">
+                    Urutan Modul
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={100}
+                    required
+                    value={editingLmsModule.order}
+                    onChange={(e) =>
+                      setEditingLmsModule((p) => ({
+                        ...p,
+                        order: Math.max(1, Number(e.target.value) || 1),
+                      }))
+                    }
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs font-semibold"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">
+                  Topik Bank Soal untuk LK 2 & Pembahasan
+                </label>
+                <input
+                  type="text"
+                  required
+                  list="lms-exam-topic-suggestions"
+                  maxLength={100}
+                  value={editingLmsModule.topic}
+                  onChange={(e) =>
+                    setEditingLmsModule((p) => ({ ...p, topic: e.target.value }))
+                  }
+                  placeholder="Contoh: Bola Basket / Sepak Bola"
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                />
+                <datalist id="lms-exam-topic-suggestions">
+                  {Array.from(
+                    new Set(
+                      examQuestions
+                        .map((q) => (q.topic || '').trim())
+                        .filter(Boolean)
+                    )
+                  ).map((t) => (
+                    <option key={t} value={t} />
+                  ))}
+                </datalist>
+                {(() => {
+                  const matchInfo = getExamQuestionsForLmsTopic(
+                    examQuestions,
+                    editingLmsModule.topic || editingLmsModule.title,
+                    MIN_LMS_LK2_QUESTIONS
+                  );
+                  return (
+                    <p
+                      className={`mt-1 text-[11px] font-medium ${
+                        matchInfo.topicMatchCount >= MIN_LMS_LK2_QUESTIONS
+                          ? 'text-emerald-700'
+                          : 'text-amber-700'
+                      }`}
+                    >
+                      Cocok langsung di Bank Soal:{' '}
+                      <strong className="font-mono">
+                        {matchInfo.topicMatchCount} soal
+                      </strong>
+                      {matchInfo.topicMatchCount >= MIN_LMS_LK2_QUESTIONS
+                        ? ' (Memenuhi minimal 10 soal topik)'
+                        : ' (Jika < 10 soal topik, kekurangan dilengkapi soal PJOK terkait hingga min. 10 soal)'}
+                    </p>
+                  );
+                })()}
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">
+                  Ringkasan Singkat Modul
+                </label>
+                <textarea
+                  rows={2}
+                  maxLength={500}
+                  value={editingLmsModule.summary}
+                  onChange={(e) =>
+                    setEditingLmsModule((p) => ({ ...p, summary: e.target.value }))
+                  }
+                  placeholder="Tujuan dan cakupan kompetensi materi..."
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                />
+              </div>
+
+              {/* LK 1 Configuration */}
+              <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-4">
+                <p className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
+                  <Lock className="h-3.5 w-3.5 text-emerald-600" />
+                  <span>Pengaturan LK 1 (Materi Ajar Full Screen Anti-Capture)</span>
+                </p>
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700">
+                    Judul LK 1
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={140}
+                    value={editingLmsModule.lk1Title}
+                    onChange={(e) =>
+                      setEditingLmsModule((p) => ({
+                        ...p,
+                        lk1Title: e.target.value,
+                      }))
+                    }
+                    placeholder="Otomatis jika dikosongkan"
+                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700">
+                      Poin LMS LK 1
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={1000}
+                      required
+                      value={editingLmsModule.lk1Points}
+                      onChange={(e) =>
+                        setEditingLmsModule((p) => ({
+                          ...p,
+                          lk1Points: Math.max(0, Number(e.target.value) || 0),
+                        }))
+                      }
+                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700">
+                      Min. Durasi Baca (Detik)
+                    </label>
+                    <input
+                      type="number"
+                      min={3}
+                      max={600}
+                      required
+                      value={editingLmsModule.lk1MinReadSeconds}
+                      onChange={(e) =>
+                        setEditingLmsModule((p) => ({
+                          ...p,
+                          lk1MinReadSeconds: Math.max(
+                            3,
+                            Number(e.target.value) || 15
+                          ),
+                        }))
+                      }
+                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs font-bold"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700">
+                    Isi Materi Ajar LK 1 (Wajib Dibaca Penuh Siswa)
+                  </label>
+                  <textarea
+                    rows={7}
+                    required
+                    maxLength={15000}
+                    value={editingLmsModule.lk1Content}
+                    onChange={(e) =>
+                      setEditingLmsModule((p) => ({
+                        ...p,
+                        lk1Content: e.target.value,
+                      }))
+                    }
+                    placeholder="Tuliskan materi ajar PJOK secara lengkap (pisahkan sub-bab dengan baris kosong)..."
+                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs leading-relaxed"
+                  />
+                </div>
+              </div>
+
+              {/* LK 2 Configuration */}
+              <div className="space-y-3 rounded-xl border border-emerald-200 bg-emerald-50/50 p-4">
+                <p className="flex items-center gap-1.5 text-xs font-bold text-emerald-950">
+                  <ClipboardList className="h-3.5 w-3.5 text-emerald-700" />
+                  <span>Pengaturan LK 2 (Latihan Soal min. 10 Soal & Poin)</span>
+                </p>
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700">
+                    Judul LK 2
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={140}
+                    value={editingLmsModule.lk2Title}
+                    onChange={(e) =>
+                      setEditingLmsModule((p) => ({
+                        ...p,
+                        lk2Title: e.target.value,
+                      }))
+                    }
+                    placeholder="Otomatis jika dikosongkan"
+                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700">
+                      Poin Maks LK 2
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={1000}
+                      required
+                      value={editingLmsModule.lk2Points}
+                      onChange={(e) =>
+                        setEditingLmsModule((p) => ({
+                          ...p,
+                          lk2Points: Math.max(0, Number(e.target.value) || 0),
+                        }))
+                      }
+                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700">
+                      Jml Soal (≥10)
+                    </label>
+                    <input
+                      type="number"
+                      min={MIN_LMS_LK2_QUESTIONS}
+                      max={100}
+                      required
+                      value={editingLmsModule.lk2QuestionCount}
+                      onChange={(e) =>
+                        setEditingLmsModule((p) => ({
+                          ...p,
+                          lk2QuestionCount: Math.max(
+                            MIN_LMS_LK2_QUESTIONS,
+                            Number(e.target.value) || MIN_LMS_LK2_QUESTIONS
+                          ),
+                        }))
+                      }
+                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700">
+                      Durasi (Mnt)
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={180}
+                      required
+                      value={editingLmsModule.lk2DurationMinutes}
+                      onChange={(e) =>
+                        setEditingLmsModule((p) => ({
+                          ...p,
+                          lk2DurationMinutes: Math.max(
+                            1,
+                            Number(e.target.value) || 15
+                          ),
+                        }))
+                      }
+                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700">
+                      Target Skor %
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      required
+                      value={editingLmsModule.lk2MinPassScore}
+                      onChange={(e) =>
+                        setEditingLmsModule((p) => ({
+                          ...p,
+                          lk2MinPassScore: Math.max(
+                            0,
+                            Math.min(100, Number(e.target.value) || 70)
+                          ),
+                        }))
+                      }
+                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs font-bold"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <label className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-800">
+                <input
+                  type="checkbox"
+                  checked={editingLmsModule.isPublished}
+                  onChange={(e) =>
+                    setEditingLmsModule((p) => ({
+                      ...p,
+                      isPublished: e.target.checked,
+                    }))
+                  }
+                  className="h-4 w-4 rounded border-slate-400 text-emerald-600 focus:ring-emerald-600"
+                />
+                <span>
+                  <strong>Tampilkan modul di Menu LMS akun siswa</strong>
+                </span>
+              </label>
+
+              <button
+                type="submit"
+                disabled={savingLmsModule}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
+              >
+                <Save className="h-4 w-4" />
+                <span>
+                  {savingLmsModule
+                    ? 'Menyimpan...'
+                    : editingLmsModule.id
+                      ? 'Simpan Perubahan Modul LMS'
+                      : 'Simpan & Publikasikan Modul LMS'}
+                </span>
+              </button>
+            </form>
+
+            {/* Right Panel: Module Directory & Student LMS Points Recap */}
+            <div className="space-y-6 lg:col-span-7">
+              <div className="rounded-2xl border border-slate-200 bg-white p-6">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="font-display text-base font-bold text-slate-900">
+                      Daftar Modul LMS ({lmsModules.length} Modul)
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      Klik ikon pensil untuk mengedit materi LK 1, jumlah soal LK 2, atau poin masing-masing LK.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="mt-4 space-y-3">
+                  {lmsModules.map((mod) => {
+                    const topicStats = getExamQuestionsForLmsTopic(
+                      examQuestions,
+                      mod.topic,
+                      MIN_LMS_LK2_QUESTIONS
+                    );
+                    return (
+                      <div
+                        key={mod.id}
+                        className={`rounded-xl border p-4 ${
+                          mod.isPublished
+                            ? 'border-slate-200 bg-slate-50/60'
+                            : 'border-amber-200 bg-amber-50/40'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="rounded bg-slate-900 px-2 py-0.5 font-mono text-[10px] font-bold text-white">
+                                #{mod.order}
+                              </span>
+                              <span className="rounded border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-700">
+                                Topik: {mod.topic}
+                              </span>
+                              <span
+                                className={`rounded px-2 py-0.5 font-mono text-[10px] font-bold ${
+                                  topicStats.topicMatchCount >= MIN_LMS_LK2_QUESTIONS
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : 'bg-amber-100 text-amber-800'
+                                }`}
+                              >
+                                {topicStats.topicMatchCount} Soal Cocok
+                              </span>
+                              {!mod.isPublished && (
+                                <span className="rounded bg-amber-200 px-2 py-0.5 text-[10px] font-bold text-amber-900">
+                                  Disembunyikan
+                                </span>
+                              )}
+                            </div>
+                            <h4 className="mt-1.5 font-display text-sm font-bold text-slate-900">
+                              {mod.title}
+                            </h4>
+                            <p className="mt-0.5 text-xs text-slate-600 line-clamp-2">
+                              {mod.summary}
+                            </p>
+                            <div className="mt-2.5 flex flex-wrap items-center gap-3 font-mono text-[11px] text-slate-700 tabular-nums">
+                              <span className="rounded border border-slate-200 bg-white px-2 py-0.5">
+                                LK 1: +{mod.lk1Points} Poin · ≥{mod.lk1MinReadSeconds}s
+                              </span>
+                              <span className="rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-emerald-900">
+                                LK 2: +{mod.lk2Points} Poin · {mod.lk2QuestionCount} Soal ({mod.lk2DurationMinutes}m)
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => void handleToggleLmsModulePublish(mod)}
+                              title={mod.isPublished ? 'Sembunyikan' : 'Tampilkan'}
+                              className="rounded-lg border border-slate-300 bg-white p-1.5 text-slate-600 hover:bg-slate-100"
+                            >
+                              {mod.isPublished ? (
+                                <Eye className="h-3.5 w-3.5 text-emerald-600" />
+                              ) : (
+                                <EyeOff className="h-3.5 w-3.5 text-amber-600" />
+                              )}
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => handleSelectLmsModuleForEdit(mod)}
+                              aria-label="Edit modul LMS"
+                              className="rounded-lg border border-slate-300 bg-white p-1.5 text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </button>
+
+                            {confirmDeleteLmsId === mod.id ? (
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDeleteLmsModule(mod.id)}
+                                  className="rounded-lg bg-red-600 px-2 py-1 text-[10px] font-semibold text-white hover:bg-red-700"
+                                >
+                                  Hapus
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteLmsId(null)}
+                                  className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-[10px] font-semibold text-slate-600"
+                                >
+                                  Batal
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteLmsId(mod.id)}
+                                aria-label="Hapus modul LMS"
+                                className="rounded-lg border border-red-200 bg-white p-1.5 text-red-600 hover:bg-red-50"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Student LMS Points Progress Table */}
+              <div className="rounded-2xl border border-slate-200 bg-white p-6">
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div>
+                    <h3 className="font-display text-base font-bold text-slate-900">
+                      Rekap Perolehan Poin LMS Siswa
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      Akumulasi poin LK 1 & LK 2 setiap peserta didik.
+                    </p>
+                  </div>
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-400" />
+                    <input
+                      type="text"
+                      value={lmsStudentSearch}
+                      onChange={(e) => setLmsStudentSearch(e.target.value)}
+                      placeholder="Cari siswa / kelas..."
+                      className="w-full rounded-lg border border-slate-300 pl-8 pr-3 py-1.5 text-xs sm:w-52"
+                    />
+                  </div>
+                </div>
+
+                <div className="mt-4 max-h-80 overflow-y-auto overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-slate-500">
+                        <th className="py-2 pr-3">Nama Siswa</th>
+                        <th className="py-2 px-2">Kelas</th>
+                        <th className="py-2 px-2 text-center">LK 1</th>
+                        <th className="py-2 px-2 text-center">LK 2</th>
+                        <th className="py-2 pl-2 text-right">Poin LMS</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {students
+                        .filter((s) => {
+                          const q = lmsStudentSearch.trim().toLowerCase();
+                          if (!q) return true;
+                          return (
+                            s.name.toLowerCase().includes(q) ||
+                            s.className.toLowerCase().includes(q) ||
+                            s.nis.toLowerCase().includes(q)
+                          );
+                        })
+                        .map((s) => {
+                          const summary = computeStudentLmsSummary(
+                            lmsModules,
+                            studentLmsProgress[s.id]
+                          );
+                          return (
+                            <tr key={s.id} className="hover:bg-slate-50">
+                              <td className="py-2 pr-3 font-semibold text-slate-900">
+                                {s.name}
+                                <span className="ml-1.5 font-mono text-[10px] font-normal text-slate-400">
+                                  {s.nis}
+                                </span>
+                              </td>
+                              <td className="py-2 px-2 text-slate-600">
+                                {s.className}
+                              </td>
+                              <td className="py-2 px-2 text-center font-mono tabular-nums text-slate-700">
+                                {summary.completedLk1Count}/{summary.totalModules}
+                              </td>
+                              <td className="py-2 px-2 text-center font-mono tabular-nums text-slate-700">
+                                {summary.completedLk2Count}/{summary.totalModules}
+                              </td>
+                              <td className="py-2 pl-2 text-right font-mono font-bold text-amber-700 tabular-nums">
+                                {summary.totalPoints} / {summary.maxPoints}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             </div>
           </div>

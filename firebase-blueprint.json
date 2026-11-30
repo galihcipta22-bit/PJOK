@@ -361,6 +361,27 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "settings", "questions", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "PublicLmsDoc": {
+      "title": "PublicLmsDoc",
+      "description": "Non-PII published PJOK LMS learning modules (LK 1 materials and LK 2 quiz specs + points)",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "modules": { "type": "array" },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "modules", "ownerUid", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -403,6 +424,10 @@
     "/public_exam/{docId}": {
       "schema": { "$ref": "#/entities/PublicExamDoc" },
       "description": "Non-PII practice exam settings and question bank for public practice attempts"
+    },
+    "/public_lms/{docId}": {
+      "schema": { "$ref": "#/entities/PublicLmsDoc" },
+      "description": "Non-PII PJOK LMS modules (LK 1 reading content & LK 2 quiz configuration)"
     }
   }
 }

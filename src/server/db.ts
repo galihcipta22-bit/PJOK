@@ -9,6 +9,8 @@ import type {
   ExamQuestion,
   ExamSettings,
   GradeRecord,
+  LmsModule,
+  LmsModuleProgress,
   MaterialCode,
   MaterialDefinition,
   NotificationRecord,
@@ -39,6 +41,10 @@ import {
   normalizeExamSettings,
 } from '../utils/examBank.ts';
 import { buildAutoGradeDescription } from '../utils/gradeDescription.ts';
+import {
+  DEFAULT_LMS_MODULES,
+  normalizeLmsModuleList,
+} from '../utils/lmsDefaults.ts';
 
 export interface StoredStudent extends StudentRecord {
   pinHash: string;
@@ -62,6 +68,8 @@ export interface DatabaseState {
   notifications: NotificationRecord[];
   examSettings?: ExamSettings;
   examQuestions?: ExamQuestion[];
+  lmsModules?: LmsModule[];
+  studentLmsProgress?: Record<string, Record<string, LmsModuleProgress>>;
 }
 
 export const DEFAULT_KKM = 78;
@@ -260,6 +268,33 @@ function applyDbMigrations(dbState: DatabaseState): boolean {
       ...q,
       options: [...q.options] as [string, string, string, string],
     }));
+    needsMigration = true;
+  } else {
+    // If DB still holds the earlier 30-question seed bank, append newly added topic questions (exq-31..exq-66)
+    const existingIds = new Set(dbState.examQuestions.map((q) => q.id));
+    const hasSeedPrefix = existingIds.has('exq-1') && existingIds.has('exq-5');
+    if (hasSeedPrefix) {
+      const missingExpanded = DEFAULT_EXAM_QUESTIONS.filter(
+        (dq) => !existingIds.has(dq.id)
+      );
+      if (missingExpanded.length > 0 && dbState.examQuestions.length <= 40) {
+        dbState.examQuestions = [
+          ...dbState.examQuestions,
+          ...missingExpanded.map((q) => ({
+            ...q,
+            options: [...q.options] as [string, string, string, string],
+          })),
+        ];
+        needsMigration = true;
+      }
+    }
+  }
+  if (!Array.isArray(dbState.lmsModules) || dbState.lmsModules.length === 0) {
+    dbState.lmsModules = DEFAULT_LMS_MODULES.map((m) => ({ ...m }));
+    needsMigration = true;
+  }
+  if (!dbState.studentLmsProgress || typeof dbState.studentLmsProgress !== 'object') {
+    dbState.studentLmsProgress = {};
     needsMigration = true;
   }
   return needsMigration;
@@ -754,6 +789,8 @@ function createSeedDatabase(): DatabaseState {
       ...q,
       options: [...q.options] as [string, string, string, string],
     })),
+    lmsModules: DEFAULT_LMS_MODULES.map((m) => ({ ...m })),
+    studentLmsProgress: {},
   };
 }
 
@@ -967,6 +1004,24 @@ export function getExamSettings(db: DatabaseState): ExamSettings {
 
 export function getExamQuestions(db: DatabaseState): ExamQuestion[] {
   return normalizeExamQuestionList(db.examQuestions);
+}
+
+export function getLmsModules(db: DatabaseState): LmsModule[] {
+  return normalizeLmsModuleList(db.lmsModules);
+}
+
+export function getStudentLmsProgressMap(
+  db: DatabaseState,
+  studentId: string
+): Record<string, LmsModuleProgress> {
+  const all = db.studentLmsProgress ?? {};
+  return all[studentId] ? { ...all[studentId] } : {};
+}
+
+export function getAllStudentLmsProgress(
+  db: DatabaseState
+): Record<string, Record<string, LmsModuleProgress>> {
+  return db.studentLmsProgress ? { ...db.studentLmsProgress } : {};
 }
 
 export async function dispatchWhatsappGateway(

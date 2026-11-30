@@ -4,7 +4,6 @@ import {
   Award,
   CheckCircle2,
   Clock,
-  EyeOff,
   HelpCircle,
   Lock,
   Maximize2,
@@ -14,16 +13,12 @@ import {
   Sparkles,
   XCircle,
 } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ClipboardEvent,
-  type DragEvent,
-  type MouseEvent,
-} from 'react';
+  exitAppFullscreen,
+  requestAppFullscreen,
+  useContentLockdown,
+} from '../hooks/useExamLockdown.ts';
 import type { PublicExamPayload } from '../types.ts';
 import {
   buildRandomizedExamSession,
@@ -31,45 +26,10 @@ import {
   type ExamScoreResult,
   type RandomizedExamQuestion,
 } from '../utils/examBank.ts';
+import { LockdownPrivacyCurtain } from './LockdownPrivacyCurtain.tsx';
 
-export async function requestExamFullscreen(): Promise<boolean> {
-  try {
-    const doc = document as Document & {
-      webkitFullscreenElement?: Element | null;
-    };
-    if (doc.fullscreenElement || doc.webkitFullscreenElement) return true;
-    const el = document.documentElement as HTMLElement & {
-      webkitRequestFullscreen?: () => Promise<void> | void;
-    };
-    if (el.requestFullscreen) {
-      await el.requestFullscreen();
-      return true;
-    }
-    if (el.webkitRequestFullscreen) {
-      await el.webkitRequestFullscreen();
-      return true;
-    }
-  } catch {
-    // Fullscreen API can be rejected by browser permissions or embedded iframes
-  }
-  return Boolean(document.fullscreenElement);
-}
-
-export async function exitExamFullscreen(): Promise<void> {
-  try {
-    const doc = document as Document & {
-      webkitFullscreenElement?: Element | null;
-      webkitExitFullscreen?: () => Promise<void> | void;
-    };
-    if (doc.fullscreenElement && doc.exitFullscreen) {
-      await doc.exitFullscreen();
-    } else if (doc.webkitFullscreenElement && doc.webkitExitFullscreen) {
-      await doc.webkitExitFullscreen();
-    }
-  } catch {
-    // Ignore exit errors
-  }
-}
+export const requestExamFullscreen = requestAppFullscreen;
+export const exitExamFullscreen = exitAppFullscreen;
 
 interface ExamPracticeViewProps {
   examData: PublicExamPayload;
@@ -124,52 +84,28 @@ export function ExamPracticeView({
   );
   const [confirmSubmitOpen, setConfirmSubmitOpen] = useState(false);
 
-  // Anti-screen-capture / anti-copy-paste / fullscreen guard state
-  const [shieldActive, setShieldActive] = useState(false);
-  const [shieldReason, setShieldReason] = useState<string>('');
-  const [shieldCount, setShieldCount] = useState(0);
-  const [securityBanner, setSecurityBanner] = useState<string | null>(null);
-  const [fullscreenActive, setFullscreenActive] = useState<boolean>(() =>
-    Boolean(
-      document.fullscreenElement ||
-        (document as Document & { webkitFullscreenElement?: Element | null })
-          .webkitFullscreenElement
-    )
-  );
-  const wasFullscreenRef = useRef(false);
-  const securityTimerRef = useRef<number | null>(null);
-
-  const showSecurityWarning = useCallback((msg: string) => {
-    setSecurityBanner(msg);
-    if (securityTimerRef.current !== null) {
-      window.clearTimeout(securityTimerRef.current);
-    }
-    securityTimerRef.current = window.setTimeout(() => {
-      setSecurityBanner(null);
-      securityTimerRef.current = null;
-    }, 3600);
-  }, []);
-
-  const triggerPrivacyCurtain = useCallback((reason: string) => {
-    setShieldReason(reason);
-    setShieldActive(true);
-    setShieldCount((c) => c + 1);
-  }, []);
-
-  const handleResumeFromShield = useCallback(async () => {
-    const ok = await requestExamFullscreen();
-    if (ok) {
-      wasFullscreenRef.current = true;
-      setFullscreenActive(true);
-    }
-    setShieldActive(false);
-  }, []);
+  const {
+    shieldActive,
+    shieldReason,
+    shieldCount,
+    securityBanner,
+    fullscreenActive,
+    enterFullscreen,
+    handleResumeFromShield,
+    resetShieldState,
+    blockClipboardEvent,
+    blockContextEvent,
+    blockDragEvent,
+  } = useContentLockdown({
+    active: stage === 'running',
+    contextLabel: 'ujian',
+    onLockStateChange: onExamLockChange,
+  });
 
   const finishExam = useCallback(
     (reason: 'manual' | 'timeout') => {
       setConfirmSubmitOpen(false);
-      setShieldActive(false);
-      wasFullscreenRef.current = false;
+      resetShieldState();
       const res = scoreExamSession(sessionQuestions, answers);
       const elapsed =
         startedAtMs > 0
@@ -182,17 +118,19 @@ export function ExamPracticeView({
       void exitExamFullscreen();
       window.scrollTo({ top: 0, behavior: 'smooth' });
     },
-    [sessionQuestions, answers, startedAtMs, durationMinutes, secondsLeft]
+    [
+      sessionQuestions,
+      answers,
+      startedAtMs,
+      durationMinutes,
+      secondsLeft,
+      resetShieldState,
+    ]
   );
 
   function startNewExamAttempt() {
     if (!settings.isPublished || questions.length === 0) return;
-    void requestExamFullscreen().then((entered) => {
-      if (entered) {
-        wasFullscreenRef.current = true;
-        setFullscreenActive(true);
-      }
-    });
+    void enterFullscreen();
     const picked = buildRandomizedExamSession(
       questions,
       effectiveQuestionCount
@@ -205,10 +143,7 @@ export function ExamPracticeView({
     setElapsedSeconds(0);
     setScoreResult(null);
     setConfirmSubmitOpen(false);
-    setShieldActive(false);
-    setShieldReason('');
-    setShieldCount(0);
-    setSecurityBanner(null);
+    resetShieldState();
     setStage('running');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
@@ -235,343 +170,6 @@ export function ExamPracticeView({
     }
   }, [stage, secondsLeft, sessionQuestions.length, finishExam]);
 
-  // Sync exam lock state with App shell (hides Navbar/Footer during active exam)
-  useEffect(() => {
-    const isLocked = stage === 'running';
-    onExamLockChange?.(isLocked);
-    if (isLocked) {
-      document.body.classList.add('exam-lock-active');
-    } else {
-      document.body.classList.remove('exam-lock-active');
-    }
-    return () => {
-      onExamLockChange?.(false);
-      document.body.classList.remove('exam-lock-active');
-    };
-  }, [stage, onExamLockChange]);
-
-  // Track Fullscreen status and enforce anti-tab-switch / anti-exit / anti-capture / anti-copy during active exam
-  useEffect(() => {
-    const syncFullscreenFlag = () => {
-      const doc = document as Document & {
-        webkitFullscreenElement?: Element | null;
-      };
-      const active = Boolean(
-        doc.fullscreenElement || doc.webkitFullscreenElement
-      );
-      setFullscreenActive(active);
-      return active;
-    };
-
-    if (stage !== 'running') {
-      setShieldActive(false);
-      syncFullscreenFlag();
-      return;
-    }
-
-    if (syncFullscreenFlag()) {
-      wasFullscreenRef.current = true;
-    }
-
-    // Push guard history entry so browser Back button cannot exit exam before finishing
-    try {
-      window.history.pushState(
-        { pjokExamLock: true },
-        '',
-        window.location.href
-      );
-    } catch {
-      // Ignore restricted history API errors
-    }
-
-    const handlePopState = () => {
-      try {
-        window.history.pushState(
-          { pjokExamLock: true },
-          '',
-          window.location.href
-        );
-      } catch {
-        // Ignore
-      }
-      showSecurityWarning(
-        'Tidak dapat keluar atau kembali sebelum menyelesaikan dan mengumpulkan ujian.'
-      );
-      triggerPrivacyCurtain(
-        'Percobaan keluar dari halaman ujian terdeteksi. Selesaikan dan kumpulkan jawaban untuk keluar dari mode ujian.'
-      );
-    };
-
-    const handleFullscreenChange = () => {
-      const isNowFull = syncFullscreenFlag();
-      if (isNowFull) {
-        wasFullscreenRef.current = true;
-      } else if (wasFullscreenRef.current) {
-        triggerPrivacyCurtain(
-          'Anda keluar dari mode Layar Penuh (Full Screen) sebelum ujian selesai. Klik tombol di bawah untuk kembali ke Layar Penuh dan melanjutkan ujian.'
-        );
-      }
-    };
-
-    const handleVisibilityChange = () => {
-      if (document.hidden) {
-        triggerPrivacyCurtain(
-          'Perpindahan tab atau jendela terdeteksi. Konten soal disembunyikan untuk menjaga kerahasiaan ujian.'
-        );
-      }
-    };
-
-    const handleWindowBlur = () => {
-      triggerPrivacyCurtain(
-        'Fokus layar berpindah keluar dari halaman ujian atau alat tangkap layar dibuka. Konten soal dikunci sementara.'
-      );
-    };
-
-    // Baseline area for detecting mobile/tablet Split-Screen or Floating Window shrinks
-    let baselineArea = Math.max(1, window.innerWidth * window.innerHeight);
-
-    const handleViewportResize = () => {
-      const w = window.innerWidth;
-      const h = window.innerHeight;
-      const currentArea = Math.max(1, w * h);
-      // Only lock when viewport area shrinks drastically (<65%) to avoid false triggers on normal Portrait/Landscape rotation
-      if (currentArea < baselineArea * 0.65) {
-        triggerPrivacyCurtain(
-          'Mode Split Screen atau jendela mengambang (Floating Window) pada HP/Tablet terdeteksi. Kembalikan tampilan ke Full Screen untuk melanjutkan ujian.'
-        );
-      } else if (currentArea > baselineArea) {
-        baselineArea = currentArea;
-      }
-    };
-
-    const handleMobileInterrupt = () => {
-      triggerPrivacyCurtain(
-        'Aplikasi berpindah ke latar belakang, bilah notifikasi/pusat kontrol dibuka, atau tangkapan layar sistem terdeteksi. Konten soal dikunci otomatis.'
-      );
-    };
-
-    const handleTouchGuard = (e: TouchEvent) => {
-      if (e.touches && e.touches.length >= 3) {
-        if (e.cancelable) e.preventDefault();
-        e.stopPropagation();
-        triggerPrivacyCurtain(
-          'Gestur 3 jari / tangkapan layar HP & Tablet terdeteksi dan diblokir.'
-        );
-        showSecurityWarning(
-          'Gestur screenshot multi-jari diblokir selama ujian aktif.'
-        );
-      } else if (e.touches && e.touches.length === 2) {
-        if (e.cancelable) e.preventDefault();
-        showSecurityWarning(
-          'Zoom atau gestur dua jari dinonaktifkan selama ujian.'
-        );
-      }
-    };
-
-    const handleGestureBlock = (e: Event) => {
-      if (e.cancelable) e.preventDefault();
-    };
-
-    const handleSelectionWipe = () => {
-      const sel = window.getSelection();
-      if (sel && sel.rangeCount > 0 && !sel.isCollapsed) {
-        sel.removeAllRanges();
-        showSecurityWarning('Menyeleksi atau menyalin teks soal tidak diizinkan.');
-      }
-    };
-
-    const handleKeyGuard = (e: KeyboardEvent) => {
-      const key = e.key.toLowerCase();
-      const ctrlOrMeta = e.ctrlKey || e.metaKey;
-      const legacyKeyCode = (e as KeyboardEvent & { keyCode?: number }).keyCode;
-
-      // PrintScreen / SysRq / Android & iPad external keyboard Snapshot keys
-      if (
-        e.key === 'PrintScreen' ||
-        e.code === 'PrintScreen' ||
-        key === 'snapshot' ||
-        key === 'screencapture' ||
-        legacyKeyCode === 44
-      ) {
-        e.preventDefault();
-        e.stopPropagation();
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-          void navigator.clipboard.writeText('').catch(() => {});
-        }
-        triggerPrivacyCurtain(
-          'Tangkapan layar (PrintScreen / Snapshot) diblokir selama ujian berlangsung.'
-        );
-        showSecurityWarning(
-          'PrintScreen diblokir — soal tidak dapat di-screen capture.'
-        );
-        return;
-      }
-
-      // macOS / iPadOS screenshot shortcuts (Cmd+Shift+3/4/5/6, Cmd+Ctrl+Shift+3/4) & Windows Snipping (Ctrl+Shift+S / Meta+Shift+S)
-      if (
-        (e.metaKey || e.ctrlKey) &&
-        e.shiftKey &&
-        (key === '3' || key === '4' || key === '5' || key === '6' || key === 's')
-      ) {
-        e.preventDefault();
-        e.stopPropagation();
-        triggerPrivacyCurtain(
-          'Kombinasi tangkapan layar sistem terdeteksi dan diblokir.'
-        );
-        showSecurityWarning(
-          'Shortcut screen capture diblokir selama ujian aktif.'
-        );
-        return;
-      }
-
-      // Block Tab switching / Window closing / Address bar / Escape attempts
-      if (
-        e.key === 'Escape' ||
-        e.key === 'F11' ||
-        (ctrlOrMeta &&
-          (key === 'w' || key === 't' || key === 'n' || key === 'l' || key === 'tab')) ||
-        (e.altKey && (key === 'tab' || key === 'f4'))
-      ) {
-        e.preventDefault();
-        e.stopPropagation();
-        showSecurityWarning(
-          'Navigasi tab, penutupan halaman, dan keluar layar penuh dikunci sampai ujian selesai.'
-        );
-        return;
-      }
-
-      // DevTools & View Source shortcuts
-      if (
-        e.key === 'F12' ||
-        (ctrlOrMeta &&
-          e.shiftKey &&
-          (key === 'i' || key === 'j' || key === 'c' || key === 'k')) ||
-        (ctrlOrMeta && key === 'u')
-      ) {
-        e.preventDefault();
-        e.stopPropagation();
-        showSecurityWarning(
-          'Inspeksi elemen / source halaman dinonaktifkan selama ujian.'
-        );
-        return;
-      }
-
-      // Copy / Cut / Paste / Select All / Save / Print
-      if (
-        ctrlOrMeta &&
-        (key === 'c' ||
-          key === 'x' ||
-          key === 'v' ||
-          key === 'a' ||
-          key === 's' ||
-          key === 'p')
-      ) {
-        e.preventDefault();
-        e.stopPropagation();
-        showSecurityWarning(
-          key === 'p'
-            ? 'Pencetakan / Print soal diblokir selama ujian.'
-            : 'Copy / Cut / Paste & Select All diblokir selama ujian.'
-        );
-      }
-    };
-
-    const handleBeforePrint = (ev: Event) => {
-      ev.preventDefault();
-      triggerPrivacyCurtain(
-        'Pencetakan halaman (Print / Save PDF) diblokir selama ujian berlangsung.'
-      );
-    };
-
-    const handleDocumentCopy = (ev: globalThis.ClipboardEvent) => {
-      ev.preventDefault();
-      showSecurityWarning('Menyalin teks soal atau jawaban tidak diizinkan.');
-    };
-
-    const handleDocumentSelectStart = (ev: Event) => {
-      ev.preventDefault();
-    };
-
-    const handleDocumentContextMenu = (ev: Event) => {
-      ev.preventDefault();
-      showSecurityWarning('Klik kanan & tekan-tahan teks dinonaktifkan selama ujian.');
-    };
-
-    const handleDocumentDragStart = (ev: Event) => {
-      ev.preventDefault();
-    };
-
-    const handleBeforeUnload = (ev: BeforeUnloadEvent) => {
-      ev.preventDefault();
-      ev.returnValue = '';
-    };
-
-    document.addEventListener('fullscreenchange', handleFullscreenChange);
-    document.addEventListener('webkitfullscreenchange', handleFullscreenChange);
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-    document.addEventListener('freeze', handleMobileInterrupt);
-    window.addEventListener('pagehide', handleMobileInterrupt);
-    window.addEventListener('blur', handleWindowBlur);
-    window.addEventListener('resize', handleViewportResize);
-    window.addEventListener('popstate', handlePopState);
-    window.addEventListener('keydown', handleKeyGuard, true);
-    window.addEventListener('keyup', handleKeyGuard, true);
-    window.addEventListener('beforeprint', handleBeforePrint);
-    document.addEventListener('touchstart', handleTouchGuard, {
-      capture: true,
-      passive: false,
-    });
-    document.addEventListener('touchmove', handleTouchGuard, {
-      capture: true,
-      passive: false,
-    });
-    document.addEventListener('gesturestart', handleGestureBlock, {
-      capture: true,
-      passive: false,
-    });
-    document.addEventListener('gesturechange', handleGestureBlock, {
-      capture: true,
-      passive: false,
-    });
-    document.addEventListener('selectionchange', handleSelectionWipe);
-    document.addEventListener('copy', handleDocumentCopy, true);
-    document.addEventListener('cut', handleDocumentCopy, true);
-    document.addEventListener('paste', handleDocumentCopy, true);
-    document.addEventListener('selectstart', handleDocumentSelectStart, true);
-    document.addEventListener('contextmenu', handleDocumentContextMenu, true);
-    document.addEventListener('dragstart', handleDocumentDragStart, true);
-    window.addEventListener('beforeunload', handleBeforeUnload);
-
-    return () => {
-      document.removeEventListener('fullscreenchange', handleFullscreenChange);
-      document.removeEventListener('webkitfullscreenchange', handleFullscreenChange);
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
-      document.removeEventListener('freeze', handleMobileInterrupt);
-      window.removeEventListener('pagehide', handleMobileInterrupt);
-      window.removeEventListener('blur', handleWindowBlur);
-      window.removeEventListener('resize', handleViewportResize);
-      window.removeEventListener('popstate', handlePopState);
-      window.removeEventListener('keydown', handleKeyGuard, true);
-      window.removeEventListener('keyup', handleKeyGuard, true);
-      window.removeEventListener('beforeprint', handleBeforePrint);
-      document.removeEventListener('touchstart', handleTouchGuard, true);
-      document.removeEventListener('touchmove', handleTouchGuard, true);
-      document.removeEventListener('gesturestart', handleGestureBlock, true);
-      document.removeEventListener('gesturechange', handleGestureBlock, true);
-      document.removeEventListener('selectionchange', handleSelectionWipe);
-      document.removeEventListener('copy', handleDocumentCopy, true);
-      document.removeEventListener('cut', handleDocumentCopy, true);
-      document.removeEventListener('paste', handleDocumentCopy, true);
-      document.removeEventListener('selectstart', handleDocumentSelectStart, true);
-      document.removeEventListener('contextmenu', handleDocumentContextMenu, true);
-      document.removeEventListener('dragstart', handleDocumentDragStart, true);
-      window.removeEventListener('beforeunload', handleBeforeUnload);
-      if (securityTimerRef.current !== null) {
-        window.clearTimeout(securityTimerRef.current);
-      }
-    };
-  }, [stage, showSecurityWarning, triggerPrivacyCurtain]);
-
   const answeredCount = useMemo(
     () =>
       sessionQuestions.reduce(
@@ -583,20 +181,6 @@ export function ExamPracticeView({
 
   const unansweredCount = Math.max(0, sessionQuestions.length - answeredCount);
   const currentQuestion = sessionQuestions[currentIndex] ?? null;
-
-  const blockClipboardEvent = (e: ClipboardEvent<HTMLElement>) => {
-    e.preventDefault();
-    showSecurityWarning('Copy, Cut, dan Paste diblokir selama ujian.');
-  };
-
-  const blockContextEvent = (e: MouseEvent<HTMLElement>) => {
-    e.preventDefault();
-    showSecurityWarning('Klik kanan dinonaktifkan pada area soal.');
-  };
-
-  const blockDragEvent = (e: DragEvent<HTMLElement>) => {
-    e.preventDefault();
-  };
 
   if (loading && questions.length === 0) {
     return (
@@ -627,12 +211,7 @@ export function ExamPracticeView({
             <button
               type="button"
               onClick={() => {
-                void requestExamFullscreen().then((entered) => {
-                  if (entered) {
-                    wasFullscreenRef.current = true;
-                    setFullscreenActive(true);
-                  }
-                });
+                void enterFullscreen();
               }}
               className="inline-flex items-center gap-2 rounded-lg border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800 transition-colors hover:bg-emerald-100"
             >
@@ -978,12 +557,7 @@ export function ExamPracticeView({
               <button
                 type="button"
                 onClick={() => {
-                  void requestExamFullscreen().then((entered) => {
-                    if (entered) {
-                      wasFullscreenRef.current = true;
-                      setFullscreenActive(true);
-                    }
-                  });
+                  void enterFullscreen();
                 }}
                 className="inline-flex items-center gap-1.5 rounded-xl border border-amber-400/50 bg-amber-500/20 px-3 py-2 text-[11px] font-bold text-amber-200 transition-colors hover:bg-amber-500/30 whitespace-nowrap"
               >
@@ -1194,34 +768,13 @@ export function ExamPracticeView({
       </div>
 
       {/* Privacy Curtain Overlay on Focus Loss / Fullscreen Exit / PrintScreen / Capture Attempt */}
-      {shieldActive && (
-        <div
-          className="exam-no-print fixed inset-0 z-[100] flex items-center justify-center bg-slate-950 p-6 text-white"
-          role="dialog"
-          aria-modal="true"
-        >
-          <div className="w-full max-w-md rounded-2xl border border-slate-700 bg-slate-900 p-6 text-center shadow-2xl">
-            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-amber-500/20 text-amber-400">
-              <EyeOff className="h-6 w-6" />
-            </div>
-            <h3 className="mt-4 font-display text-lg font-bold">
-              Layar Soal Dikunci
-            </h3>
-            <p className="mt-2 text-xs leading-relaxed text-slate-300">
-              {shieldReason ||
-                'Aktivitas berpindah tab, keluar layar penuh, atau percobaan tangkapan layar terdeteksi.'}
-            </p>
-            <button
-              type="button"
-              onClick={() => void handleResumeFromShield()}
-              className="mt-6 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-5 py-2.5 text-xs font-bold text-slate-950 transition-colors hover:bg-emerald-400"
-            >
-              <Maximize2 className="h-4 w-4" />
-              <span>Masuk Full Screen & Lanjutkan Ujian</span>
-            </button>
-          </div>
-        </div>
-      )}
+      <LockdownPrivacyCurtain
+        visible={shieldActive}
+        title="Layar Soal Dikunci"
+        reason={shieldReason}
+        buttonLabel="Masuk Full Screen & Lanjutkan Ujian"
+        onResume={() => void handleResumeFromShield()}
+      />
 
       {/* Confirmation Modal when Unanswered Questions Remain */}
       {confirmSubmitOpen && (

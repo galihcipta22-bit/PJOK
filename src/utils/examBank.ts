@@ -385,6 +385,467 @@ export const DEFAULT_EXAM_QUESTIONS: ExamQuestion[] = [
     explanation:
       'Mengenali kedalaman kolam, mematuhi tata tertib kolam, dan pemanasan mencegah kram maupun kecelakaan air.',
   },
+  // Tambahan Sepak Bola (total 10 soal)
+  {
+    id: 'exq-31',
+    topic: 'Sepak Bola',
+    question:
+      'Teknik menghentikan bola datar yang datang menyusur tanah dengan mudah dan stabil paling umum menggunakan...',
+    options: [
+      'Telapak kaki atau kaki bagian dalam',
+      'Bagian tumit belakang sambil melompat',
+      'Punggung tangan di depan badan',
+      'Lutut sambil berdiri tegak',
+    ],
+    correctIndex: 0,
+    explanation:
+      'Kaki bagian dalam maupun telapak kaki memberikan permukaan datar untuk meredam laju bola menyusur tanah.',
+  },
+  {
+    id: 'exq-32',
+    topic: 'Sepak Bola',
+    question:
+      'Lemparan ke dalam (throw-in) pada permainan sepak bola dinyatakan sah apabila...',
+    options: [
+      'Kedua kaki tetap menapak di tanah dan bola dilempar dari belakang atas kepala dengan kedua tangan',
+      'Satu kaki diangkat tinggi sambil melempar bola dengan satu tangan',
+      'Bola ditendang langsung dari garis tepi lapangan ke arah gawang',
+      'Pemain berlari melewati garis samping masuk ke lapangan saat melempar',
+    ],
+    correctIndex: 0,
+    explanation:
+      'Sesuai aturan FIFA/PSSI, lemparan ke dalam dilakukan dengan kedua tangan dari belakang kepala dan kedua kaki menapak di luar atau tepat pada garis tepi.',
+  },
+  {
+    id: 'exq-33',
+    topic: 'Sepak Bola',
+    question:
+      'Posisi pemain yang berada lebih dekat ke garis gawang lawan daripada bola dan pemain bertahan kedua terakhir saat bola diumpan disebut pelanggaran...',
+    options: ['Offside', 'Handball', 'Backpass', 'Corner kick'],
+    correctIndex: 0,
+    explanation:
+      'Offside terjadi ketika pemain penyerang berada di area lawan lebih dekat ke gawang dibanding bola dan dua pemain lawan terakhir saat bola disentuh rekan.',
+  },
+  {
+    id: 'exq-34',
+    topic: 'Sepak Bola',
+    question:
+      'Lama waktu normal pertandingan sepak bola resmi dalam dua babak adalah...',
+    options: [
+      '2 × 45 menit',
+      '2 × 30 menit',
+      '2 × 25 menit',
+      '4 × 15 menit',
+    ],
+    correctIndex: 0,
+    explanation:
+      'Pertandingan sepak bola standar dimainkan dalam 2 babak dengan durasi masing-masing 45 menit dan jeda istirahat 15 menit.',
+  },
+  {
+    id: 'exq-35',
+    topic: 'Sepak Bola',
+    question:
+      'Tendangan yang diberikan apabila bola seluruhnya melewati garis gawang setelah terakhir disentuh oleh pemain bertahan disebut...',
+    options: [
+      'Tendangan sudut (corner kick)',
+      'Tendangan gawang (goal kick)',
+      'Tendangan bebas tidak langsung',
+      'Tendangan penalti',
+    ],
+    correctIndex: 0,
+    explanation:
+      'Jika pemain bertahan menyentuh bola terakhir sebelum melewati garis gawang (bukan masuk gawang), tim penyerang memperoleh tendangan sudut.',
+  },
+  {
+    id: 'exq-36',
+    topic: 'Sepak Bola',
+    question:
+      'Bagian kepala yang paling tepat dan aman digunakan untuk menyundul bola (heading) adalah...',
+    options: [
+      'Dahi (bagian depan kepala)',
+      'Ubun-ubun atas kepala',
+      'Kepala bagian belakang',
+      'Pelipis samping kepala',
+    ],
+    correctIndex: 0,
+    explanation:
+      'Dahi memiliki tulang yang kuat dan bidang datar sehingga arah pantulan bola lebih akurat dan aman.',
+  },
+  // Tambahan Bola Basket (total 10 soal)
+  {
+    id: 'exq-37',
+    topic: 'Bola Basket',
+    question:
+      'Jumlah pemain inti dari masing-masing tim bola basket yang bermain di dalam lapangan pada waktu bersamaan adalah...',
+    options: ['5 orang', '6 orang', '7 orang', '11 orang'],
+    correctIndex: 0,
+    explanation:
+      'Permainan bola basket dimainkan oleh 2 tim dengan masing-masing 5 pemain inti di lapangan.',
+  },
+  {
+    id: 'exq-38',
+    topic: 'Bola Basket',
+    question:
+      'Operan bola basket yang dilakukan dengan memantulkan bola terlebih dahulu ke lantai sebelum diterima rekan tim disebut...',
+    options: ['Bounce pass', 'Chest pass', 'Overhead pass', 'Hook pass'],
+    correctIndex: 0,
+    explanation:
+      'Bounce pass efektif melewati penjagaan lawan yang tinggi dengan memantulkan bola sekitar dua pertiga jarak ke rekan.',
+  },
+  {
+    id: 'exq-39',
+    topic: 'Bola Basket',
+    question:
+      'Tembakan mendekati ring yang diawali dua langkah melangkah/melompat sambil membawa bola disebut...',
+    options: ['Lay-up shoot', 'Jump shot', 'Three-point shoot', 'Free throw'],
+    correctIndex: 0,
+    explanation:
+      'Lay-up menggabungkan langkah pendek mendekati ring dan meletakkan atau memantulkan bola ke papan pantul.',
+  },
+  {
+    id: 'exq-40',
+    topic: 'Bola Basket',
+    question:
+      'Usaha menangkap atau mengambil bola pantul yang gagal masuk ke ring oleh pemain di bawah jaring disebut...',
+    options: ['Rebound', 'Dribbling', 'Screen', 'Steal'],
+    correctIndex: 0,
+    explanation:
+      'Rebound terbagi menjadi offensive rebound (tim penyerang) dan defensive rebound (tim bertahan) setelah tembakan gagal.',
+  },
+  {
+    id: 'exq-41',
+    topic: 'Bola Basket',
+    question:
+      'Operan bola menggunakan kedua tangan dari atas kepala yang cocok untuk jarak jauh atau menghindari hadangan lawan di depan badan disebut...',
+    options: ['Overhead pass', 'Bounce pass', 'Chest pass', 'Underhand pass'],
+    correctIndex: 0,
+    explanation:
+      'Overhead pass melepaskan bola dari atas kepala sehingga lintasan operan lebih tinggi dari jangkauan defender di depan.',
+  },
+  {
+    id: 'exq-42',
+    topic: 'Bola Basket',
+    question:
+      'Pelanggaran dalam bola basket ketika seorang pemain menggiring bola, berhenti memegang bola dengan kedua tangan, lalu menggiring kembali disebut...',
+    options: ['Double dribble', 'Travelling', 'Foul out', 'Three seconds'],
+    correctIndex: 0,
+    explanation:
+      'Setelah bola dihentikan dengan dua tangan (dribble mati), pemain tidak boleh memantulkan bola lagi dan wajib mengoper atau menembak.',
+  },
+  // Tambahan Bola Voli (total 10 soal)
+  {
+    id: 'exq-43',
+    topic: 'Bola Voli',
+    question:
+      'Gerakan membendung atau menghadang bola hasil smash lawan tepat di atas net menggunakan kedua tangan disebut...',
+    options: ['Blocking', 'Passing bawah', 'Passing atas', 'Servis bawah'],
+    correctIndex: 0,
+    explanation:
+      'Blocking bertujuan menutup sudut pukulan smash lawan agar bola memantul kembali ke area lawan atau melambat.',
+  },
+  {
+    id: 'exq-44',
+    topic: 'Bola Voli',
+    question:
+      'Pukulan awal untuk memulai permainan sekaligus memulai reli dalam bola voli disebut...',
+    options: ['Service (Servis)', 'Smash', 'Tosser', 'Libero'],
+    correctIndex: 0,
+    explanation:
+      'Servis dilakukan dari belakang garis akhir lapangan untuk menyeberangkan bola ke wilayah lawan sebagai pembuka reli.',
+  },
+  {
+    id: 'exq-45',
+    topic: 'Bola Voli',
+    question:
+      'Pemain bertahan khusus dalam bola voli yang mengenakan seragam berbeda warna dan tidak diperbolehkan melakukan smash dari depan garis serang disebut...',
+    options: ['Libero', 'Tosser / Setter', 'Spiker', 'Blocker'],
+    correctIndex: 0,
+    explanation:
+      'Libero bertugas memperkuat pertahanan dan penerimaan bola pertama (receive) dengan warna jersey kontras.',
+  },
+  {
+    id: 'exq-46',
+    topic: 'Bola Voli',
+    question:
+      'Maksimal sentuhan bola yang diperbolehkan bagi satu tim sebelum bola diseberangkan kembali ke lapangan lawan dalam bola voli (tidak termasuk sentuhan blok) adalah...',
+    options: ['3 kali sentuhan', '2 kali sentuhan', '4 kali sentuhan', '5 kali sentuhan'],
+    correctIndex: 0,
+    explanation:
+      'Setiap tim berhak menyentuh bola paling banyak 3 kali sebelum mengembalikannya melewati net (sentuhan blok tidak dihitung).',
+  },
+  {
+    id: 'exq-47',
+    topic: 'Bola Voli',
+    question:
+      'Teknik passing atas pada bola voli umumnya paling sering digunakan oleh posisi pengumpan (tosser) dengan perkenaan bola pada...',
+    options: [
+      'Ruas ujung jari-jari kedua tangan yang terbuka membentuk mangkuk',
+      'Telapak tangan penuh secara memukul',
+      'Pergelangan dan lengan bawah',
+      'Kepalan tangan yang dirapatkan',
+    ],
+    correctIndex: 0,
+    explanation:
+      'Passing atas mengandalkan kelenturan jari-jari tangan di atas dahi agar umpan akurat bagi spiker.',
+  },
+  {
+    id: 'exq-48',
+    topic: 'Bola Voli',
+    question:
+      'Arah perputaran posisi pemain bola voli setiap kali tim berhasil merebut hak servis (rotasi) mengikuti arah...',
+    options: [
+      'Searah jarum jam',
+      'Berlawanan arah jarum jam',
+      'Acak sesuai instruksi kapten',
+      'Mundur ke luar garis samping',
+    ],
+    correctIndex: 0,
+    explanation:
+      'Saat tim menerima bola servis baru (side-out), seluruh 6 pemain berotasi satu posisi searah jarum jam.',
+  },
+  // Tambahan Bulu Tangkis (total 10 soal)
+  {
+    id: 'exq-49',
+    topic: 'Bulu Tangkis',
+    question:
+      'Pukulan keras, tajam, dan menukik dari atas ke bawah ke area lawan dengan tujuan mematikan langkah lawan disebut...',
+    options: ['Smash', 'Lob', 'Netting', 'Dropshot'],
+    correctIndex: 0,
+    explanation:
+      'Smash adalah pukulan menyerang tercepat dengan lintasan menukik tajam ke lapangan lawan.',
+  },
+  {
+    id: 'exq-50',
+    topic: 'Bulu Tangkis',
+    question:
+      'Pukulan tipuan pelan yang mengarahkan kok jatuh sedekat mungkin di depan net lapangan lawan disebut...',
+    options: ['Dropshot / Netting', 'Clear / Lob serang', 'Drive panjang', 'Backhand lob'],
+    correctIndex: 0,
+    explanation:
+      'Dropshot dari belakang atau netting di depan net memaksa lawan berlari jauh ke area depan.',
+  },
+  {
+    id: 'exq-51',
+    topic: 'Bulu Tangkis',
+    question:
+      'Induk organisasi bulu tangkis tingkat nasional di Indonesia adalah...',
+    options: ['PBSI', 'PSSI', 'BWF', 'PBVSI'],
+    correctIndex: 0,
+    explanation:
+      'PBSI adalah Persatuan Bulu Tangkis Seluruh Indonesia, sedangkan BWF adalah federasi dunia.',
+  },
+  {
+    id: 'exq-52',
+    topic: 'Bulu Tangkis',
+    question:
+      'Pukulan cepat dan mendatar sejajar tinggi net yang biasa dipakai pada permainan ganda dalam bulu tangkis disebut...',
+    options: ['Pukulan drive', 'Pukulan lob tinggi', 'Servis flick', 'Underarm lob'],
+    correctIndex: 0,
+    explanation:
+      'Drive adalah pukulan datar berkecepatan tinggi agar lawan sulit mengembalikan dengan serangan.',
+  },
+  {
+    id: 'exq-53',
+    topic: 'Bulu Tangkis',
+    question:
+      'Pada pertandingan tunggal bulu tangkis, apabila poin pemain yang melakukan servis bernilai ganjil (misalnya 3, 5, 7), posisi servis berada di kotak...',
+    options: [
+      'Sebelah kiri lapangan servis',
+      'Sebelah kanan lapangan servis',
+      'Garis tengah lapangan',
+      'Bebas memilih kanan atau kiri',
+    ],
+    correctIndex: 0,
+    explanation:
+      'Aturan BWF menetapkan skor genap (0, 2, 4...) melakukan servis dari kotak kanan dan skor ganjil dari kotak kiri.',
+  },
+  {
+    id: 'exq-54',
+    topic: 'Bulu Tangkis',
+    question:
+      'Gerakan langkah kaki yang lincah dan teratur untuk menjangkau setiap sudut lapangan bulu tangkis dengan hemat energi disebut...',
+    options: ['Footwork', 'Grip', 'Stance', 'Follow through'],
+    correctIndex: 0,
+    explanation:
+      'Footwork yang baik membuat pemain selalu kembali ke titik tengah (base) setelah memukul kok.',
+  },
+  // Tambahan Atletik & Lari Sprint (total 10 soal)
+  {
+    id: 'exq-55',
+    topic: 'Atletik & Lari Sprint',
+    question:
+      'Nomor lari jarak pendek (sprint) yang diperlombakan dalam kejuaraan atletik resmi antara lain...',
+    options: [
+      '100 m, 200 m, dan 400 m',
+      '800 m, 1.500 m, dan 3.000 m',
+      '5.000 m dan 10.000 m',
+      'Maraton 42,195 km',
+    ],
+    correctIndex: 0,
+    explanation:
+      'Nomor sprint standar lintasan adalah 100 meter, 200 meter, dan 400 meter dengan kecepatan maksimal.',
+  },
+  {
+    id: 'exq-56',
+    topic: 'Atletik & Lari Sprint',
+    question:
+      'Sikap badan yang benar saat berlari sprint jarak pendek adalah...',
+    options: [
+      'Condong sedikit ke depan dengan ayunan lengan cepat sejajar arah lari',
+      'Tegak kaku ke belakang dengan tangan diam di samping',
+      'Menoleh ke kanan dan kiri memantau pelari lain',
+      'Melompat tinggi di setiap langkah',
+    ],
+    correctIndex: 0,
+    explanation:
+      'Condong ke depan menjaga momentum dorongan ke depan dan ayunan lengan membantu frekuensi langkah kaki.',
+  },
+  {
+    id: 'exq-57',
+    topic: 'Atletik & Lari Sprint',
+    question:
+      'Pada lari estafet (sambung) 4 × 100 meter, alat yang dipindahkan antarpelari di zona pergantian adalah...',
+    options: ['Tongkat estafet', 'Bola kecil', 'Bendera regu', 'Pita lintasan'],
+    correctIndex: 0,
+    explanation:
+      'Keempat pelari bergantian membawa tongkat estafet di dalam zona serah-terima (wissel) sepanjang 20–30 meter.',
+  },
+  {
+    id: 'exq-58',
+    topic: 'Atletik & Lari Sprint',
+    question:
+      'Jenis start yang digunakan oleh pelari ke-2, ke-3, dan ke-4 dalam perlombaan lari estafet 4 × 100 meter adalah...',
+    options: [
+      'Start melayang (flying start)',
+      'Start jongkok penuh',
+      'Start duduk',
+      'Start mundur',
+    ],
+    correctIndex: 0,
+    explanation:
+      'Pelari pertama memakai start jongkok, sedangkan pelari penerima berikutnya menggunakan start melayang agar tongkat diterima pada kecepatan tinggi.',
+  },
+  {
+    id: 'exq-59',
+    topic: 'Atletik & Lari Sprint',
+    question:
+      'Teknik mendarat yang aman dan menguntungkan dalam nomor lompat jauh adalah...',
+    options: [
+      'Mendarat dengan kedua kaki rapat dan lutut mengeper condong ke depan',
+      'Mendarat dengan satu kaki lurus dan badan jatuh ke belakang',
+      'Menumpu dengan kedua tangan di belakang badan',
+      'Mendarat menggunakan punggung terlebih dahulu',
+    ],
+    correctIndex: 0,
+    explanation:
+      'Lutut mengeper dan badan condong ke depan mencegah bekas jatuhan tangan/punggung di belakang tumit mengurangi jarak lompatan.',
+  },
+  {
+    id: 'exq-60',
+    topic: 'Atletik & Lari Sprint',
+    question:
+      'Saat mendengar aba-aba "Siap!" dalam start jongkok lari jarak pendek, posisi tubuh yang benar adalah...',
+    options: [
+      'Mengangkat pinggul lebih tinggi sedikit dari bahu dengan pandangan lurus ke depan bawah',
+      'Berdiri tegak sambil merentangkan tangan',
+      'Langsung berlari meninggalkan garis start',
+      'Menurunkan kedua lutut menempel rata ke lintasan',
+    ],
+    correctIndex: 0,
+    explanation:
+      'Pada aba-aba Siap, pinggul terangkat untuk memindahkan titik berat tubuh ke depan sebelum menolak saat bunyi pistol/Ya.',
+  },
+  // Tambahan Kebugaran Jasmani (total 10 soal)
+  {
+    id: 'exq-61',
+    topic: 'Kebugaran Jasmani',
+    question:
+      'Kemampuan sistem jantung, paru-paru, dan pembuluh darah bekerja optimal menyuplai oksigen saat aktivitas fisik dalam waktu lama disebut...',
+    options: [
+      'Daya tahan kardiorespirasi / jantung-paru',
+      'Kecepatan reaksi sesaat',
+      'Kekuatan statis telapak',
+      'Keseimbangan berputar',
+    ],
+    correctIndex: 0,
+    explanation:
+      'Daya tahan kardiorespirasi (VO2max) dilatih melalui aktivitas aerobik seperti jogging, bersepeda, atau berenang.',
+  },
+  {
+    id: 'exq-62',
+    topic: 'Kebugaran Jasmani',
+    question:
+      'Komponen kebugaran jasmani yang berkaitan dengan kemampuan otot dan persendian bergerak seluas-luasnya tanpa cedera disebut...',
+    options: [
+      'Kelenturan (Flexibility)',
+      'Daya ledak (Power)',
+      'Ketepatan (Accuracy)',
+      'Kecepatan (Speed)',
+    ],
+    correctIndex: 0,
+    explanation:
+      'Kelenturan dilatih dengan gerakan peregangan statis maupun dinamis seperti cium lutut dan kayang.',
+  },
+  {
+    id: 'exq-63',
+    topic: 'Kebugaran Jasmani',
+    question:
+      'Latihan plank (menahan posisi badan lurus bertumpu pada lengan bawah dan ujung kaki) paling efektif melatih...',
+    options: [
+      'Kekuatan dan stabilitas otot inti (core / perut dan punggung)',
+      'Kelenturan pergelangan tangan saja',
+      'Kecepatan reaksi mata',
+      'Kelincahan mengubah arah',
+    ],
+    correctIndex: 0,
+    explanation:
+      'Plank melatih daya tahan isometrik otot inti perut, punggung bawah, dan bahu untuk menjaga postur tubuh.',
+  },
+  {
+    id: 'exq-64',
+    topic: 'Kebugaran Jasmani',
+    question:
+      'Gabungan antara unsur kekuatan otot dan kecepatan gerak dalam satu waktu (misalnya saat melakukan tolakan lompat vertikal) disebut...',
+    options: [
+      'Daya ledak (Power / Explosive Power)',
+      'Keseimbangan statis',
+      'Koordinasi ringan',
+      'Kelenturan pasif',
+    ],
+    correctIndex: 0,
+    explanation:
+      'Power adalah hasil perkalian gaya dan kecepatan (P = F × v), penting dalam loncatan, tolakan sprint, dan smash.',
+  },
+  {
+    id: 'exq-65',
+    topic: 'Kebugaran Jasmani',
+    question:
+      'Latihan berdiri satu kaki dengan sikap kapal terbang terutama bertujuan mengukur dan melatih...',
+    options: [
+      'Keseimbangan (Balance)',
+      'Daya tahan paru-paru',
+      'Kecepatan lari maksimal',
+      'Kekuatan otot dada',
+    ],
+    correctIndex: 0,
+    explanation:
+      'Sikap kapal terbang menuntut kendali pusat massa tubuh di atas satu tumpuan kaki sehingga melatih keseimbangan statis.',
+  },
+  {
+    id: 'exq-66',
+    topic: 'Kebugaran Jasmani',
+    question:
+      'Salah satu cara praktis memantau intensitas latihan kebugaran yang aman dan terukur secara mandiri adalah menghitung...',
+    options: [
+      'Denyut nadi latihan (per menit)',
+      'Berat sepatu olahraga',
+      'Warna pakaian olahraga',
+      'Jumlah penonton di lapangan',
+    ],
+    correctIndex: 0,
+    explanation:
+      'Mengukur denyut nadi per menit pada pergelangan tangan (radial) atau leher (karotis) membantu memastikan latihan berada pada zona target sehat.',
+  },
 ];
 
 export function normalizeExamSettings(
@@ -493,6 +954,7 @@ export interface RandomizedExamQuestion {
   question: string;
   options: RandomizedExamOption[];
   correctDisplayIndex: 0 | 1 | 2 | 3;
+  explanation?: string;
 }
 
 const OPTION_KEYS: readonly ('A' | 'B' | 'C' | 'D')[] = ['A', 'B', 'C', 'D'];
@@ -531,6 +993,7 @@ export function buildRandomizedExamSession(
         originalIndex: o.originalIndex,
       })),
       correctDisplayIndex,
+      explanation: q.explanation,
     };
   });
 }

@@ -977,34 +977,94 @@ export function pickFresherStudentPayload(
   if (!primary) return secondary;
   if (!secondary) return primary;
 
-  const a = getStudentPayloadSignals(primary);
-  const b = getStudentPayloadSignals(secondary);
+  const pickBase = (): StudentPortalPayload => {
+    const a = getStudentPayloadSignals(primary);
+    const b = getStudentPayloadSignals(secondary);
 
-  if (a.hasRealGrades !== b.hasRealGrades) {
-    return a.hasRealGrades ? primary : secondary;
-  }
+    if (a.hasRealGrades !== b.hasRealGrades) {
+      return a.hasRealGrades ? primary : secondary;
+    }
 
-  if (a.maxGradeTs > b.maxGradeTs + 1000) return primary;
-  if (b.maxGradeTs > a.maxGradeTs + 1000) return secondary;
+    if (a.maxGradeTs > b.maxGradeTs + 1000) return primary;
+    if (b.maxGradeTs > a.maxGradeTs + 1000) return secondary;
 
-  if (a.realCount !== b.realCount) {
-    return a.realCount > b.realCount ? primary : secondary;
-  }
-  if (a.totalNumericCount !== b.totalNumericCount) {
-    return a.totalNumericCount > b.totalNumericCount ? primary : secondary;
-  }
-  if (a.totalCount !== b.totalCount) {
-    return a.totalCount > b.totalCount ? primary : secondary;
-  }
+    if (a.realCount !== b.realCount) {
+      return a.realCount > b.realCount ? primary : secondary;
+    }
+    if (a.totalNumericCount !== b.totalNumericCount) {
+      return a.totalNumericCount > b.totalNumericCount ? primary : secondary;
+    }
+    if (a.totalCount !== b.totalCount) {
+      return a.totalCount > b.totalCount ? primary : secondary;
+    }
 
-  if (a.attCount !== b.attCount) {
-    return a.attCount > b.attCount ? primary : secondary;
-  }
-  if (a.maxAttTs !== b.maxAttTs) {
-    return a.maxAttTs > b.maxAttTs ? primary : secondary;
-  }
-  if (a.maxNotifTs > b.maxNotifTs + 1000) return primary;
-  if (b.maxNotifTs > a.maxNotifTs + 1000) return secondary;
+    if (a.attCount !== b.attCount) {
+      return a.attCount > b.attCount ? primary : secondary;
+    }
+    if (a.maxAttTs !== b.maxAttTs) {
+      return a.maxAttTs > b.maxAttTs ? primary : secondary;
+    }
+    if (a.maxNotifTs > b.maxNotifTs + 1000) return primary;
+    if (b.maxNotifTs > a.maxNotifTs + 1000) return secondary;
 
-  return primary;
+    return primary;
+  };
+
+  const chosen = pickBase();
+  const other = chosen === primary ? secondary : primary;
+
+  const mergedProgress: StudentPortalPayload['lmsProgress'] = {
+    ...(other.lmsProgress ?? {}),
+  };
+  Object.entries(chosen.lmsProgress ?? {}).forEach(([modId, prog]) => {
+    const prev = mergedProgress[modId];
+    if (!prev) {
+      mergedProgress[modId] = prog;
+      return;
+    }
+    mergedProgress[modId] = {
+      moduleId: modId,
+      lk1Completed: Boolean(prev.lk1Completed || prog.lk1Completed),
+      lk1CompletedAt: prog.lk1CompletedAt || prev.lk1CompletedAt,
+      lk1PointsEarned: Math.max(
+        prev.lk1PointsEarned || 0,
+        prog.lk1PointsEarned || 0
+      ),
+      lk2Completed: Boolean(prev.lk2Completed || prog.lk2Completed),
+      lk2Score: Math.max(prev.lk2Score || 0, prog.lk2Score || 0),
+      lk2CorrectCount: Math.max(
+        prev.lk2CorrectCount || 0,
+        prog.lk2CorrectCount || 0
+      ),
+      lk2TotalQuestions: Math.max(
+        prev.lk2TotalQuestions || 0,
+        prog.lk2TotalQuestions || 0
+      ),
+      lk2PointsEarned: Math.max(
+        prev.lk2PointsEarned || 0,
+        prog.lk2PointsEarned || 0
+      ),
+      lk2CompletedAt:
+        (prog.lk2PointsEarned || 0) >= (prev.lk2PointsEarned || 0)
+          ? prog.lk2CompletedAt || prev.lk2CompletedAt
+          : prev.lk2CompletedAt || prog.lk2CompletedAt,
+      updatedAt:
+        (prog.updatedAt || '') >= (prev.updatedAt || '')
+          ? prog.updatedAt
+          : prev.updatedAt,
+    };
+  });
+
+  return {
+    ...chosen,
+    lmsModules:
+      chosen.lmsModules && chosen.lmsModules.length > 0
+        ? chosen.lmsModules
+        : other.lmsModules,
+    lmsQuestions:
+      chosen.lmsQuestions && chosen.lmsQuestions.length > 0
+        ? chosen.lmsQuestions
+        : other.lmsQuestions,
+    lmsProgress: mergedProgress,
+  };
 }

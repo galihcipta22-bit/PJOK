@@ -7,6 +7,7 @@ import type {
   ExamQuestion,
   ExamSettings,
   GradeRecord,
+  LmsModule,
   MaterialCode,
   MaterialDefinition,
   NotificationRecord,
@@ -19,6 +20,12 @@ import {
   normalizeExamQuestionList,
   normalizeExamSettings,
 } from '../utils/examBank.ts';
+import {
+  DEFAULT_LMS_MODULES,
+  MIN_LMS_LK2_QUESTIONS,
+  normalizeLmsModule,
+  normalizeLmsModuleList,
+} from '../utils/lmsDefaults.ts';
 import {
   DEFAULT_CLASS_KKM,
   PJOK_MATERIALS,
@@ -2053,4 +2060,113 @@ export function applyImportExamQuestionsCloudLocal(
     },
   };
 }
+
+export function applySaveLmsModuleCloudLocal(
+  payload: AdminDashboardPayload,
+  input: Partial<LmsModule>
+):
+  | {
+      ok: true;
+      nextPayload: AdminDashboardPayload;
+      module: LmsModule;
+      modules: LmsModule[];
+    }
+  | { ok: false; error: string } {
+  const title = String(input.title ?? '').trim();
+  const topic = String(input.topic ?? '').trim() || title;
+  const lk1Content = String(input.lk1Content ?? '').trim();
+
+  if (!title || !lk1Content) {
+    return {
+      ok: false,
+      error: 'Judul modul dan isi materi ajar LK 1 wajib diisi.',
+    };
+  }
+
+  const currentModules = normalizeLmsModuleList(
+    payload.lmsModules ?? DEFAULT_LMS_MODULES
+  );
+  const targetId = String(input.id ?? '').trim();
+  const existingIdx = targetId
+    ? currentModules.findIndex((m) => m.id === targetId)
+    : -1;
+  const fallbackOrder =
+    existingIdx >= 0
+      ? currentModules[existingIdx].order
+      : currentModules.length + 1;
+
+  const saved = normalizeLmsModule(
+    {
+      ...input,
+      id:
+        existingIdx >= 0
+          ? currentModules[existingIdx].id
+          : targetId ||
+            `lms-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      order: Number(input.order) || fallbackOrder,
+      topic,
+      title,
+      lk2QuestionCount: Math.max(
+        MIN_LMS_LK2_QUESTIONS,
+        Number(input.lk2QuestionCount) || MIN_LMS_LK2_QUESTIONS
+      ),
+      updatedAt: new Date().toISOString(),
+    },
+    existingIdx >= 0 ? existingIdx : currentModules.length
+  );
+
+  if (!saved) {
+    return { ok: false, error: 'Format modul LMS tidak valid.' };
+  }
+
+  const nextList =
+    existingIdx >= 0
+      ? currentModules.map((m, idx) => (idx === existingIdx ? saved : m))
+      : [...currentModules, saved];
+
+  const sorted = normalizeLmsModuleList(nextList);
+  return {
+    ok: true,
+    module: saved,
+    modules: sorted,
+    nextPayload: {
+      ...payload,
+      lmsModules: sorted,
+    },
+  };
+}
+
+export function applyDeleteLmsModuleCloudLocal(
+  payload: AdminDashboardPayload,
+  moduleId: string
+):
+  | {
+      ok: true;
+      nextPayload: AdminDashboardPayload;
+      modules: LmsModule[];
+    }
+  | { ok: false; error: string } {
+  const currentModules = normalizeLmsModuleList(
+    payload.lmsModules ?? DEFAULT_LMS_MODULES
+  );
+  if (currentModules.length <= 1) {
+    return {
+      ok: false,
+      error: 'Minimal harus tersedia 1 modul LMS.',
+    };
+  }
+  const filtered = currentModules.filter((m) => m.id !== moduleId);
+  if (filtered.length === currentModules.length) {
+    return { ok: false, error: 'Modul LMS tidak ditemukan.' };
+  }
+  return {
+    ok: true,
+    modules: filtered,
+    nextPayload: {
+      ...payload,
+      lmsModules: filtered,
+    },
+  };
+}
+
 

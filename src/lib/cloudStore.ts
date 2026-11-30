@@ -22,10 +22,13 @@ import type {
   ExamQuestion,
   ExamSettings,
   GradeRecord,
+  LmsModule,
+  LmsModuleProgress,
   MaterialCode,
   MaterialDefinition,
   NotificationRecord,
   PublicExamPayload,
+  PublicLmsPayload,
   PublicOverviewResponse,
   SchoolSettings,
   StudentPortalPayload,
@@ -59,6 +62,11 @@ import {
   normalizeExamSettings,
 } from '../utils/examBank.ts';
 import { buildAutoGradeDescription } from '../utils/gradeDescription.ts';
+import {
+  DEFAULT_LMS_MODULES,
+  computeStudentLmsSummary,
+  normalizeLmsModuleList,
+} from '../utils/lmsDefaults.ts';
 import {
   OperationType,
   auth,
@@ -840,6 +848,8 @@ function buildStudentReportPayload(params: {
   semesterKkm: Record<string, number>;
   classKkm: Record<string, number>;
   materials: MaterialDefinition[];
+  lmsModules?: LmsModule[];
+  lmsProgress?: Record<string, LmsModuleProgress>;
 }): StudentPortalPayload {
   const {
     student,
@@ -851,6 +861,8 @@ function buildStudentReportPayload(params: {
     semesterKkm,
     classKkm,
     materials,
+    lmsModules,
+    lmsProgress,
   } = params;
 
   const sGrades = grades.filter((g) => g.studentId === student.id);
@@ -894,6 +906,9 @@ function buildStudentReportPayload(params: {
   const talent = analyzeTalent(student, activeSemGrades, sAttendance, futStats);
 
   const cleanGrades = sGrades.map((g) => stripUndefined({ ...g }));
+  const publishedLmsModules = lmsModules
+    ? normalizeLmsModuleList(lmsModules).filter((m) => m.isPublished)
+    : undefined;
 
   return sanitizeForFirestore({
     student: {
@@ -924,6 +939,8 @@ function buildStudentReportPayload(params: {
     })),
     futStats,
     talent,
+    ...(publishedLmsModules ? { lmsModules: publishedLmsModules } : {}),
+    ...(lmsProgress ? { lmsProgress } : {}),
   });
 }
 
@@ -1212,6 +1229,90 @@ async function upsertPublicExamDoc(params: {
     handleFirestoreError(err, OperationType.WRITE, 'public_exam/main');
   }
   return cleanExam;
+}
+
+export async function getPublicLmsFromCloud(): Promise<PublicLmsPayload | null> {
+  try {
+    const snap = await getDoc(doc(db, 'public_lms', 'main'));
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    return {
+      modules: normalizeLmsModuleList(
+        data.modules as LmsModule[] | undefined
+      ),
+    };
+  } catch (err) {
+    console.warn('Cloud public LMS fallback:', err);
+    return null;
+  }
+}
+
+export function subscribePublicLmsFromCloud(
+  onUpdate: (lms: PublicLmsPayload) => void
+): Unsubscribe {
+  return onSnapshot(
+    doc(db, 'public_lms', 'main'),
+    (snap) => {
+      if (!snap.exists()) return;
+      const data = snap.data();
+      onUpdate({
+        modules: normalizeLmsModuleList(
+          data.modules as LmsModule[] | undefined
+        ),
+      });
+    },
+    (error) => {
+      console.warn('Public LMS live subscription warning:', error.message);
+    }
+  );
+}
+
+function sanitizeLmsModulesForCloud(
+  modules?: LmsModule[]
+): LmsModule[] {
+  return normalizeLmsModuleList(modules ?? DEFAULT_LMS_MODULES)
+    .slice(0, 100)
+    .map((m) =>
+      sanitizeForFirestore(
+        stripUndefined({
+          ...m,
+          id: sanitizeFirestoreId(m.id, 'lms'),
+          updatedAt: m.updatedAt ? m.updatedAt.slice(0, 64) : undefined,
+        } as unknown as Record<string, unknown>)
+      ) as unknown as LmsModule
+    );
+}
+
+async function upsertPublicLmsDoc(params: {
+  ownerUid: string;
+  lmsModules?: LmsModule[];
+}): Promise<LmsModule[]> {
+  const { ownerUid, lmsModules } = params;
+  const cleanModules = sanitizeLmsModulesForCloud(lmsModules);
+  const lmsRef = doc(db, 'public_lms', 'main');
+  try {
+    const existingSnap = await getDoc(lmsRef);
+    if (existingSnap.exists()) {
+      const existingData = existingSnap.data();
+      if (!stableEqual(existingData.modules, cleanModules)) {
+        await updateDoc(lmsRef, {
+          modules: cleanModules,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } else {
+      await setDoc(lmsRef, {
+        id: 'main',
+        modules: cleanModules,
+        ownerUid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'public_lms/main');
+  }
+  return cleanModules;
 }
 
 export async function getStudentReportFromCloudByNis(
@@ -2057,6 +2158,10 @@ export async function syncConfigAndOverviewToCloud(
       examSettings: payload.examSettings,
       examQuestions: payload.examQuestions,
     });
+    const syncedLms = await upsertPublicLmsDoc({
+      ownerUid,
+      lmsModules: payload.lmsModules,
+    });
 
     return {
       ...payload,
@@ -2064,6 +2169,7 @@ export async function syncConfigAndOverviewToCloud(
       classKkm,
       examSettings: syncedExam.settings,
       examQuestions: syncedExam.questions,
+      lmsModules: syncedLms,
     };
   });
 }
@@ -2083,6 +2189,23 @@ export async function syncExamBankToCloud(
       ...payload,
       examSettings: syncedExam.settings,
       examQuestions: syncedExam.questions,
+    };
+  });
+}
+
+export async function syncLmsModulesToCloud(
+  payload: AdminDashboardPayload
+): Promise<AdminDashboardPayload> {
+  return enqueueCloudSync(async () => {
+    const user = auth.currentUser;
+    if (!user || !isFirebaseAdminReady()) return payload;
+    const syncedModules = await upsertPublicLmsDoc({
+      ownerUid: user.uid,
+      lmsModules: payload.lmsModules,
+    });
+    return {
+      ...payload,
+      lmsModules: syncedModules,
     };
   });
 }
@@ -2900,11 +3023,15 @@ async function syncFullDatabaseToCloudInternal(
     classKkm,
   });
 
-  // 9. Update /public_exam/main for public practice exam without login
+  // 9. Update /public_exam/main and /public_lms/main
   const syncedExam = await upsertPublicExamDoc({
     ownerUid,
     examSettings: payload.examSettings,
     examQuestions: payload.examQuestions,
+  });
+  const syncedLms = await upsertPublicLmsDoc({
+    ownerUid,
+    lmsModules: payload.lmsModules,
   });
 
   return {
@@ -2917,6 +3044,7 @@ async function syncFullDatabaseToCloudInternal(
     classKkm,
     examSettings: syncedExam.settings,
     examQuestions: syncedExam.questions,
+    lmsModules: syncedLms,
   };
 }
 
@@ -3401,13 +3529,47 @@ export async function loadAdminDashboardFromCloud(
           ))
     );
 
+  const loadedLmsModules = await getPublicLmsFromCloud().catch(() => null);
+  const cloudLmsDocMissing = !loadedLmsModules;
+  const effectiveLmsModules = normalizeLmsModuleList(
+    loadedLmsModules?.modules ??
+      fallbackPayload?.lmsModules ??
+      DEFAULT_LMS_MODULES
+  );
+  const localLmsDiffers =
+    Boolean(options?.forcePushAfterMerge && fallbackPayload?.lmsModules) &&
+    Boolean(
+      loadedLmsModules &&
+        !stableEqual(
+          loadedLmsModules.modules,
+          normalizeLmsModuleList(fallbackPayload!.lmsModules)
+        )
+    );
+  const finalLmsModules = localLmsDiffers
+    ? normalizeLmsModuleList(fallbackPayload?.lmsModules)
+    : effectiveLmsModules;
+
+  const studentLmsProgress = fallbackPayload?.studentLmsProgress ?? {};
+  const studentsWithLms = students.map((stu) => {
+    const lmsSummary = computeStudentLmsSummary(
+      finalLmsModules,
+      studentLmsProgress[stu.id]
+    );
+    return {
+      ...stu,
+      lmsPoints: stu.lmsPoints ?? lmsSummary.totalPoints,
+      lmsCompletedLk1: stu.lmsCompletedLk1 ?? lmsSummary.completedLk1Count,
+      lmsCompletedLk2: stu.lmsCompletedLk2 ?? lmsSummary.completedLk2Count,
+    };
+  });
+
   const loadedPayload: AdminDashboardPayload = {
     settings,
-    students,
+    students: studentsWithLms,
     grades: effectiveGrades,
     attendance: effectiveAttendance,
     notifications,
-    availableClasses: extractActiveClasses(students),
+    availableClasses: extractActiveClasses(studentsWithLms),
     availableSemesters,
     semesterKkm,
     classKkm,
@@ -3418,10 +3580,16 @@ export async function loadAdminDashboardFromCloud(
     examQuestions: localExamDiffers
       ? normalizeExamQuestionList(fallbackPayload?.examQuestions)
       : effectiveExamQuestions,
+    lmsModules: finalLmsModules,
+    studentLmsProgress,
     defaultSnapshotInfo: fallbackPayload?.defaultSnapshotInfo,
   };
 
-  let needsSnapshotHeal = cloudExamDocMissing || localExamDiffers;
+  let needsSnapshotHeal =
+    cloudExamDocMissing ||
+    localExamDiffers ||
+    cloudLmsDocMissing ||
+    localLmsDiffers;
   const alreadyWillAutoSync =
     rawTeacherNip === LEGACY_TEACHER_NIP ||
     legacyMaterialsDetected ||
