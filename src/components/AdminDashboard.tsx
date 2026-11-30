@@ -78,9 +78,12 @@ import {
   tryJsonApiFetchWithRetry,
 } from '../lib/cloudAdminOperations.ts';
 import {
+  fetchLmsRecapShardsFromCloud,
   isCloudAdminToken,
   isFirebaseAdminReady,
+  saveStudentLmsProgressToCloud,
   subscribeAdminStudentLmsProgressFromCloud,
+  subscribePublicLmsShardsFromCloud,
   uploadMediaAssetIfDataUrl,
 } from '../lib/cloudStore.ts';
 import type {
@@ -748,7 +751,29 @@ export function AdminDashboard({
     };
   }, [activeTab, token, fetchLatestLmsRecap, onLmsProgressSync]);
 
-  // Cloud Firestore real-time subscription for multi-device LMS recap (runs while Admin Dashboard is open)
+  const studentNisSignature = useMemo(
+    () => students.map((s) => `${s.id}::${s.nis.trim()}`).join('|'),
+    [students]
+  );
+  const studentIdentityList = useMemo(
+    () => students.map((s) => ({ id: s.id, nis: s.nis })),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [studentNisSignature]
+  );
+
+  // Cloud Firestore real-time subscription for LMS recap shards (works even without Google Cloud Admin login)
+  useEffect(() => {
+    if (!onLmsProgressSync || studentIdentityList.length === 0) return;
+    return subscribePublicLmsShardsFromCloud(
+      studentIdentityList,
+      (progressByStudent) => {
+        onLmsProgressSync(progressByStudent, 'merge');
+        setLmsRecapLastSyncedAt(new Date());
+      }
+    );
+  }, [studentIdentityList, onLmsProgressSync]);
+
+  // Additional Cloud Firestore admin listener when Google Admin session is connected
   useEffect(() => {
     if (!cloudConnected || !onLmsProgressSync) return;
     return subscribeAdminStudentLmsProgressFromCloud((progressByStudent) => {
@@ -3902,6 +3927,12 @@ export function AdminDashboard({
       if (!isCloudAdminToken(token)) {
         await fetchLatestLmsRecap();
       }
+      const shardProgress =
+        await fetchLmsRecapShardsFromCloud(studentIdentityList);
+      if (Object.keys(shardProgress).length > 0) {
+        onLmsProgressSync?.(shardProgress, 'merge');
+      }
+      setLmsRecapLastSyncedAt(new Date());
       if (cloudConnected || isCloudAdminToken(token)) {
         await onRefresh('pull');
         setLmsRecapLastSyncedAt(new Date());
@@ -3990,7 +4021,24 @@ export function AdminDashboard({
         }
       }
 
-      if (onCommitCloudPayload) {
+      const targetStu = students.find((s) => s.id === studentId);
+      if (targetStu?.nis) {
+        const directCloudReset = await saveStudentLmsProgressToCloud({
+          nis: targetStu.nis,
+          studentId: targetStu.id,
+          progressMap:
+            nextPayloadToCommit.studentLmsProgress?.[studentId] ?? {},
+        });
+        if (!directCloudReset.synced && !isFirebaseAdminReady()) {
+          setFeedbackBanner({
+            type: 'error',
+            text: `Reset tersimpan di server lokal, namun sinkron Firestore gagal: ${directCloudReset.reason || 'periksa koneksi internet.'}`,
+          });
+          return;
+        }
+      }
+
+      if ((cloudConnected || isFirebaseAdminReady()) && onCommitCloudPayload) {
         await onCommitCloudPayload(nextPayloadToCommit, 'lms_progress', [
           studentId,
         ]);
@@ -4000,15 +4048,14 @@ export function AdminDashboard({
 
       setConfirmResetLmsKey(null);
       setLmsRecapLastSyncedAt(new Date());
-      const stuName =
-        students.find((s) => s.id === studentId)?.name || 'Siswa';
+      const stuName = targetStu?.name || 'Siswa';
       const modTitle =
         moduleId === 'ALL'
           ? 'seluruh modul LMS'
           : lmsModules.find((m) => m.id === moduleId)?.title || 'modul LMS';
       setFeedbackBanner({
         type: 'success',
-        text: `Hasil ${modTitle} milik ${stuName} berhasil di-reset dan disinkronkan secara real-time.`,
+        text: `Hasil ${modTitle} milik ${stuName} berhasil di-reset dan disinkronkan langsung ke Firebase/Firestore secara real-time.`,
       });
     } catch {
       setFeedbackBanner({

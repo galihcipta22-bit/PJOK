@@ -407,7 +407,23 @@
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["id", "studentId", "progress", "ownerUid", "createdAt", "updatedAt"]
+      "required": ["id", "studentId", "progress", "createdAt", "updatedAt"]
+    },
+    "LmsRecapShard": {
+      "title": "LmsRecapShard",
+      "description": "Non-PII 10-shard LMS recap index keyed by SHA-256 reportId hash enabling live student-to-admin sync without requiring Google Cloud Admin login",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 32,
+          "pattern": "^shard_[0-9]$"
+        },
+        "entries": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "entries", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -457,7 +473,11 @@
     },
     "/lms_student_progress/{reportId}": {
       "schema": { "$ref": "#/entities/LmsStudentProgressDoc" },
-      "description": "Hashed-NIS non-PII student LMS progress records synced directly from student workspaces to admin dashboard"
+      "description": "Hashed-NIS non-PII student LMS progress records synced directly from student workspaces"
+    },
+    "/lms_recap_shards/{shardId}": {
+      "schema": { "$ref": "#/entities/LmsRecapShard" },
+      "description": "Sharded non-PII LMS recap index keyed by hashed reportId for zero-auth-barrier live admin sync"
     }
   }
 }

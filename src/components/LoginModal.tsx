@@ -98,26 +98,6 @@ export function LoginModal({
           return;
         }
 
-        if (!isFirebaseAdminReady()) {
-          try {
-            await signInAdminWithGoogle('Galih Cipta Setia, S.Pd.');
-          } catch (cloudErr) {
-            const msg =
-              cloudErr instanceof Error
-                ? cloudErr.message
-                : 'Login Google Cloud gagal.';
-            const isWrongAccount = msg.includes(
-              'bukan admin guru PJOK terdaftar'
-            );
-            if (isWrongAccount) {
-              setError(msg);
-              return;
-            }
-            // Allow entry so teacher can click "Hubungkan Cloud Google" directly in the header
-            console.warn('Google Cloud popup skipped during login:', msg);
-          }
-        }
-
         onAdminSuccess(apiRes.data.token);
         onClose();
         return;

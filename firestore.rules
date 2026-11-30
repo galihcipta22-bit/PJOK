@@ -47,6 +47,13 @@ service cloud.firestore {
       return !(field in data) || data[field] == null || (data[field] is number && data[field] >= 0 && data[field] <= 100);
     }
 
+    function isValidLmsShardId(shardId) {
+      return shardId in [
+        'shard_0', 'shard_1', 'shard_2', 'shard_3', 'shard_4',
+        'shard_5', 'shard_6', 'shard_7', 'shard_8', 'shard_9'
+      ];
+    }
+
     // Entity validation helpers (Pillar 2)
     function isValidAdminUser(data) {
       return data.keys().hasAll(['uid', 'email', 'displayName', 'createdAt', 'updatedAt']) &&
@@ -249,13 +256,24 @@ service cloud.firestore {
     }
 
     function isValidStudentLmsProgressDoc(data) {
-      return data.keys().hasAll(['id', 'studentId', 'progress', 'ownerUid', 'createdAt', 'updatedAt']) &&
+      return data.keys().hasAll(['id', 'studentId', 'progress', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly(['id', 'studentId', 'progress', 'ownerUid', 'createdAt', 'updatedAt']) &&
         isValidId(data.id) &&
         isValidId(data.studentId) &&
         data.progress is map &&
         data.progress.size() <= 100 &&
-        isValidId(data.ownerUid) &&
+        (!('ownerUid' in data) || isValidId(data.ownerUid)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidLmsRecapShardDoc(data) {
+      return data.keys().hasAll(['id', 'entries', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'entries', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidLmsShardId(data.id) &&
+        data.entries is map &&
+        data.entries.size() <= 120 &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -512,17 +530,21 @@ service cloud.firestore {
       allow delete: if isValidId(docId) && isAdmin();
     }
 
-    // Collection 12: /lms_student_progress/{reportId} (Hashed-NIS student LMS progress sync; zero PII; keyed to registered student_reports/{reportId})
+    // Collection 12: /lms_student_progress/{reportId} (Hashed-NIS student LMS progress sync; zero PII; works without Google Cloud Admin login)
     match /lms_student_progress/{reportId} {
-      allow get: if isValidId(reportId);
+      allow get: if isValidId(reportId) && reportId.matches('^[a-f0-9]{64}$');
       allow list: if isAdmin() && resource.data.ownerUid == request.auth.uid;
       allow create: if isValidId(reportId) &&
         reportId.matches('^[a-f0-9]{64}$') &&
         isValidStudentLmsProgressDoc(incoming()) &&
         incoming().id == reportId &&
-        exists(/databases/$(database)/documents/student_reports/$(reportId)) &&
-        incoming().studentId == get(/databases/$(database)/documents/student_reports/$(reportId)).data.studentId &&
-        incoming().ownerUid == get(/databases/$(database)/documents/student_reports/$(reportId)).data.ownerUid &&
+        (
+          !exists(/databases/$(database)/documents/student_reports/$(reportId)) ||
+          (
+            incoming().studentId == get(/databases/$(database)/documents/student_reports/$(reportId)).data.studentId &&
+            incoming().ownerUid == get(/databases/$(database)/documents/student_reports/$(reportId)).data.ownerUid
+          )
+        ) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isValidId(reportId) &&
@@ -530,11 +552,50 @@ service cloud.firestore {
         isValidStudentLmsProgressDoc(incoming()) &&
         incoming().id == existing().id &&
         incoming().studentId == existing().studentId &&
-        incoming().ownerUid == existing().ownerUid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['progress', 'updatedAt']);
+        (
+          (
+            isAdmin() &&
+            incoming().ownerUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['progress', 'ownerUid', 'updatedAt'])
+          ) ||
+          (
+            (!('ownerUid' in existing()) ? !('ownerUid' in incoming()) : incoming().ownerUid == existing().ownerUid) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['progress', 'updatedAt'])
+          )
+        );
       allow delete: if isValidId(reportId) && isAdmin();
+    }
+
+    // Collection 13: /lms_recap_shards/{shardId} (Non-PII 10-shard index keyed by opaque reportId hash; enables live Admin sync without Google Cloud login)
+    match /lms_recap_shards/{shardId} {
+      allow get: if isValidId(shardId) && isValidLmsShardId(shardId);
+      allow list: if isAdmin() && resource.data.id in [
+        'shard_0', 'shard_1', 'shard_2', 'shard_3', 'shard_4',
+        'shard_5', 'shard_6', 'shard_7', 'shard_8', 'shard_9'
+      ];
+      allow create: if isValidId(shardId) &&
+        isValidLmsShardId(shardId) &&
+        isValidLmsRecapShardDoc(incoming()) &&
+        incoming().id == shardId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(shardId) &&
+        isValidLmsShardId(shardId) &&
+        isValidLmsRecapShardDoc(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['entries', 'updatedAt']) &&
+        (
+          isAdmin() ||
+          (
+            incoming().entries.diff(existing().entries).affectedKeys().size() <= 1 &&
+            incoming().entries.size() >= existing().entries.size()
+          )
+        );
+      allow delete: if isValidId(shardId) && isAdmin();
     }
   }
 }

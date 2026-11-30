@@ -728,6 +728,13 @@ async function startServer() {
         });
         return;
       }
+      if (prev.lk2Completed) {
+        res.status(409).json({
+          error:
+            'LK 2 pada modul ini sudah dikerjakan dan tidak dapat dikerjakan ulang kecuali di-reset oleh Guru PJOK.',
+        });
+        return;
+      }
 
       const safeTotal = Math.max(1, Math.round(Number(totalQuestions) || 10));
       const safeCorrect = Math.max(

@@ -6,6 +6,7 @@ import {
   getDocs,
   onSnapshot,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -1402,6 +1403,255 @@ function sanitizeStudentLmsProgressMapForCloud(
   return sanitizeForFirestore(cleaned);
 }
 
+export const LMS_RECAP_SHARD_IDS = Array.from(
+  { length: 10 },
+  (_, idx) => `shard_${idx}`
+);
+
+export function getLmsShardIdFromReportId(reportId: string): string {
+  const parsed = Number.parseInt(reportId.slice(0, 2), 16);
+  const bucket = Number.isFinite(parsed) ? parsed % 10 : 0;
+  return `shard_${bucket}`;
+}
+
+async function upsertLmsShardEntry(
+  reportId: string,
+  progressMap: Record<string, LmsModuleProgress>
+): Promise<Record<string, LmsModuleProgress>> {
+  const shardId = getLmsShardIdFromReportId(reportId);
+  const shardRef = doc(db, 'lms_recap_shards', shardId);
+  return await withCloudRetry(
+    () =>
+      runTransaction(db, async (tx) => {
+        const shardSnap = await tx.get(shardRef);
+        if (!shardSnap.exists()) {
+          tx.set(shardRef, {
+            id: shardId,
+            entries: { [reportId]: progressMap },
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          return progressMap;
+        }
+        const existingEntries =
+          (shardSnap.data().entries as
+            | Record<string, Record<string, LmsModuleProgress>>
+            | undefined) ?? {};
+        const existingEntry = existingEntries[reportId]
+          ? sanitizeStudentLmsProgressMapForCloud(existingEntries[reportId])
+          : undefined;
+        const mergedEntry = sanitizeStudentLmsProgressMapForCloud(
+          mergeStudentLmsProgressMaps(progressMap, existingEntry)
+        );
+        if (existingEntry && stableEqual(existingEntry, mergedEntry)) {
+          return mergedEntry;
+        }
+        tx.update(shardRef, {
+          [`entries.${reportId}`]: mergedEntry,
+          updatedAt: serverTimestamp(),
+        });
+        return mergedEntry;
+      }),
+    'student_lms_shard_upsert'
+  );
+}
+
+async function upsertLmsShardsBatchAsAdmin(
+  entriesByReportId: Map<string, Record<string, LmsModuleProgress>>
+): Promise<void> {
+  if (entriesByReportId.size === 0) return;
+  const byShard = new Map<
+    string,
+    Array<[string, Record<string, LmsModuleProgress>]>
+  >();
+  entriesByReportId.forEach((progMap, reportId) => {
+    const clean = sanitizeStudentLmsProgressMapForCloud(progMap);
+    if (Object.keys(clean).length === 0) return;
+    const shardId = getLmsShardIdFromReportId(reportId);
+    const list = byShard.get(shardId) ?? [];
+    list.push([reportId, clean]);
+    byShard.set(shardId, list);
+  });
+
+  await Promise.all(
+    Array.from(byShard.entries()).map(async ([shardId, items]) => {
+      const shardRef = doc(db, 'lms_recap_shards', shardId);
+      await withCloudRetry(
+        () =>
+          runTransaction(db, async (tx) => {
+            const snap = await tx.get(shardRef);
+            if (!snap.exists()) {
+              const entries: Record<string, Record<string, LmsModuleProgress>> =
+                {};
+              items.forEach(([rId, prog]) => {
+                entries[rId] = prog;
+              });
+              tx.set(shardRef, {
+                id: shardId,
+                entries,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+              return;
+            }
+            const existingEntries =
+              (snap.data().entries as
+                | Record<string, Record<string, LmsModuleProgress>>
+                | undefined) ?? {};
+            const mergedEntries: Record<
+              string,
+              Record<string, LmsModuleProgress>
+            > = { ...existingEntries };
+            let changed = false;
+            items.forEach(([rId, prog]) => {
+              const existingOne = existingEntries[rId]
+                ? sanitizeStudentLmsProgressMapForCloud(existingEntries[rId])
+                : undefined;
+              const mergedOne = sanitizeStudentLmsProgressMapForCloud(
+                mergeStudentLmsProgressMaps(prog, existingOne)
+              );
+              if (!existingOne || !stableEqual(existingOne, mergedOne)) {
+                mergedEntries[rId] = mergedOne;
+                changed = true;
+              }
+            });
+            if (!changed) return;
+            tx.update(shardRef, {
+              entries: mergedEntries,
+              updatedAt: serverTimestamp(),
+            });
+          }),
+        `admin_lms_shard_batch_${shardId}`
+      );
+    })
+  );
+}
+
+export async function fetchLmsRecapShardsFromCloud(
+  students: Array<{ id: string; nis: string }>
+): Promise<Record<string, Record<string, LmsModuleProgress>>> {
+  if (!students.length) return {};
+  const reportIdToStudentId = new Map<string, string>();
+  await Promise.all(
+    students.map(async (stu) => {
+      const cleanNis = stu.nis.trim();
+      if (!cleanNis) return;
+      const rId = await sha256Hex(`smpn2pjok_${cleanNis}`);
+      reportIdToStudentId.set(rId, stu.id);
+    })
+  );
+
+  const shardSnaps = await Promise.all(
+    LMS_RECAP_SHARD_IDS.map((shardId) =>
+      getDoc(doc(db, 'lms_recap_shards', shardId)).catch(() => null)
+    )
+  );
+
+  const result: Record<string, Record<string, LmsModuleProgress>> = {};
+  shardSnaps.forEach((snap) => {
+    if (!snap || !snap.exists()) return;
+    const entries = snap.data().entries as
+      | Record<string, Record<string, LmsModuleProgress>>
+      | undefined;
+    if (!entries || typeof entries !== 'object') return;
+    Object.entries(entries).forEach(([rId, rawProg]) => {
+      const sid = reportIdToStudentId.get(rId);
+      if (!sid || !rawProg || typeof rawProg !== 'object') return;
+      const cleanProg = sanitizeStudentLmsProgressMapForCloud(rawProg);
+      if (Object.keys(cleanProg).length === 0) return;
+      result[sid] = mergeStudentLmsProgressMaps(cleanProg, result[sid]);
+    });
+  });
+
+  return result;
+}
+
+export function subscribePublicLmsShardsFromCloud(
+  students: Array<{ id: string; nis: string }>,
+  onUpdate: (
+    progressByStudent: Record<string, Record<string, LmsModuleProgress>>
+  ) => void
+): Unsubscribe {
+  if (!students.length) return () => {};
+  let active = true;
+  const shardUnsubscribes: Unsubscribe[] = [];
+
+  void (async () => {
+    try {
+      const reportIdToStudentId = new Map<string, string>();
+      await Promise.all(
+        students.map(async (stu) => {
+          const cleanNis = stu.nis.trim();
+          if (!cleanNis) return;
+          const rId = await sha256Hex(`smpn2pjok_${cleanNis}`);
+          reportIdToStudentId.set(rId, stu.id);
+        })
+      );
+      if (!active) return;
+
+      const shardCache = new Map<
+        string,
+        Record<string, Record<string, LmsModuleProgress>>
+      >();
+
+      const emitAggregated = () => {
+        if (!active) return;
+        const aggregated: Record<string, Record<string, LmsModuleProgress>> =
+          {};
+        shardCache.forEach((entries) => {
+          Object.entries(entries).forEach(([rId, rawProg]) => {
+            const sid = reportIdToStudentId.get(rId);
+            if (!sid || !rawProg || typeof rawProg !== 'object') return;
+            const cleanProg = sanitizeStudentLmsProgressMapForCloud(rawProg);
+            if (Object.keys(cleanProg).length === 0) return;
+            aggregated[sid] = mergeStudentLmsProgressMaps(
+              cleanProg,
+              aggregated[sid]
+            );
+          });
+        });
+        if (Object.keys(aggregated).length > 0) {
+          onUpdate(aggregated);
+        }
+      };
+
+      LMS_RECAP_SHARD_IDS.forEach((shardId) => {
+        const unsub = onSnapshot(
+          doc(db, 'lms_recap_shards', shardId),
+          (snap) => {
+            if (!active) return;
+            if (!snap.exists()) {
+              shardCache.delete(shardId);
+              return;
+            }
+            const entries = snap.data().entries as
+              | Record<string, Record<string, LmsModuleProgress>>
+              | undefined;
+            if (entries && typeof entries === 'object') {
+              shardCache.set(shardId, entries);
+              emitAggregated();
+            }
+          },
+          (error) => {
+            console.warn(
+              `LMS recap shard ${shardId} live subscription warning:`,
+              error.message
+            );
+          }
+        );
+        shardUnsubscribes.push(unsub);
+      });
+    } catch (err) {
+      console.warn('LMS recap shards subscription setup failed:', err);
+    }
+  })();
+
+  return () => {
+    active = false;
+    shardUnsubscribes.forEach((u) => u());
+  };
+}
+
 export async function getStudentLmsProgressFromCloudByNis(
   nis: string
 ): Promise<Record<string, LmsModuleProgress> | null> {
@@ -1409,12 +1659,24 @@ export async function getStudentLmsProgressFromCloudByNis(
   if (!cleanNis) return null;
   try {
     const reportId = await sha256Hex(`smpn2pjok_${cleanNis}`);
-    const snap = await getDoc(doc(db, 'lms_student_progress', reportId));
-    if (!snap.exists()) return null;
-    const raw = snap.data().progress as
-      | Record<string, LmsModuleProgress>
-      | undefined;
-    return raw ? sanitizeStudentLmsProgressMapForCloud(raw) : {};
+    const shardId = getLmsShardIdFromReportId(reportId);
+    const [snap, shardSnap] = await Promise.all([
+      getDoc(doc(db, 'lms_student_progress', reportId)).catch(() => null),
+      getDoc(doc(db, 'lms_recap_shards', shardId)).catch(() => null),
+    ]);
+    const directRaw = snap?.exists()
+      ? (snap.data().progress as Record<string, LmsModuleProgress> | undefined)
+      : undefined;
+    const shardEntries = shardSnap?.exists()
+      ? (shardSnap.data().entries as
+          | Record<string, Record<string, LmsModuleProgress>>
+          | undefined)
+      : undefined;
+    const shardRaw = shardEntries?.[reportId];
+    if (!directRaw && !shardRaw) return null;
+    return sanitizeStudentLmsProgressMapForCloud(
+      mergeStudentLmsProgressMaps(directRaw, shardRaw)
+    );
   } catch (err) {
     console.warn('Cloud student LMS progress fetch fallback:', err);
     return null;
@@ -1430,11 +1692,25 @@ export function subscribeStudentLmsProgressFromCloudByNis(
 
   let active = true;
   let unsubDoc: Unsubscribe | null = null;
+  let unsubShard: Unsubscribe | null = null;
 
   void (async () => {
     try {
       const reportId = await sha256Hex(`smpn2pjok_${cleanNis}`);
+      const shardId = getLmsShardIdFromReportId(reportId);
       if (!active) return;
+
+      let latestDirect: Record<string, LmsModuleProgress> | undefined;
+      let latestShard: Record<string, LmsModuleProgress> | undefined;
+      const emit = () => {
+        if (!active || (!latestDirect && !latestShard)) return;
+        onUpdate(
+          sanitizeStudentLmsProgressMapForCloud(
+            mergeStudentLmsProgressMaps(latestDirect, latestShard)
+          )
+        );
+      };
+
       unsubDoc = onSnapshot(
         doc(db, 'lms_student_progress', reportId),
         (snap) => {
@@ -1443,12 +1719,34 @@ export function subscribeStudentLmsProgressFromCloudByNis(
             | Record<string, LmsModuleProgress>
             | undefined;
           if (raw && typeof raw === 'object') {
-            onUpdate(sanitizeStudentLmsProgressMapForCloud(raw));
+            latestDirect = sanitizeStudentLmsProgressMapForCloud(raw);
+            emit();
           }
         },
         (error) => {
           console.warn(
             'Student LMS progress live subscription warning:',
+            error.message
+          );
+        }
+      );
+
+      unsubShard = onSnapshot(
+        doc(db, 'lms_recap_shards', shardId),
+        (snap) => {
+          if (!active || !snap.exists()) return;
+          const entries = snap.data().entries as
+            | Record<string, Record<string, LmsModuleProgress>>
+            | undefined;
+          const raw = entries?.[reportId];
+          if (raw && typeof raw === 'object') {
+            latestShard = sanitizeStudentLmsProgressMapForCloud(raw);
+            emit();
+          }
+        },
+        (error) => {
+          console.warn(
+            'Student LMS shard subscription warning:',
             error.message
           );
         }
@@ -1461,6 +1759,7 @@ export function subscribeStudentLmsProgressFromCloudByNis(
   return () => {
     active = false;
     if (unsubDoc) unsubDoc();
+    if (unsubShard) unsubShard();
   };
 }
 
@@ -1483,19 +1782,28 @@ export async function saveStudentLmsProgressToCloud(params: {
   }
   try {
     const reportId = await sha256Hex(`smpn2pjok_${cleanNis}`);
+    const shardId = getLmsShardIdFromReportId(reportId);
     const progressRef = doc(db, 'lms_student_progress', reportId);
+    const shardRef = doc(db, 'lms_recap_shards', shardId);
     const reportRef = doc(db, 'student_reports', reportId);
-    const [progressSnap, reportSnap] = await Promise.all([
-      getDoc(progressRef),
-      getDoc(reportRef),
+    const [progressSnap, shardSnap, reportSnap] = await Promise.all([
+      getDoc(progressRef).catch(() => null),
+      getDoc(shardRef).catch(() => null),
+      getDoc(reportRef).catch(() => null),
     ]);
 
-    const existingDocProg = progressSnap.exists()
+    const existingDocProg = progressSnap?.exists()
       ? (progressSnap.data().progress as
           | Record<string, LmsModuleProgress>
           | undefined)
       : undefined;
-    const reportData = reportSnap.exists()
+    const shardEntries = shardSnap?.exists()
+      ? (shardSnap.data().entries as
+          | Record<string, Record<string, LmsModuleProgress>>
+          | undefined)
+      : undefined;
+    const existingShardProg = shardEntries?.[reportId];
+    const reportData = reportSnap?.exists()
       ? (reportSnap.data() as {
           studentId?: string;
           ownerUid?: string;
@@ -1506,11 +1814,22 @@ export async function saveStudentLmsProgressToCloud(params: {
 
     const mergedCloud = mergeStudentLmsProgressMaps(
       params.progressMap,
-      mergeStudentLmsProgressMaps(existingDocProg, reportProg)
+      mergeStudentLmsProgressMaps(
+        mergeStudentLmsProgressMaps(existingDocProg, existingShardProg),
+        reportProg
+      )
     );
     const cleanProgress = sanitizeStudentLmsProgressMapForCloud(mergedCloud);
 
-    if (progressSnap.exists()) {
+    if (
+      Object.keys(cleanProgress).length === 0 &&
+      !progressSnap?.exists() &&
+      !existingShardProg
+    ) {
+      return { synced: true, progressMap: cleanProgress };
+    }
+
+    if (progressSnap?.exists()) {
       await withCloudRetry(
         () =>
           updateDoc(progressRef, {
@@ -1519,30 +1838,30 @@ export async function saveStudentLmsProgressToCloud(params: {
           }),
         'student_lms_progress_update'
       );
-      return { synced: true, progressMap: cleanProgress };
+    } else {
+      const safeStudentId =
+        reportData?.studentId ||
+        sanitizeFirestoreId(params.studentId || 'stu', 'stu');
+      await withCloudRetry(
+        () =>
+          setDoc(progressRef, {
+            id: reportId,
+            studentId: safeStudentId,
+            progress: cleanProgress,
+            ...(reportData?.ownerUid ? { ownerUid: reportData.ownerUid } : {}),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }),
+        'student_lms_progress_create'
+      );
     }
 
-    if (!reportData?.ownerUid || !reportData?.studentId) {
-      return {
-        synced: false,
-        progressMap: cleanProgress,
-        reason: 'missing_student_report',
-      };
-    }
-
-    await withCloudRetry(
-      () =>
-        setDoc(progressRef, {
-          id: reportId,
-          studentId: reportData.studentId,
-          progress: cleanProgress,
-          ownerUid: reportData.ownerUid,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        }),
-      'student_lms_progress_create'
+    const finalShardProgress = await upsertLmsShardEntry(
+      reportId,
+      cleanProgress
     );
-    return { synced: true, progressMap: cleanProgress };
+
+    return { synced: true, progressMap: finalShardProgress };
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
     console.warn('Cloud student LMS progress write warning:', reason);
@@ -2460,6 +2779,11 @@ export async function syncStudentLmsProgressDeltaToCloud(
         studentLmsProgress: payload.studentLmsProgress,
       });
 
+      const shardEntriesMap = new Map<
+        string,
+        Record<string, LmsModuleProgress>
+      >();
+
       await Promise.all(
         targetStudents.map(async (stu) => {
           const cleanNis = stu.nis.trim();
@@ -2474,16 +2798,19 @@ export async function syncStudentLmsProgressDeltaToCloud(
           );
           const existingSnap = await getDoc(progRef).catch(() => null);
           if (existingSnap?.exists()) {
+            const existingData = existingSnap.data();
             const merged = sanitizeStudentLmsProgressMapForCloud(
               mergeStudentLmsProgressMaps(
                 stuProg,
-                existingSnap.data().progress as
+                existingData.progress as
                   | Record<string, LmsModuleProgress>
                   | undefined
               )
             );
+            shardEntriesMap.set(reportId, merged);
             await updateDoc(progRef, {
               progress: merged,
+              ...(!existingData.ownerUid ? { ownerUid } : {}),
               updatedAt: serverTimestamp(),
             }).catch((err) =>
               handleFirestoreError(
@@ -2493,6 +2820,7 @@ export async function syncStudentLmsProgressDeltaToCloud(
               )
             );
           } else if (Object.keys(stuProg).length > 0) {
+            shardEntriesMap.set(reportId, stuProg);
             await setDoc(progRef, {
               id: reportId,
               studentId: safeSid,
@@ -2510,6 +2838,8 @@ export async function syncStudentLmsProgressDeltaToCloud(
           }
         })
       );
+
+      await upsertLmsShardsBatchAsAdmin(shardEntriesMap);
     }
 
     return payload;
@@ -3404,6 +3734,24 @@ async function syncFullDatabaseToCloudInternal(
     pruneOrphans: true,
   });
 
+  if (
+    payload.studentLmsProgress &&
+    Object.keys(payload.studentLmsProgress).length > 0
+  ) {
+    const fullShardEntries = new Map<string, Record<string, LmsModuleProgress>>();
+    await Promise.all(
+      migratedStudents.map(async (stu) => {
+        const stuProg = payload.studentLmsProgress?.[stu.id];
+        if (!stuProg || Object.keys(stuProg).length === 0) return;
+        const cleanNis = stu.nis.trim();
+        if (!cleanNis) return;
+        const reportId = await sha256Hex(`smpn2pjok_${cleanNis}`);
+        fullShardEntries.set(reportId, stuProg);
+      })
+    );
+    await upsertLmsShardsBatchAsAdmin(fullShardEntries);
+  }
+
   // 8. Update /public_portal snapshots for cross-device public dashboard (only changed/new/deleted!)
   await upsertPublicPortalSnapshots({
     ownerUid,
@@ -3995,6 +4343,18 @@ export async function loadAdminDashboardFromCloud(
       }
     });
   }
+
+  const cloudShardLmsProgress = await fetchLmsRecapShardsFromCloud(
+    effectiveRawStudents
+  ).catch(() => ({} as Record<string, Record<string, LmsModuleProgress>>));
+  Object.entries(cloudShardLmsProgress).forEach(([sid, prog]) => {
+    if (prog && typeof prog === 'object') {
+      cloudStudentLmsProgress[sid] = mergeStudentLmsProgressMaps(
+        prog,
+        cloudStudentLmsProgress[sid]
+      );
+    }
+  });
 
   const studentLmsProgress: Record<
     string,

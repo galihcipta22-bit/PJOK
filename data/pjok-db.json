@@ -25063,5 +25063,20 @@
       "isPublished": true
     }
   ],
-  "studentLmsProgress": {}
+  "studentLmsProgress": {
+    "stu-imp-1795055988258-4": {
+      "lms-basket": {
+        "moduleId": "lms-basket",
+        "lk1Completed": false,
+        "lk1PointsEarned": 0,
+        "lk2Completed": false,
+        "lk2Score": 0,
+        "lk2CorrectCount": 0,
+        "lk2TotalQuestions": 0,
+        "lk2PointsEarned": 0,
+        "resetAt": "2026-11-30T07:09:59.539Z",
+        "updatedAt": "2026-11-30T07:09:59.539Z"
+      }
+    }
+  }
 }
