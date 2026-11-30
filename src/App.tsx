@@ -451,7 +451,11 @@ export default function App() {
               setAdminCloudWarning(formatCloudSyncWarning(rawMsg, 'load'));
             }
           } else {
-            if (effectiveSyncScope === 'config' || effectiveSyncScope === 'full') {
+            if (
+              effectiveSyncScope === 'config' ||
+              effectiveSyncScope === 'attendance' ||
+              effectiveSyncScope === 'full'
+            ) {
               void fetchPublicOverview(selectedClass, selectedSemester);
             }
             if (hasPendingCloudSync()) {

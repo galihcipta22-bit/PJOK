@@ -567,7 +567,9 @@ async function startServer() {
     const grades = db.grades.filter((g) => g.studentId === student.id);
     const attendance = db.attendance
       .filter((a) => a.studentId === student.id)
-      .sort((a, b) => b.date.localeCompare(a.date));
+      .sort((a, b) =>
+        `${b.date} ${b.time}`.localeCompare(`${a.date} ${a.time}`)
+      );
     const notifications = db.notifications
       .filter((n) => n.studentId === student.id)
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
@@ -599,6 +601,14 @@ async function startServer() {
     const lmsModules = getLmsModules(db).filter((m) => m.isPublished);
     const lmsProgress = getStudentLmsProgressMap(db, student.id);
     const lmsQuestions = getExamQuestions(db);
+    const attAllTs = db.attendanceUpdatedAtByStudent?.ALL;
+    const attStuTs = db.attendanceUpdatedAtByStudent?.[student.id];
+    const attendanceUpdatedAt =
+      attAllTs && attStuTs
+        ? Date.parse(attAllTs) >= Date.parse(attStuTs)
+          ? attAllTs
+          : attStuTs
+        : attStuTs || attAllTs;
 
     res.json({
       student: sanitizeStudent(student),
@@ -618,6 +628,7 @@ async function startServer() {
       lmsModules,
       lmsProgress,
       lmsQuestions,
+      ...(attendanceUpdatedAt ? { attendanceUpdatedAt } : {}),
     });
   });
 
@@ -835,6 +846,9 @@ async function startServer() {
       examQuestions: getExamQuestions(db),
       lmsModules,
       studentLmsProgress: allStudentLmsProgress,
+      ...(db.attendanceUpdatedAtByStudent
+        ? { attendanceUpdatedAtByStudent: db.attendanceUpdatedAtByStudent }
+        : {}),
     });
   });
 
@@ -2006,6 +2020,11 @@ async function startServer() {
         });
       }
 
+      if (!db.attendanceUpdatedAtByStudent) {
+        db.attendanceUpdatedAtByStudent = {};
+      }
+      db.attendanceUpdatedAtByStudent[student.id] = now.toISOString();
+
       saveDb(db);
       res.json({
         record: savedRecord,
@@ -2089,8 +2108,243 @@ async function startServer() {
         }
       }
 
+      if (createdAlerts.length > 0) {
+        if (!db.attendanceUpdatedAtByStudent) {
+          db.attendanceUpdatedAtByStudent = {};
+        }
+        const stampIso = new Date().toISOString();
+        for (const student of targetStudents) {
+          if (db.attendance.some((a) => a.studentId === student.id && a.date === targetDate)) {
+            db.attendanceUpdatedAtByStudent[student.id] = stampIso;
+          }
+        }
+      }
+
       saveDb(db);
       res.json({ count: createdAlerts.length, alerts: createdAlerts });
+    }
+  );
+
+  // 10b. Admin: Batch Manual Attendance per class with Hadir, Ijin/Dispen, Sakit, Alpa
+  app.post(
+    '/api/admin/attendance/manual-batch',
+    requireAuth('admin'),
+    async (req, res) => {
+      const { date, time, entries } = req.body as {
+        date?: string;
+        time?: string;
+        entries?: Array<{ studentId?: string; status?: AttendanceStatus }>;
+      };
+
+      if (!Array.isArray(entries) || entries.length === 0) {
+        res.status(400).json({
+          error: 'Daftar siswa absensi manual wajib diisi minimal 1 siswa.',
+        });
+        return;
+      }
+
+      const validStatuses: AttendanceStatus[] = [
+        'Hadir',
+        'Terlambat',
+        'Izin',
+        'Sakit',
+        'Alpa',
+      ];
+      const dedupedEntries = new Map<string, AttendanceStatus>();
+      for (const item of entries) {
+        const sid = typeof item?.studentId === 'string' ? item.studentId.trim() : '';
+        const st = item?.status;
+        if (sid && st && validStatuses.includes(st)) {
+          dedupedEntries.set(sid, st);
+        }
+      }
+
+      if (dedupedEntries.size === 0) {
+        res.status(400).json({
+          error: 'Status absensi manual tidak valid.',
+        });
+        return;
+      }
+
+      const db = getDb();
+      const now = new Date();
+      const localDateFallback = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+      const targetDate = date || localDateFallback;
+      const targetTime = time || now.toTimeString().slice(0, 8);
+
+      const updatedRecords: AttendanceRecord[] = [];
+      const alerts: Array<{
+        studentName: string;
+        status: AttendanceStatus;
+        parentWhatsapp: string;
+        whatsappUrl: string;
+      }> = [];
+
+      for (const [studentId, resolvedStatus] of dedupedEntries.entries()) {
+        const student = db.students.find((s) => s.id === studentId);
+        if (!student) continue;
+
+        const isAbsent =
+          resolvedStatus === 'Alpa' ||
+          resolvedStatus === 'Sakit' ||
+          resolvedStatus === 'Izin';
+        const statusLabel =
+          resolvedStatus === 'Izin' ? 'Ijin/Dispen' : resolvedStatus;
+
+        const waMessage =
+          resolvedStatus === 'Alpa'
+            ? `[NOTIFIKASI ABSENSI SMPN 2 CIAMIS] Yth. ${student.parentName}, kami informasikan ananda ${student.name} (NISN ${student.nis}, Kelas ${student.className}) tercatat ALPA (tanpa keterangan) pada jam pelajaran PJOK tanggal ${targetDate}. Mohon konfirmasi kepada Bapak ${db.settings.teacherName}.`
+            : isAbsent
+              ? `[INFO PRESENSI SMPN 2 CIAMIS] Yth. ${student.parentName}, ananda ${student.name} (${student.className}) tercatat ${statusLabel.toUpperCase()} pada pelajaran PJOK tanggal ${targetDate}.`
+              : `[PRESENSI REAL-TIME SMPN 2 CIAMIS] Yth. ${student.parentName}, ananda ${student.name} (${student.className}) tercatat ${statusLabel} pukul ${targetTime} melalui Absensi Manual Guru.`;
+
+        const waUrl = buildWhatsappUrl(student.parentWhatsapp, waMessage);
+
+        const existing = db.attendance.find(
+          (a) => a.studentId === student.id && a.date === targetDate
+        );
+        const previousStatus = existing?.status;
+        const shouldNotifyParent =
+          isAbsent && (!existing || previousStatus !== resolvedStatus);
+
+        let gatewaySent = false;
+        if (shouldNotifyParent) {
+          gatewaySent = await dispatchWhatsappGateway(
+            db.settings,
+            student.parentWhatsapp,
+            waMessage
+          );
+        }
+
+        let savedRecord: AttendanceRecord;
+        if (existing) {
+          existing.time = targetTime;
+          existing.status = resolvedStatus;
+          existing.method = 'MANUAL';
+          existing.whatsappMessage = waMessage;
+          existing.whatsappUrl = waUrl;
+          existing.whatsappNotified = isAbsent
+            ? true
+            : existing.whatsappNotified;
+          existing.notifiedAt = isAbsent
+            ? now.toISOString()
+            : existing.notifiedAt;
+          savedRecord = existing;
+        } else {
+          savedRecord = {
+            id: `att-man-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            studentId: student.id,
+            date: targetDate,
+            time: targetTime,
+            status: resolvedStatus,
+            method: 'MANUAL',
+            whatsappNotified: isAbsent,
+            whatsappMessage: waMessage,
+            whatsappUrl: waUrl,
+            notifiedAt: isAbsent ? now.toISOString() : undefined,
+          };
+          db.attendance.push(savedRecord);
+        }
+
+        updatedRecords.push(savedRecord);
+
+        if (shouldNotifyParent) {
+          db.notifications.push({
+            id: `notif-man-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            studentId: student.id,
+            targetRole: 'parent',
+            type: 'ATTENDANCE_ALERT',
+            title: `Peringatan Kehadiran (${statusLabel})`,
+            message: `Ananda ${student.name} tercatat ${statusLabel} pada ${targetDate} melalui Absensi Manual Guru.`,
+            isRead: false,
+            whatsappSent: gatewaySent,
+            whatsappUrl: waUrl,
+            createdAt: now.toISOString(),
+          });
+        }
+
+        if (isAbsent) {
+          alerts.push({
+            studentName: student.name,
+            status: resolvedStatus,
+            parentWhatsapp: student.parentWhatsapp,
+            whatsappUrl: waUrl,
+          });
+        }
+      }
+
+      if (updatedRecords.length > 0) {
+        if (!db.attendanceUpdatedAtByStudent) {
+          db.attendanceUpdatedAtByStudent = {};
+        }
+        const stampIso = now.toISOString();
+        for (const rec of updatedRecords) {
+          db.attendanceUpdatedAtByStudent[rec.studentId] = stampIso;
+        }
+      }
+
+      saveDb(db);
+      res.json({
+        count: updatedRecords.length,
+        updatedRecords,
+        alerts,
+      });
+    }
+  );
+
+  // 10c. Admin: Reset Real-Time Attendance Log (ALL or per student)
+  app.post(
+    '/api/admin/attendance/reset',
+    requireAuth('admin'),
+    (req, res) => {
+      const { studentId } = (req.body ?? {}) as { studentId?: string };
+      const cleanId = String(studentId ?? '').trim();
+      const db = getDb();
+      const nowIso = new Date().toISOString();
+
+      if (!db.attendanceUpdatedAtByStudent) {
+        db.attendanceUpdatedAtByStudent = {};
+      }
+
+      if (!cleanId || cleanId.toUpperCase() === 'ALL') {
+        const removedCount = db.attendance.length;
+        db.attendance = [];
+        db.notifications = db.notifications.filter(
+          (n) => n.type !== 'ATTENDANCE_ALERT'
+        );
+        db.attendanceUpdatedAtByStudent = { ALL: nowIso };
+        saveDb(db);
+        res.json({
+          ok: true,
+          scope: 'ALL',
+          removedCount,
+          attendanceUpdatedAtByStudent: db.attendanceUpdatedAtByStudent,
+        });
+        return;
+      }
+
+      const student = db.students.find((s) => s.id === cleanId);
+      if (!student) {
+        res.status(404).json({ error: 'Siswa tidak ditemukan.' });
+        return;
+      }
+
+      const removedCount = db.attendance.filter(
+        (a) => a.studentId === cleanId
+      ).length;
+      db.attendance = db.attendance.filter((a) => a.studentId !== cleanId);
+      db.notifications = db.notifications.filter(
+        (n) => !(n.studentId === cleanId && n.type === 'ATTENDANCE_ALERT')
+      );
+      db.attendanceUpdatedAtByStudent[cleanId] = nowIso;
+      saveDb(db);
+      res.json({
+        ok: true,
+        scope: cleanId,
+        studentName: student.name,
+        removedCount,
+        attendanceUpdatedAtByStudent: db.attendanceUpdatedAtByStudent,
+      });
     }
   );
 
@@ -2804,6 +3058,7 @@ async function startServer() {
       examQuestions: ExamQuestion[];
       lmsModules: LmsModule[];
       studentLmsProgress: Record<string, Record<string, LmsModuleProgress>>;
+      attendanceUpdatedAtByStudent: Record<string, string>;
       forceOverwrite: boolean;
     }>;
 
@@ -2895,15 +3150,58 @@ async function startServer() {
         db.grades = Array.from(mergedMap.values());
       }
     }
+    if (
+      body.attendanceUpdatedAtByStudent &&
+      typeof body.attendanceUpdatedAtByStudent === 'object'
+    ) {
+      const nextMap = { ...(db.attendanceUpdatedAtByStudent ?? {}) };
+      for (const [k, v] of Object.entries(body.attendanceUpdatedAtByStudent)) {
+        if (typeof v !== 'string' || !v) continue;
+        const prevTs = nextMap[k] ? Date.parse(nextMap[k]) || 0 : 0;
+        const nextTs = Date.parse(v) || 0;
+        if (nextTs >= prevTs) {
+          nextMap[k] = v;
+        }
+      }
+      db.attendanceUpdatedAtByStudent = nextMap;
+    }
+
     if (Array.isArray(body.attendance)) {
+      const incomingAttMap = body.attendanceUpdatedAtByStudent ?? {};
+      const getResetTs = (
+        map: Record<string, string> | undefined,
+        sid: string
+      ) => {
+        if (!map) return 0;
+        return Math.max(
+          map.ALL ? Date.parse(map.ALL) || 0 : 0,
+          map[sid] ? Date.parse(map[sid]) || 0 : 0
+        );
+      };
+      const getAttTs = (a: AttendanceRecord) => {
+        const normTime = (a.time || '00:00:00').replace(/\./g, ':');
+        return a.date ? Date.parse(`${a.date}T${normTime}`) || 0 : 0;
+      };
+
       if (body.forceOverwrite || db.attendance.length === 0) {
         db.attendance = body.attendance;
       } else {
         const attMap = new Map<string, AttendanceRecord>();
         for (const a of db.attendance) {
+          const incomingReset = getResetTs(incomingAttMap, a.studentId);
+          if (incomingReset > getAttTs(a)) {
+            continue;
+          }
           attMap.set(`${a.studentId}::${a.date}`, a);
         }
         for (const incomingA of body.attendance) {
+          const localReset = getResetTs(
+            db.attendanceUpdatedAtByStudent,
+            incomingA.studentId
+          );
+          if (localReset > getAttTs(incomingA)) {
+            continue;
+          }
           const key = `${incomingA.studentId}::${incomingA.date}`;
           const prev = attMap.get(key);
           if (

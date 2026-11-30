@@ -943,9 +943,16 @@ function getStudentPayloadSignals(payload: StudentPortalPayload) {
 
   let maxAttTs = 0;
   for (const a of payload.attendance) {
-    const ts = a.date ? Date.parse(`${a.date}T${a.time || '00:00:00'}`) || 0 : 0;
+    const normalizedTime = (a.time || '00:00:00').replace(/\./g, ':');
+    const attTs = a.date ? Date.parse(`${a.date}T${normalizedTime}`) || 0 : 0;
+    const notifTs = a.notifiedAt ? Date.parse(a.notifiedAt) || 0 : 0;
+    const ts = Math.max(attTs, notifTs);
     if (ts > maxAttTs) maxAttTs = ts;
   }
+  const attResetTs = payload.attendanceUpdatedAt
+    ? Date.parse(payload.attendanceUpdatedAt) || 0
+    : 0;
+  const attVersionTs = Math.max(maxAttTs, attResetTs);
 
   let maxNotifTs = 0;
   for (const n of payload.notifications) {
@@ -961,6 +968,8 @@ function getStudentPayloadSignals(payload: StudentPortalPayload) {
     maxGradeTs,
     attCount: payload.attendance.length,
     maxAttTs,
+    attResetTs,
+    attVersionTs,
     maxNotifTs,
   };
 }
@@ -968,7 +977,8 @@ function getStudentPayloadSignals(payload: StudentPortalPayload) {
 /**
  * Picks the fresher StudentPortalPayload across server and Cloud Firestore sources.
  * Prioritizes real non-factory-seed grades and grade update timestamps so stale
- * attendance/notification timestamps on an unsynced server never override real grades.
+ * attendance/notification timestamps on an unsynced server never override real grades,
+ * while still preserving fresher attendance records (or intentional resets) and recomputing FUT stats.
  * Ties break in favor of `primary`.
  */
 export function pickFresherStudentPayload(
@@ -999,11 +1009,11 @@ export function pickFresherStudentPayload(
       return a.totalCount > b.totalCount ? primary : secondary;
     }
 
+    if (a.attVersionTs !== b.attVersionTs) {
+      return a.attVersionTs > b.attVersionTs ? primary : secondary;
+    }
     if (a.attCount !== b.attCount) {
       return a.attCount > b.attCount ? primary : secondary;
-    }
-    if (a.maxAttTs !== b.maxAttTs) {
-      return a.maxAttTs > b.maxAttTs ? primary : secondary;
     }
     if (a.maxNotifTs > b.maxNotifTs + 1000) return primary;
     if (b.maxNotifTs > a.maxNotifTs + 1000) return secondary;
@@ -1014,6 +1024,57 @@ export function pickFresherStudentPayload(
   const chosen = pickBase();
   const other = chosen === primary ? secondary : primary;
 
+  const chosenSig = getStudentPayloadSignals(chosen);
+  const otherSig = getStudentPayloadSignals(other);
+
+  const shouldUseOtherAttendance =
+    otherSig.attVersionTs > chosenSig.attVersionTs ||
+    (otherSig.attVersionTs === chosenSig.attVersionTs &&
+      otherSig.attCount > chosenSig.attCount);
+
+  const finalAttendance = (
+    shouldUseOtherAttendance ? other.attendance : chosen.attendance
+  )
+    .slice()
+    .sort((a, b) => `${b.date} ${b.time}`.localeCompare(`${a.date} ${a.time}`));
+
+  const finalAttendanceUpdatedAt =
+    otherSig.attResetTs > chosenSig.attResetTs
+      ? other.attendanceUpdatedAt
+      : chosen.attendanceUpdatedAt;
+
+  const chosenAttIsNewerReset =
+    !shouldUseOtherAttendance && chosenSig.attResetTs > otherSig.attVersionTs;
+
+  const shouldUseOtherNotifications =
+    !chosenAttIsNewerReset &&
+    (otherSig.maxNotifTs > chosenSig.maxNotifTs + 1000 ||
+      (Math.abs(otherSig.maxNotifTs - chosenSig.maxNotifTs) <= 1000 &&
+        other.notifications.length > chosen.notifications.length));
+
+  const finalNotifications = shouldUseOtherNotifications
+    ? other.notifications
+    : chosen.notifications;
+
+  const recomputedFutStats = shouldUseOtherAttendance
+    ? computeFutStats(
+        chosen.student,
+        chosen.grades,
+        finalAttendance,
+        chosen.settings?.activeSemester,
+        chosen.availableMaterials
+      )
+    : chosen.futStats;
+
+  const recomputedTalent = shouldUseOtherAttendance
+    ? analyzeTalent(
+        chosen.student,
+        chosen.grades,
+        finalAttendance,
+        recomputedFutStats
+      )
+    : chosen.talent;
+
   const mergedProgress = mergeStudentLmsProgressMaps(
     chosen.lmsProgress,
     other.lmsProgress
@@ -1021,6 +1082,11 @@ export function pickFresherStudentPayload(
 
   return {
     ...chosen,
+    attendance: finalAttendance,
+    attendanceUpdatedAt: finalAttendanceUpdatedAt,
+    notifications: finalNotifications,
+    futStats: recomputedFutStats,
+    talent: recomputedTalent,
     lmsModules:
       chosen.lmsModules && chosen.lmsModules.length > 0
         ? chosen.lmsModules

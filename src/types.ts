@@ -273,6 +273,7 @@ export interface StudentPortalPayload {
   lmsModules?: LmsModule[];
   lmsProgress?: Record<string, LmsModuleProgress>;
   lmsQuestions?: ExamQuestion[];
+  attendanceUpdatedAt?: string;
 }
 
 export interface AdminStudentSummary extends StudentRecord {
@@ -301,5 +302,6 @@ export interface AdminDashboardPayload {
   examQuestions?: ExamQuestion[];
   lmsModules?: LmsModule[];
   studentLmsProgress?: Record<string, Record<string, LmsModuleProgress>>;
+  attendanceUpdatedAtByStudent?: Record<string, string>;
 }
 

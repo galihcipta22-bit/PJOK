@@ -852,6 +852,7 @@ function buildStudentReportPayload(params: {
   materials: MaterialDefinition[];
   lmsModules?: LmsModule[];
   lmsProgress?: Record<string, LmsModuleProgress>;
+  attendanceUpdatedAt?: string;
 }): StudentPortalPayload {
   const {
     student,
@@ -865,12 +866,13 @@ function buildStudentReportPayload(params: {
     materials,
     lmsModules,
     lmsProgress,
+    attendanceUpdatedAt,
   } = params;
 
   const sGrades = grades.filter((g) => g.studentId === student.id);
   const sAttendance = attendance
     .filter((a) => a.studentId === student.id)
-    .sort((a, b) => b.date.localeCompare(a.date))
+    .sort((a, b) => `${b.date} ${b.time}`.localeCompare(`${a.date} ${a.time}`))
     .map((a) => ({
       id: a.id,
       studentId: a.studentId,
@@ -943,6 +945,7 @@ function buildStudentReportPayload(params: {
     talent,
     ...(publishedLmsModules ? { lmsModules: publishedLmsModules } : {}),
     ...(lmsProgress ? { lmsProgress } : {}),
+    ...(attendanceUpdatedAt ? { attendanceUpdatedAt } : {}),
   });
 }
 
@@ -2440,6 +2443,7 @@ async function syncStudentReportsSubset(params: {
   materials: MaterialDefinition[];
   lmsModules?: LmsModule[];
   studentLmsProgress?: Record<string, Record<string, LmsModuleProgress>>;
+  attendanceUpdatedAtByStudent?: Record<string, string>;
   pruneOrphans?: boolean;
 }): Promise<void> {
   const {
@@ -2456,6 +2460,7 @@ async function syncStudentReportsSubset(params: {
     materials,
     lmsModules,
     studentLmsProgress,
+    attendanceUpdatedAtByStudent,
     pruneOrphans = false,
   } = params;
 
@@ -2515,13 +2520,26 @@ async function syncStudentReportsSubset(params: {
 
   for (const { rawId, stu, rId } of reportTargets) {
     const existing = existingReportMap.get(rId);
-    const existingLmsProg = (
-      existing?.payload as StudentPortalPayload | undefined
-    )?.lmsProgress;
+    const existingPayloadObj = existing?.payload as
+      | StudentPortalPayload
+      | undefined;
+    const existingLmsProg = existingPayloadObj?.lmsProgress;
     const mergedStuLmsProg = mergeStudentLmsProgressMaps(
       studentLmsProgress?.[rawId] ?? studentLmsProgress?.[stu.id],
       existingLmsProg
     );
+    const attTsCandidates = [
+      attendanceUpdatedAtByStudent?.ALL,
+      attendanceUpdatedAtByStudent?.[rawId],
+      attendanceUpdatedAtByStudent?.[stu.id],
+      existingPayloadObj?.attendanceUpdatedAt,
+    ].filter((v): v is string => typeof v === 'string' && v.length > 0);
+    const resolvedAttUpdatedAt =
+      attTsCandidates.length > 0
+        ? attTsCandidates.reduce((best, cur) =>
+            (Date.parse(cur) || 0) > (Date.parse(best) || 0) ? cur : best
+          )
+        : undefined;
     const reportPayload = sanitizeForFirestore(
       buildStudentReportPayload({
         student: stu,
@@ -2538,6 +2556,7 @@ async function syncStudentReportsSubset(params: {
           Object.keys(mergedStuLmsProg).length > 0
             ? mergedStuLmsProg
             : undefined,
+        attendanceUpdatedAt: resolvedAttUpdatedAt,
       })
     );
     const reportRef = doc(db, 'student_reports', rId);
@@ -3111,6 +3130,9 @@ export async function syncAttendanceDeltaToCloud(
         semesterKkm: payload.semesterKkm,
         classKkm,
         materials: payload.availableMaterials,
+        lmsModules: payload.lmsModules,
+        studentLmsProgress: payload.studentLmsProgress,
+        attendanceUpdatedAtByStudent: payload.attendanceUpdatedAtByStudent,
       });
 
       await upsertPublicPortalSnapshots({

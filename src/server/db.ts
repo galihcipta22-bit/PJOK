@@ -70,6 +70,7 @@ export interface DatabaseState {
   examQuestions?: ExamQuestion[];
   lmsModules?: LmsModule[];
   studentLmsProgress?: Record<string, Record<string, LmsModuleProgress>>;
+  attendanceUpdatedAtByStudent?: Record<string, string>;
 }
 
 export const DEFAULT_KKM = 78;

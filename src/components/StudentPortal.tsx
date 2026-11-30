@@ -360,14 +360,14 @@ export function StudentPortal({
   }, [onRefresh]);
 
   useEffect(() => {
-    if (activePortalTab !== 'lms' || token.startsWith('cloud-student:')) {
+    if (token.startsWith('cloud-student:')) {
       return;
     }
     const timer = window.setInterval(() => {
       void onRefresh();
-    }, 6000);
+    }, 8000);
     return () => window.clearInterval(timer);
-  }, [activePortalTab, token, onRefresh]);
+  }, [token, onRefresh]);
 
   const semesterGrades = useMemo(
     () => grades.filter((g) => g.semester === selectedSemester),
@@ -1485,33 +1485,73 @@ export function StudentPortal({
             </div>
           </div>
 
-          <div className="mt-4 max-h-40 overflow-y-auto divide-y divide-slate-100">
-            {attendance.slice(0, 6).map((att) => (
-              <div
-                key={att.id}
-                className="flex items-center justify-between py-2 text-xs"
-              >
-                <div>
-                  <span className="font-mono font-medium text-slate-800 tabular-nums">
-                    {att.date}
-                  </span>
-                  <span className="ml-2 text-slate-400 font-mono">
-                    {att.time}
+          <div className="mt-4 grid grid-cols-4 gap-2 text-center">
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-2 py-1.5">
+              <div className="text-[10px] font-semibold text-emerald-700">Hadir</div>
+              <div className="font-mono text-sm font-bold text-emerald-900 tabular-nums">
+                {attendance.filter((a) => a.status === 'Hadir' || a.status === 'Terlambat').length}
+              </div>
+            </div>
+            <div className="rounded-lg border border-sky-200 bg-sky-50/70 px-2 py-1.5">
+              <div className="text-[10px] font-semibold text-sky-700">Ijin/Dispen</div>
+              <div className="font-mono text-sm font-bold text-sky-900 tabular-nums">
+                {attendance.filter((a) => a.status === 'Izin').length}
+              </div>
+            </div>
+            <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-2 py-1.5">
+              <div className="text-[10px] font-semibold text-amber-700">Sakit</div>
+              <div className="font-mono text-sm font-bold text-amber-900 tabular-nums">
+                {attendance.filter((a) => a.status === 'Sakit').length}
+              </div>
+            </div>
+            <div className="rounded-lg border border-red-200 bg-red-50/70 px-2 py-1.5">
+              <div className="text-[10px] font-semibold text-red-700">Alpa</div>
+              <div className="font-mono text-sm font-bold text-red-900 tabular-nums">
+                {attendance.filter((a) => a.status === 'Alpa').length}
+              </div>
+            </div>
+          </div>
+
+          <div className="mt-3 max-h-48 overflow-y-auto divide-y divide-slate-100">
+            {attendance.length === 0 ? (
+              <p className="py-4 text-center text-xs text-slate-400">
+                Belum ada catatan presensi.
+              </p>
+            ) : (
+              attendance.slice(0, 20).map((att) => (
+                <div
+                  key={att.id}
+                  className="flex items-center justify-between py-2 text-xs"
+                >
+                  <div>
+                    <span className="font-mono font-medium text-slate-800 tabular-nums">
+                      {att.date}
+                    </span>
+                    <span className="ml-2 text-slate-400 font-mono">
+                      {att.time}
+                    </span>
+                  </div>
+                  <span
+                    className={`font-semibold ${
+                      att.status === 'Hadir'
+                        ? 'text-emerald-700'
+                        : att.status === 'Alpa'
+                          ? 'text-red-600'
+                          : att.status === 'Izin'
+                            ? 'text-sky-700'
+                            : 'text-amber-700'
+                    }`}
+                  >
+                    {att.status === 'Izin' ? 'Ijin/Dispen' : att.status} ·{' '}
+                    {att.method === 'RFID_TAP'
+                      ? 'RFID'
+                      : att.method === 'QR_SCAN'
+                        ? 'QR'
+                        : 'Manual Guru'}
                   </span>
                 </div>
-                <span
-                  className={`font-semibold ${
-                    att.status === 'Hadir'
-                      ? 'text-emerald-700'
-                      : att.status === 'Alpa'
-                        ? 'text-red-600'
-                        : 'text-amber-700'
-                  }`}
-                >
-                  {att.status} · {att.method === 'RFID_TAP' ? 'RFID' : att.method === 'QR_SCAN' ? 'QR' : 'Guru'}
-                </span>
-              </div>
-            ))}
+              ))
+            )}
           </div>
         </div>
       </section>

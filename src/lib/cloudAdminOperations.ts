@@ -1348,6 +1348,10 @@ export function applyAttendanceScanCloudLocal(
       students: nextStudents,
       attendance: nextAttendance,
       notifications: nextNotifications,
+      attendanceUpdatedAtByStudent: {
+        ...(payload.attendanceUpdatedAtByStudent ?? {}),
+        [student.id]: now.toISOString(),
+      },
     },
   };
 }
@@ -1424,6 +1428,12 @@ export function applyMarkAbsentCloudLocal(
     payload.availableMaterials
   );
 
+  const stampedMap = { ...(payload.attendanceUpdatedAtByStudent ?? {}) };
+  const stampIso = now.toISOString();
+  addedAttendance.forEach((a) => {
+    stampedMap[a.studentId] = stampIso;
+  });
+
   return {
     count: alerts.length,
     alerts,
@@ -1432,6 +1442,235 @@ export function applyMarkAbsentCloudLocal(
       students: nextStudents,
       attendance: nextAttendance,
       notifications: nextNotifications,
+      attendanceUpdatedAtByStudent: stampedMap,
+    },
+  };
+}
+
+export function applyManualAttendanceBatchCloudLocal(
+  payload: AdminDashboardPayload,
+  params: {
+    date?: string;
+    time?: string;
+    entries: Array<{ studentId: string; status: AttendanceStatus }>;
+  }
+): {
+  nextPayload: AdminDashboardPayload;
+  count: number;
+  alerts: Array<{ studentName: string; status: AttendanceStatus; whatsappUrl: string }>;
+} {
+  const now = new Date();
+  const localDateFallback = `${now.getFullYear()}-${String(
+    now.getMonth() + 1
+  ).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const targetDate = params.date || localDateFallback;
+  const targetTime = params.time || now.toTimeString().slice(0, 8);
+
+  const validStatuses: AttendanceStatus[] = [
+    'Hadir',
+    'Terlambat',
+    'Izin',
+    'Sakit',
+    'Alpa',
+  ];
+  const dedupedEntries = new Map<string, AttendanceStatus>();
+  for (const item of params.entries) {
+    const sid = item.studentId.trim();
+    if (sid && validStatuses.includes(item.status)) {
+      dedupedEntries.set(sid, item.status);
+    }
+  }
+
+  const studentMap = new Map(payload.students.map((s) => [s.id, s]));
+  const updatedByKey = new Map<string, AttendanceRecord>();
+  const addedNotifications: NotificationRecord[] = [];
+  const alerts: Array<{
+    studentName: string;
+    status: AttendanceStatus;
+    whatsappUrl: string;
+  }> = [];
+
+  for (const [studentId, resolvedStatus] of dedupedEntries.entries()) {
+    const student = studentMap.get(studentId);
+    if (!student) continue;
+
+    const isAbsent =
+      resolvedStatus === 'Alpa' ||
+      resolvedStatus === 'Sakit' ||
+      resolvedStatus === 'Izin';
+    const statusLabel =
+      resolvedStatus === 'Izin' ? 'Ijin/Dispen' : resolvedStatus;
+
+    const waMessage =
+      resolvedStatus === 'Alpa'
+        ? `[NOTIFIKASI ABSENSI SMPN 2 CIAMIS] Yth. ${student.parentName}, kami informasikan ananda ${student.name} (NISN ${student.nis}, Kelas ${student.className}) tercatat ALPA (tanpa keterangan) pada jam pelajaran PJOK tanggal ${targetDate}. Mohon konfirmasi kepada Bapak ${payload.settings.teacherName}.`
+        : isAbsent
+          ? `[INFO PRESENSI SMPN 2 CIAMIS] Yth. ${student.parentName}, ananda ${student.name} (${student.className}) tercatat ${statusLabel.toUpperCase()} pada pelajaran PJOK tanggal ${targetDate}.`
+          : `[PRESENSI REAL-TIME SMPN 2 CIAMIS] Yth. ${student.parentName}, ananda ${student.name} (${student.className}) tercatat ${statusLabel} pukul ${targetTime} melalui Absensi Manual Guru.`;
+
+    const waUrl = buildWhatsappUrl(student.parentWhatsapp, waMessage);
+
+    const existing = payload.attendance.find(
+      (a) => a.studentId === student.id && a.date === targetDate
+    );
+    const shouldNotifyParent =
+      isAbsent && (!existing || existing.status !== resolvedStatus);
+
+    const savedRecord: AttendanceRecord = existing
+      ? {
+          ...existing,
+          time: targetTime,
+          status: resolvedStatus,
+          method: 'MANUAL',
+          whatsappMessage: waMessage,
+          whatsappUrl: waUrl,
+          whatsappNotified: isAbsent ? true : existing.whatsappNotified,
+          notifiedAt: isAbsent ? now.toISOString() : existing.notifiedAt,
+        }
+      : {
+          id: `att-man-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          studentId: student.id,
+          date: targetDate,
+          time: targetTime,
+          status: resolvedStatus,
+          method: 'MANUAL',
+          whatsappNotified: isAbsent,
+          whatsappMessage: waMessage,
+          whatsappUrl: waUrl,
+          notifiedAt: isAbsent ? now.toISOString() : undefined,
+        };
+
+    updatedByKey.set(`${student.id}::${targetDate}`, savedRecord);
+
+    if (shouldNotifyParent) {
+      addedNotifications.push({
+        id: `notif-man-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        studentId: student.id,
+        targetRole: 'parent',
+        type: 'ATTENDANCE_ALERT',
+        title: `Peringatan Kehadiran (${statusLabel})`,
+        message: `Ananda ${student.name} tercatat ${statusLabel} pada ${targetDate} melalui Absensi Manual Guru.`,
+        isRead: false,
+        whatsappSent: false,
+        whatsappUrl: waUrl,
+        createdAt: now.toISOString(),
+      });
+    }
+
+    if (isAbsent) {
+      alerts.push({
+        studentName: student.name,
+        status: resolvedStatus,
+        whatsappUrl: waUrl,
+      });
+    }
+  }
+
+  const remainingExisting = payload.attendance.filter(
+    (a) => !updatedByKey.has(`${a.studentId}::${a.date}`)
+  );
+  const nextAttendance = [
+    ...Array.from(updatedByKey.values()),
+    ...remainingExisting,
+  ].sort((a, b) => `${b.date} ${b.time}`.localeCompare(`${a.date} ${a.time}`));
+
+  const nextNotifications = [...addedNotifications, ...payload.notifications];
+  const nextStudents = recomputeStudentSummaries(
+    payload.students,
+    payload.grades,
+    nextAttendance,
+    payload.settings.activeSemester,
+    payload.availableMaterials
+  );
+
+  const manualStampMap = { ...(payload.attendanceUpdatedAtByStudent ?? {}) };
+  const manualStampIso = now.toISOString();
+  updatedByKey.forEach((rec) => {
+    manualStampMap[rec.studentId] = manualStampIso;
+  });
+
+  return {
+    count: updatedByKey.size,
+    alerts,
+    nextPayload: {
+      ...payload,
+      students: nextStudents,
+      attendance: nextAttendance,
+      notifications: nextNotifications,
+      attendanceUpdatedAtByStudent: manualStampMap,
+    },
+  };
+}
+
+export function applyResetAttendanceCloudLocal(
+  payload: AdminDashboardPayload,
+  params?: { studentId?: string }
+): {
+  nextPayload: AdminDashboardPayload;
+  removedCount: number;
+  scope: string;
+  studentName?: string;
+} {
+  const cleanId = String(params?.studentId ?? '').trim();
+  const nowIso = new Date().toISOString();
+
+  if (!cleanId || cleanId.toUpperCase() === 'ALL') {
+    const removedCount = payload.attendance.length;
+    const nextAttendance: AttendanceRecord[] = [];
+    const nextNotifications = payload.notifications.filter(
+      (n) => n.type !== 'ATTENDANCE_ALERT'
+    );
+    const nextStudents = recomputeStudentSummaries(
+      payload.students,
+      payload.grades,
+      nextAttendance,
+      payload.settings.activeSemester,
+      payload.availableMaterials
+    );
+    return {
+      removedCount,
+      scope: 'ALL',
+      nextPayload: {
+        ...payload,
+        students: nextStudents,
+        attendance: nextAttendance,
+        notifications: nextNotifications,
+        attendanceUpdatedAtByStudent: { ALL: nowIso },
+      },
+    };
+  }
+
+  const student = payload.students.find((s) => s.id === cleanId);
+  const removedCount = payload.attendance.filter(
+    (a) => a.studentId === cleanId
+  ).length;
+  const nextAttendance = payload.attendance.filter(
+    (a) => a.studentId !== cleanId
+  );
+  const nextNotifications = payload.notifications.filter(
+    (n) => !(n.studentId === cleanId && n.type === 'ATTENDANCE_ALERT')
+  );
+  const nextStudents = recomputeStudentSummaries(
+    payload.students,
+    payload.grades,
+    nextAttendance,
+    payload.settings.activeSemester,
+    payload.availableMaterials
+  );
+
+  return {
+    removedCount,
+    scope: cleanId,
+    studentName: student?.name,
+    nextPayload: {
+      ...payload,
+      students: nextStudents,
+      attendance: nextAttendance,
+      notifications: nextNotifications,
+      attendanceUpdatedAtByStudent: {
+        ...(payload.attendanceUpdatedAtByStudent ?? {}),
+        [cleanId]: nowIso,
+      },
     },
   };
 }
