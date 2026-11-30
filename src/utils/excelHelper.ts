@@ -3,6 +3,8 @@ import type {
   AdminStudentSummary,
   ExamQuestion,
   GradeRecord,
+  LmsModule,
+  LmsModuleProgress,
   MaterialDefinition,
 } from '../types.ts';
 import { PJOK_MATERIALS } from './athleteAnalytics.ts';
@@ -11,6 +13,10 @@ import {
   getPraktikDescription,
   resolveUnifiedPengetahuanScore,
 } from './gradeDescription.ts';
+import {
+  computeStudentLmsSummary,
+  normalizeLmsModuleList,
+} from './lmsDefaults.ts';
 
 export interface GradeExportRow {
   NISN: string;
@@ -941,5 +947,168 @@ export async function parseExamSpreadsheetFile(
   });
 
   return parsed;
+}
+
+export interface ExportLmsResultsParams {
+  students: AdminStudentSummary[];
+  lmsModules: LmsModule[];
+  studentLmsProgress: Record<string, Record<string, LmsModuleProgress>>;
+  classFilter?: string;
+}
+
+export function exportLmsResultsToExcel({
+  students,
+  lmsModules,
+  studentLmsProgress,
+  classFilter = 'Semua Kelas',
+}: ExportLmsResultsParams) {
+  const publishedModules = normalizeLmsModuleList(lmsModules).filter(
+    (m) => m.isPublished
+  );
+  const sortedStudents = (
+    classFilter && classFilter !== 'Semua Kelas'
+      ? students.filter((s) => s.className === classFilter)
+      : [...students]
+  ).sort((a, b) => {
+    const clsCmp = a.className.localeCompare(b.className, 'id', {
+      numeric: true,
+    });
+    if (clsCmp !== 0) return clsCmp;
+    return a.name.localeCompare(b.name, 'id');
+  });
+
+  const recapRows = sortedStudents.map((stu, idx) => {
+    const stuProgress = studentLmsProgress[stu.id] ?? {};
+    const summary = computeStudentLmsSummary(publishedModules, stuProgress);
+    const pct =
+      summary.maxPoints > 0
+        ? Math.round((summary.totalPoints / summary.maxPoints) * 100)
+        : 0;
+    return {
+      No: idx + 1,
+      NISN: stu.nis,
+      Nama_Siswa: stu.name,
+      Kelas: stu.className,
+      LK1_Selesai: `${summary.completedLk1Count} / ${summary.totalModules}`,
+      LK2_Selesai: `${summary.completedLk2Count} / ${summary.totalModules}`,
+      Total_Poin_LMS: summary.totalPoints,
+      Maksimal_Poin: summary.maxPoints,
+      Persentase_Poin: `${pct}%`,
+    };
+  });
+
+  const detailRows: Array<Record<string, string | number>> = [];
+  let detailNo = 1;
+  sortedStudents.forEach((stu) => {
+    const stuProgress = studentLmsProgress[stu.id] ?? {};
+    publishedModules.forEach((mod) => {
+      const p = stuProgress[mod.id];
+      const lk1Done = Boolean(p?.lk1Completed);
+      const lk2Done = Boolean(p?.lk2Completed);
+      const lk1Pts = lk1Done ? p?.lk1PointsEarned ?? 0 : 0;
+      const lk2Pts = lk2Done ? p?.lk2PointsEarned ?? 0 : 0;
+      detailRows.push({
+        No: detailNo++,
+        NISN: stu.nis,
+        Nama_Siswa: stu.name,
+        Kelas: stu.className,
+        Modul: `Modul ${mod.order} - ${mod.title}`,
+        Topik: mod.topic,
+        Status_LK1: lk1Done ? 'Selesai' : 'Belum',
+        Poin_LK1: lk1Pts,
+        Status_LK2: lk2Done ? 'Selesai' : 'Belum',
+        Skor_LK2: lk2Done ? p?.lk2Score ?? 0 : '',
+        Benar_LK2: lk2Done ? p?.lk2CorrectCount ?? 0 : '',
+        Total_Soal_LK2: lk2Done ? p?.lk2TotalQuestions ?? 0 : '',
+        Poin_LK2: lk2Pts,
+        Total_Poin_Modul: lk1Pts + lk2Pts,
+        Terakhir_Diperbarui: p?.updatedAt
+          ? p.updatedAt.slice(0, 19).replace('T', ' ')
+          : '-',
+      });
+    });
+  });
+
+  const recapSheet = XLSX.utils.json_to_sheet(
+    recapRows.length > 0
+      ? recapRows
+      : [
+          {
+            No: '',
+            NISN: '',
+            Nama_Siswa: 'Belum ada data siswa',
+            Kelas: '',
+            LK1_Selesai: '',
+            LK2_Selesai: '',
+            Total_Poin_LMS: '',
+            Maksimal_Poin: '',
+            Persentase_Poin: '',
+          },
+        ]
+  );
+  recapSheet['!cols'] = [
+    { wch: 5 },
+    { wch: 14 },
+    { wch: 28 },
+    { wch: 10 },
+    { wch: 14 },
+    { wch: 14 },
+    { wch: 16 },
+    { wch: 15 },
+    { wch: 16 },
+  ];
+
+  const detailSheet = XLSX.utils.json_to_sheet(
+    detailRows.length > 0
+      ? detailRows
+      : [
+          {
+            No: '',
+            NISN: '',
+            Nama_Siswa: 'Belum ada modul LMS dipublikasikan',
+            Kelas: '',
+            Modul: '',
+            Topik: '',
+            Status_LK1: '',
+            Poin_LK1: '',
+            Status_LK2: '',
+            Skor_LK2: '',
+            Benar_LK2: '',
+            Total_Soal_LK2: '',
+            Poin_LK2: '',
+            Total_Poin_Modul: '',
+            Terakhir_Diperbarui: '',
+          },
+        ]
+  );
+  detailSheet['!cols'] = [
+    { wch: 5 },
+    { wch: 14 },
+    { wch: 28 },
+    { wch: 10 },
+    { wch: 30 },
+    { wch: 18 },
+    { wch: 12 },
+    { wch: 10 },
+    { wch: 12 },
+    { wch: 10 },
+    { wch: 11 },
+    { wch: 14 },
+    { wch: 10 },
+    { wch: 17 },
+    { wch: 21 },
+  ];
+
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, recapSheet, 'Rekap Poin LMS');
+  XLSX.utils.book_append_sheet(workbook, detailSheet, 'Rincian Per Modul');
+
+  const safeClass = (classFilter || 'Semua_Kelas').replace(/[^A-Za-z0-9_-]+/g, '_');
+  const today = new Date().toISOString().slice(0, 10);
+  XLSX.writeFile(
+    workbook,
+    `Hasil_LMS_PJOK_SMPN2Ciamis_${safeClass}_${today}.xlsx`,
+    { bookType: 'xlsx' }
+  );
 }
 

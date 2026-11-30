@@ -107,6 +107,7 @@ import {
   downloadStudentImportTemplate,
   exportExamQuestionsToFile,
   exportGradesToFile,
+  exportLmsResultsToExcel,
   exportStudentRecapToFile,
   exportStudentsToFile,
   parseExamSpreadsheetFile,
@@ -9423,6 +9424,29 @@ export function AdminDashboard({
                             className={`h-3.5 w-3.5 ${lmsRecapRefreshing ? 'animate-spin' : ''}`}
                           />
                           <span>Segarkan</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            exportLmsResultsToExcel({
+                              students: filteredLmsStudents.map(
+                                (item) => item.student
+                              ),
+                              lmsModules,
+                              studentLmsProgress,
+                              classFilter: lmsClassFilter,
+                            });
+                            setFeedbackBanner({
+                              type: 'success',
+                              text: `Hasil LMS (${filteredLmsStudents.length} siswa · ${lmsClassFilter}) berhasil diexport ke Excel (.xlsx).`,
+                            });
+                          }}
+                          title="Export hasil perolehan poin & rincian LK LMS ke file Excel (.xlsx)"
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                        >
+                          <FileSpreadsheet className="h-3.5 w-3.5" />
+                          <span>Export Excel</span>
                         </button>
                       </div>
                     </div>
