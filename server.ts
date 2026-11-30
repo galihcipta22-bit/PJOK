@@ -1942,6 +1942,20 @@ async function startServer() {
       const resolvedStatus: AttendanceStatus = status || 'Hadir';
       const resolvedMethod: AttendanceMethod = method || 'QR_SCAN';
 
+      const existing = db.attendance.find(
+        (a) => a.studentId === student.id && a.date === targetDate
+      );
+
+      if (existing) {
+        res.status(409).json({
+          alreadyAttended: true,
+          student: sanitizeStudent(student),
+          existingRecord: existing,
+          error: `${student.name} (${student.className}) sudah absen pada tanggal ${targetDate} (${existing.status} pukul ${existing.time}). Scan/tap ulang dibatalkan.`,
+        });
+        return;
+      }
+
       const isAbsent =
         resolvedStatus === 'Alpa' ||
         resolvedStatus === 'Sakit' ||
@@ -1973,37 +1987,19 @@ async function startServer() {
         );
       }
 
-      const existing = db.attendance.find(
-        (a) => a.studentId === student.id && a.date === targetDate
-      );
-
-      let savedRecord: AttendanceRecord;
-      if (existing) {
-        existing.time = timeStr;
-        existing.status = resolvedStatus;
-        existing.method = resolvedMethod;
-        existing.whatsappMessage = waMessage;
-        existing.whatsappUrl = waUrl;
-        existing.whatsappNotified = isAbsent ? true : existing.whatsappNotified;
-        existing.notifiedAt = isAbsent
-          ? now.toISOString()
-          : existing.notifiedAt;
-        savedRecord = existing;
-      } else {
-        savedRecord = {
-          id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          studentId: student.id,
-          date: targetDate,
-          time: timeStr,
-          status: resolvedStatus,
-          method: resolvedMethod,
-          whatsappNotified: isAbsent,
-          whatsappMessage: waMessage,
-          whatsappUrl: waUrl,
-          notifiedAt: isAbsent ? now.toISOString() : undefined,
-        };
-        db.attendance.push(savedRecord);
-      }
+      const savedRecord: AttendanceRecord = {
+        id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        studentId: student.id,
+        date: targetDate,
+        time: timeStr,
+        status: resolvedStatus,
+        method: resolvedMethod,
+        whatsappNotified: isAbsent,
+        whatsappMessage: waMessage,
+        whatsappUrl: waUrl,
+        notifiedAt: isAbsent ? now.toISOString() : undefined,
+      };
+      db.attendance.push(savedRecord);
 
       if (isAbsent) {
         db.notifications.push({

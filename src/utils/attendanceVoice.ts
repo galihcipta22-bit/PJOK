@@ -71,11 +71,20 @@ const playToneSequence = (notes: Array<{ freq: number; duration: number; delay: 
   }
 };
 
-export const playAttendanceChime = (variant: 'success' | 'neutral' | 'error' = 'success'): void => {
+export const playAttendanceChime = (
+  variant: 'success' | 'neutral' | 'warning' | 'error' = 'success'
+): void => {
   if (variant === 'error') {
     playToneSequence([
       { freq: 340, duration: 0.11, delay: 0, type: 'triangle' },
       { freq: 260, duration: 0.16, delay: 0.12, type: 'triangle' },
+    ]);
+    return;
+  }
+  if (variant === 'warning') {
+    playToneSequence([
+      { freq: 523.25, duration: 0.09, delay: 0, type: 'triangle' },
+      { freq: 523.25, duration: 0.14, delay: 0.11, type: 'triangle' },
     ]);
     return;
   }
@@ -146,6 +155,20 @@ export const announceAttendanceStudent = ({
   const cleanName = name.trim();
   if (!cleanName) return;
   speakPhrases([`${cleanName}, ${statusSpeech}`], true);
+};
+
+export const announceAttendanceAlreadyAttended = (
+  name: string,
+  enabled = true
+): void => {
+  if (!enabled) return;
+  playAttendanceChime('warning');
+  const cleanName = name.trim();
+  if (!cleanName) {
+    speakPhrases(['Peserta sudah absen'], true);
+    return;
+  }
+  speakPhrases([`${cleanName} sudah absen`], true);
 };
 
 export const announceAttendanceBatch = (

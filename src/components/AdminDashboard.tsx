@@ -1,6 +1,7 @@
 import { Html5Qrcode } from 'html5-qrcode';
 import QRCode from 'qrcode';
 import {
+  AlertTriangle,
   BarChart3,
   BookOpen,
   Calendar,
@@ -150,6 +151,7 @@ import {
   resolveUnifiedPengetahuanScore,
 } from '../utils/gradeDescription.ts';
 import {
+  announceAttendanceAlreadyAttended,
   announceAttendanceBatch,
   announceAttendanceError,
   announceAttendanceStudent,
@@ -390,7 +392,7 @@ export function AdminDashboard({
   );
   const [liveNow, setLiveNow] = useState<Date>(() => new Date());
   const [feedbackBanner, setFeedbackBanner] = useState<{
-    type: 'success' | 'error';
+    type: 'success' | 'warning' | 'error';
     text: string;
     waUrl?: string;
   } | null>(null);
@@ -493,6 +495,10 @@ export function AdminDashboard({
   const qrScannerRef = useRef<Html5Qrcode | null>(null);
   const qrLastScanRef = useRef<{ code: string; at: number } | null>(null);
   const qrScanInFlightRef = useRef<boolean>(false);
+  const recentAttendanceSessionRef = useRef<
+    Map<string, { status: string; time: string }>
+  >(new Map());
+  const scanInFlightKeyRef = useRef<Set<string>>(new Set());
   const scanCallbackRef = useRef<
     (code: string, method: AttendanceMethod) => Promise<void>
   >(async () => {});
@@ -2049,17 +2055,69 @@ export function AdminDashboard({
     statusOverride?: AttendanceStatus,
     payloadOverride?: AdminDashboardPayload
   ) {
-    if (!code.trim()) return;
+    const normalizedCode = code.trim();
+    if (!normalizedCode) return;
     unlockAttendanceAudio();
-    setFeedbackBanner(null);
     setUnregisteredUid('');
     const currentPayload = payloadOverride ?? payload;
+
+    const extractedNis = normalizedCode.startsWith('SMPN2PJOK:')
+      ? normalizedCode.replace('SMPN2PJOK:', '').trim()
+      : normalizedCode;
+    const normalizeUid = (val: string) =>
+      val.replace(/[:\-\s]/g, '').toLowerCase();
+    const targetUid = normalizeUid(normalizedCode);
+
+    const matchedStudent = currentPayload.students.find(
+      (s) =>
+        s.nis === extractedNis ||
+        (s.qrCodeValue &&
+          s.qrCodeValue.trim().toLowerCase() ===
+            normalizedCode.toLowerCase()) ||
+        normalizeUid(s.rfidUid) === targetUid ||
+        s.id === normalizedCode
+    );
+
+    if (matchedStudent) {
+      const sessionKey = `${attendanceDate}::${matchedStudent.id}`;
+      const existingOnDate = currentPayload.attendance.find(
+        (a) => a.studentId === matchedStudent.id && a.date === attendanceDate
+      );
+      const sessionRecorded = recentAttendanceSessionRef.current.get(sessionKey);
+      const existingInfo = existingOnDate
+        ? { status: existingOnDate.status, time: existingOnDate.time }
+        : sessionRecorded;
+
+      if (existingInfo) {
+        setFeedbackBanner({
+          type: 'warning',
+          text: `${matchedStudent.name} (${matchedStudent.className}) sudah absen pada tanggal ${attendanceDate} (${existingInfo.status} pukul ${existingInfo.time}). Scan/tap ulang dibatalkan.`,
+        });
+        announceAttendanceAlreadyAttended(
+          matchedStudent.name,
+          voiceNotifEnabledRef.current
+        );
+        setRfidInput('');
+        return;
+      }
+    }
+
+    const inFlightKey = `${attendanceDate}::${matchedStudent?.id ?? targetUid}`;
+    if (scanInFlightKeyRef.current.has(inFlightKey)) {
+      return;
+    }
+    scanInFlightKeyRef.current.add(inFlightKey);
+    setFeedbackBanner(null);
+
     try {
+      const timeStr = getLocalTimeStr();
       const apiRes = await tryJsonApiFetchWithRetry<{
         error?: string;
         unregisteredCode?: string;
-        student?: { name: string; className: string };
-        record?: { status: string };
+        alreadyAttended?: boolean;
+        student?: { id?: string; name: string; className: string };
+        record?: { status: string; time?: string };
+        existingRecord?: { status: string; time: string };
         whatsappUrl?: string;
       }>(
         '/api/admin/attendance/scan',
@@ -2070,11 +2128,11 @@ export function AdminDashboard({
             Authorization: `Bearer ${token}`,
           },
           body: JSON.stringify({
-            code: code.trim(),
+            code: normalizedCode,
             method,
             status: statusOverride || attendanceStatus,
             date: attendanceDate,
-            time: getLocalTimeStr(),
+            time: timeStr,
           }),
         },
         isCloudAdminToken(token)
@@ -2082,6 +2140,34 @@ export function AdminDashboard({
 
       if (apiRes.reachable) {
         if (!apiRes.ok) {
+          if (apiRes.data.alreadyAttended) {
+            const stuName =
+              apiRes.data.student?.name ?? matchedStudent?.name ?? 'Peserta';
+            const stuClass =
+              apiRes.data.student?.className ?? matchedStudent?.className ?? '';
+            const stuId = apiRes.data.student?.id ?? matchedStudent?.id;
+            if (stuId && apiRes.data.existingRecord) {
+              recentAttendanceSessionRef.current.set(
+                `${attendanceDate}::${stuId}`,
+                {
+                  status: apiRes.data.existingRecord.status,
+                  time: apiRes.data.existingRecord.time,
+                }
+              );
+            }
+            setFeedbackBanner({
+              type: 'warning',
+              text:
+                apiRes.data.error ||
+                `${stuName}${stuClass ? ` (${stuClass})` : ''} sudah absen pada tanggal ${attendanceDate}. Scan/tap ulang dibatalkan.`,
+            });
+            announceAttendanceAlreadyAttended(
+              stuName,
+              voiceNotifEnabledRef.current
+            );
+            setRfidInput('');
+            return;
+          }
           if (apiRes.data.unregisteredCode) {
             setUnregisteredUid(apiRes.data.unregisteredCode);
           }
@@ -2097,6 +2183,18 @@ export function AdminDashboard({
           );
           return;
         }
+        const recordedStuId = apiRes.data.student?.id ?? matchedStudent?.id;
+        const recordedStatus =
+          apiRes.data.record?.status ?? (statusOverride || attendanceStatus);
+        if (recordedStuId) {
+          recentAttendanceSessionRef.current.set(
+            `${attendanceDate}::${recordedStuId}`,
+            {
+              status: recordedStatus,
+              time: apiRes.data.record?.time ?? timeStr,
+            }
+          );
+        }
         setFeedbackBanner({
           type: 'success',
           text: `Presensi tercatat: ${apiRes.data.student?.name} (${apiRes.data.student?.className}) — Status ${apiRes.data.record?.status}.`,
@@ -2104,7 +2202,7 @@ export function AdminDashboard({
         });
         announceAttendanceStudent({
           name: apiRes.data.student?.name ?? 'Peserta',
-          status: apiRes.data.record?.status ?? (statusOverride || attendanceStatus),
+          status: recordedStatus,
           enabled: voiceNotifEnabledRef.current,
         });
         setRfidInput('');
@@ -2113,13 +2211,37 @@ export function AdminDashboard({
       }
 
       const localRes = applyAttendanceScanCloudLocal(currentPayload, {
-        code: code.trim(),
+        code: normalizedCode,
         method,
         status: statusOverride || attendanceStatus,
         date: attendanceDate,
-        time: getLocalTimeStr(),
+        time: timeStr,
       });
       if (!localRes.ok) {
+        if (localRes.alreadyAttended) {
+          const stuName =
+            localRes.student?.name ?? matchedStudent?.name ?? 'Peserta';
+          const stuId = localRes.student?.id ?? matchedStudent?.id;
+          if (stuId && localRes.existingRecord) {
+            recentAttendanceSessionRef.current.set(
+              `${attendanceDate}::${stuId}`,
+              {
+                status: localRes.existingRecord.status,
+                time: localRes.existingRecord.time,
+              }
+            );
+          }
+          setFeedbackBanner({
+            type: 'warning',
+            text: localRes.error,
+          });
+          announceAttendanceAlreadyAttended(
+            stuName,
+            voiceNotifEnabledRef.current
+          );
+          setRfidInput('');
+          return;
+        }
         if (localRes.unregisteredCode) {
           setUnregisteredUid(localRes.unregisteredCode);
         }
@@ -2135,6 +2257,13 @@ export function AdminDashboard({
       if (onCommitCloudPayload) {
         await onCommitCloudPayload(localRes.nextPayload, 'attendance');
       }
+      recentAttendanceSessionRef.current.set(
+        `${attendanceDate}::${localRes.student.id}`,
+        {
+          status: localRes.record.status,
+          time: localRes.record.time,
+        }
+      );
       setFeedbackBanner({
         type: 'success',
         text: `Presensi tercatat & disinkronkan: ${localRes.student.name} (${localRes.student.className}) — Status ${localRes.record.status}.`,
@@ -2155,6 +2284,8 @@ export function AdminDashboard({
         'Presensi gagal dicatat',
         voiceNotifEnabledRef.current
       );
+    } finally {
+      scanInFlightKeyRef.current.delete(inFlightKey);
     }
   }
 
@@ -2369,7 +2500,7 @@ export function AdminDashboard({
           const now = Date.now();
           const lastScan = qrLastScanRef.current;
           if (qrScanInFlightRef.current) return;
-          if (lastScan && lastScan.code === cleanCode && now - lastScan.at < 3500) {
+          if (lastScan && lastScan.code === cleanCode && now - lastScan.at < 2500) {
             return;
           }
           qrLastScanRef.current = { code: cleanCode, at: now };
@@ -2755,7 +2886,13 @@ export function AdminDashboard({
         }
         if (cleanTarget === 'ALL') {
           setManualAttDrafts({});
+          recentAttendanceSessionRef.current.clear();
         } else {
+          for (const key of Array.from(recentAttendanceSessionRef.current.keys())) {
+            if (key.endsWith(`::${cleanTarget}`)) {
+              recentAttendanceSessionRef.current.delete(key);
+            }
+          }
           setManualAttDrafts((prev) => {
             if (!(cleanTarget in prev)) return prev;
             const next = { ...prev };
@@ -2786,7 +2923,13 @@ export function AdminDashboard({
       }
       if (cleanTarget === 'ALL') {
         setManualAttDrafts({});
+        recentAttendanceSessionRef.current.clear();
       } else {
+        for (const key of Array.from(recentAttendanceSessionRef.current.keys())) {
+          if (key.endsWith(`::${cleanTarget}`)) {
+            recentAttendanceSessionRef.current.delete(key);
+          }
+        }
         setManualAttDrafts((prev) => {
           if (!(cleanTarget in prev)) return prev;
           const next = { ...prev };
@@ -5066,11 +5209,17 @@ export function AdminDashboard({
           className={`mt-4 flex flex-col gap-3 rounded-xl border px-4 py-3 text-xs font-medium sm:flex-row sm:items-center sm:justify-between ${
             feedbackBanner.type === 'success'
               ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
-              : 'border-red-200 bg-red-50 text-red-900'
+              : feedbackBanner.type === 'warning'
+                ? 'border-amber-300 bg-amber-50 text-amber-900'
+                : 'border-red-200 bg-red-50 text-red-900'
           }`}
         >
           <div className="flex items-center gap-2">
-            <CheckCircle2 className="h-4 w-4 shrink-0" />
+            {feedbackBanner.type === 'warning' ? (
+              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+            ) : (
+              <CheckCircle2 className="h-4 w-4 shrink-0" />
+            )}
             <span>{feedbackBanner.text}</span>
           </div>
           <div className="flex items-center gap-2 shrink-0">

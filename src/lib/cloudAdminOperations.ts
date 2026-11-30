@@ -1215,7 +1215,14 @@ export function applyAttendanceScanCloudLocal(
       student: AdminStudentSummary;
       whatsappUrl: string;
     }
-  | { ok: false; error: string; unregisteredCode?: string } {
+  | {
+      ok: false;
+      error: string;
+      unregisteredCode?: string;
+      alreadyAttended?: boolean;
+      student?: AdminStudentSummary;
+      existingRecord?: AttendanceRecord;
+    } {
   const normalizedCode = params.code.trim();
   if (!normalizedCode) {
     return {
@@ -1256,6 +1263,20 @@ export function applyAttendanceScanCloudLocal(
   const resolvedStatus: AttendanceStatus = params.status || 'Hadir';
   const resolvedMethod: AttendanceMethod = params.method || 'QR_SCAN';
 
+  const existing = payload.attendance.find(
+    (a) => a.studentId === student.id && a.date === targetDate
+  );
+
+  if (existing) {
+    return {
+      ok: false,
+      alreadyAttended: true,
+      student,
+      existingRecord: existing,
+      error: `${student.name} (${student.className}) sudah absen pada tanggal ${targetDate} (${existing.status} pukul ${existing.time}). Scan/tap ulang dibatalkan.`,
+    };
+  }
+
   const isAbsent =
     resolvedStatus === 'Alpa' ||
     resolvedStatus === 'Sakit' ||
@@ -1277,41 +1298,19 @@ export function applyAttendanceScanCloudLocal(
 
   const waUrl = buildWhatsappUrl(student.parentWhatsapp, waMessage);
 
-  const existing = payload.attendance.find(
-    (a) => a.studentId === student.id && a.date === targetDate
-  );
-
-  let savedRecord: AttendanceRecord;
-  let nextAttendance: AttendanceRecord[];
-  if (existing) {
-    savedRecord = {
-      ...existing,
-      time: timeStr,
-      status: resolvedStatus,
-      method: resolvedMethod,
-      whatsappMessage: waMessage,
-      whatsappUrl: waUrl,
-      whatsappNotified: isAbsent ? true : existing.whatsappNotified,
-      notifiedAt: isAbsent ? now.toISOString() : existing.notifiedAt,
-    };
-    nextAttendance = payload.attendance.map((a) =>
-      a.id === existing.id ? savedRecord : a
-    );
-  } else {
-    savedRecord = {
-      id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      studentId: student.id,
-      date: targetDate,
-      time: timeStr,
-      status: resolvedStatus,
-      method: resolvedMethod,
-      whatsappNotified: isAbsent,
-      whatsappMessage: waMessage,
-      whatsappUrl: waUrl,
-      notifiedAt: isAbsent ? now.toISOString() : undefined,
-    };
-    nextAttendance = [...payload.attendance, savedRecord];
-  }
+  const savedRecord: AttendanceRecord = {
+    id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    studentId: student.id,
+    date: targetDate,
+    time: timeStr,
+    status: resolvedStatus,
+    method: resolvedMethod,
+    whatsappNotified: isAbsent,
+    whatsappMessage: waMessage,
+    whatsappUrl: waUrl,
+    notifiedAt: isAbsent ? now.toISOString() : undefined,
+  };
+  const nextAttendance = [...payload.attendance, savedRecord];
 
   let nextNotifications = payload.notifications;
   if (isAbsent) {
