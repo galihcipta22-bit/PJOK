@@ -883,20 +883,8 @@ function buildStudentReportPayload(params: {
       whatsappNotified: Boolean(a.whatsappNotified),
       whatsappMessage: '',
     }));
-  const sNotifs = notifications
-    .filter((n) => n.studentId === student.id)
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-    .map((n) => ({
-      id: n.id,
-      studentId: n.studentId,
-      targetRole: n.targetRole,
-      type: n.type,
-      title: n.title,
-      message: n.message,
-      isRead: Boolean(n.isRead),
-      whatsappSent: Boolean(n.whatsappSent),
-      createdAt: n.createdAt,
-    }));
+  void notifications;
+  const sNotifs: NotificationRecord[] = [];
 
   const activeSem = settings.activeSemester || semesters[0] || '';
   const futStats = computeFutStats(

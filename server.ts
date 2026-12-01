@@ -570,9 +570,7 @@ async function startServer() {
       .sort((a, b) =>
         `${b.date} ${b.time}`.localeCompare(`${a.date} ${a.time}`)
       );
-    const notifications = db.notifications
-      .filter((n) => n.studentId === student.id)
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    const notifications: NotificationRecord[] = [];
 
     const semesterParam =
       typeof req.query.semester === 'string' && req.query.semester

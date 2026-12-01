@@ -1,11 +1,8 @@
 import {
   Award,
-  Bell,
   BookOpen,
-  CheckCheck,
   Compass,
   CreditCard,
-  MessageCircle,
   QrCode,
   Sparkles,
   Trophy,
@@ -81,7 +78,6 @@ export function StudentPortal({
     settings,
     grades,
     attendance,
-    notifications,
     availableSemesters,
   } = payload;
 
@@ -92,7 +88,6 @@ export function StudentPortal({
     settings.activeSemester
   );
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
-  const [markingRead, setMarkingRead] = useState(false);
 
   const lmsStorageKey = `pjok_lms_progress_${student.nis}`;
   const [localLmsProgress, setLocalLmsProgress] = useState<
@@ -563,33 +558,6 @@ export function StudentPortal({
       };
     });
   }, [availableSemesters, grades]);
-
-  const [localReadAll, setLocalReadAll] = useState(false);
-
-  const unreadCount = localReadAll
-    ? 0
-    : notifications.filter((n) => !n.isRead).length;
-
-  async function handleMarkNotificationsRead() {
-    setMarkingRead(true);
-    try {
-      if (token.startsWith('cloud-student:')) {
-        setLocalReadAll(true);
-        return;
-      }
-      const res = await fetch('/api/student/notifications/read', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (res.ok) {
-        await onRefresh();
-      } else {
-        setLocalReadAll(true);
-      }
-    } finally {
-      setMarkingRead(false);
-    }
-  }
 
   return (
     <main className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
@@ -1551,85 +1519,6 @@ export function StudentPortal({
                   </span>
                 </div>
               ))
-            )}
-          </div>
-        </div>
-      </section>
-
-      {/* Automatic Notifications Feed (Siswa & Orang Tua) */}
-      <section className="mt-8">
-        <div className="rounded-2xl border border-slate-200 bg-white p-6">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <Bell className="h-4 w-4 text-emerald-600" />
-              <h2 className="font-display text-base font-bold text-slate-900">
-                Notifikasi Pembaruan Nilai & Progres Orang Tua
-              </h2>
-              {unreadCount > 0 && (
-                <span className="font-mono text-xs font-bold text-emerald-700">
-                  ({unreadCount} baru)
-                </span>
-              )}
-            </div>
-
-            {unreadCount > 0 && (
-              <button
-                type="button"
-                disabled={markingRead}
-                onClick={handleMarkNotificationsRead}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-100"
-              >
-                <CheckCheck className="h-3.5 w-3.5" />
-                <span>Tandai Terbaca</span>
-              </button>
-            )}
-          </div>
-
-          <div className="mt-4 divide-y divide-slate-100">
-            {notifications.length === 0 ? (
-              <p className="py-4 text-xs text-slate-500">
-                Belum ada notifikasi pembaruan nilai atau presensi.
-              </p>
-            ) : (
-              notifications.slice(0, 5).map((notif) => {
-                const isUnread = !notif.isRead && !localReadAll;
-                return (
-                  <div
-                    key={notif.id}
-                    className={`flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:justify-between ${
-                      isUnread ? 'bg-emerald-50/40 -mx-2 px-2 rounded-lg' : ''
-                    }`}
-                  >
-                    <div>
-                      <p className="text-xs font-semibold text-slate-900">
-                        {notif.title}
-                        {isUnread && (
-                          <span className="ml-2 text-emerald-700 font-bold">
-                            · Baru
-                          </span>
-                        )}
-                      </p>
-                      <p className="mt-0.5 text-xs text-slate-600">
-                        {notif.message}
-                      </p>
-                      <p className="mt-0.5 font-mono text-[11px] text-slate-400">
-                        {new Date(notif.createdAt).toLocaleString('id-ID')}
-                      </p>
-                    </div>
-                    {notif.whatsappUrl && (
-                      <a
-                        href={notif.whatsappUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800 transition-colors hover:bg-emerald-100 whitespace-nowrap shrink-0"
-                      >
-                        <MessageCircle className="h-3.5 w-3.5" />
-                        <span>Laporan WA Orang Tua</span>
-                      </a>
-                    )}
-                  </div>
-                );
-              })
             )}
           </div>
         </div>
