@@ -643,6 +643,9 @@ export function AdminDashboard({
   );
   const [lmsStudentSearch, setLmsStudentSearch] = useState('');
   const [lmsClassFilter, setLmsClassFilter] = useState<string>('Semua Kelas');
+  const [lmsPointsStatusFilter, setLmsPointsStatusFilter] = useState<
+    'ALL' | 'COMPLETED' | 'ZERO'
+  >('ALL');
   const [lmsRecapLastSyncedAt, setLmsRecapLastSyncedAt] = useState<Date | null>(
     null
   );
@@ -5059,7 +5062,7 @@ export function AdminDashboard({
   }, [students, availableMaterials, grades, classFilter, semesterFilter, semesterKkm, classKkm]);
 
   return (
-    <main className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
+    <main className="mx-auto max-w-7xl px-4 pt-6 pb-24 sm:px-6 sm:pt-8 md:pb-8 lg:px-8">
       {/* Hidden mount node for QR file scanning */}
       <div id="qr-file-temp" className="hidden" />
 
@@ -5150,7 +5153,11 @@ export function AdminDashboard({
       </section>
 
       {/* Workspace Navigation Tabs */}
-      <div className="mt-6 flex flex-wrap items-center gap-1 rounded-xl border border-slate-200 bg-white p-1.5">
+      <div
+        role="navigation"
+        aria-label="Menu Utama Dashboard Admin"
+        className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-8 items-center gap-1 border-t border-slate-200/90 bg-white/95 px-2 py-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))] shadow-[0_-6px_24px_-6px_rgba(15,23,42,0.12)] backdrop-blur-md md:static md:z-auto md:mt-6 md:flex md:flex-wrap md:items-center md:gap-1 md:rounded-xl md:border md:border-slate-200 md:bg-white md:p-1.5 md:shadow-none md:backdrop-blur-none"
+      >
         {(
           [
             { id: 'analytics', label: 'Analitik & Bakat', icon: BarChart3 },
@@ -5170,14 +5177,17 @@ export function AdminDashboard({
               key={item.id}
               type="button"
               onClick={() => setActiveTab(item.id)}
-              className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              title={item.label}
+              aria-label={item.label}
+              aria-current={active ? 'page' : undefined}
+              className={`flex h-11 w-full items-center justify-center rounded-xl transition-colors whitespace-nowrap shrink-0 md:inline-flex md:h-auto md:w-auto md:gap-2 md:rounded-lg md:px-4 md:py-2 md:text-xs md:font-semibold ${
                 active
-                  ? 'bg-slate-900 text-white'
-                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                  ? 'bg-slate-900 text-white shadow-xs md:shadow-none'
+                  : 'text-slate-500 hover:bg-slate-100 hover:text-slate-900 md:text-slate-600'
               }`}
             >
-              <Icon className="h-4 w-4" />
-              <span>{item.label}</span>
+              <Icon className="h-5 w-5 md:h-4 md:w-4" />
+              <span className="hidden md:inline">{item.label}</span>
             </button>
           );
         })}
@@ -5521,11 +5531,11 @@ export function AdminDashboard({
           </div>
 
           {/* Rekap Nilai Pengetahuan & Keterampilan Keseluruhan Siswa */}
-          <div className="rounded-2xl border border-slate-200 bg-white p-6">
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-6">
             <div className="flex flex-col gap-4 border-b border-slate-200 pb-5 lg:flex-row lg:items-start lg:justify-between">
               <div>
                 <div className="flex items-center gap-2 text-xs font-semibold text-emerald-700">
-                  <FileSpreadsheet className="h-4 w-4" />
+                  <FileSpreadsheet className="h-4 w-4 shrink-0" />
                   <span>
                     Rekapitulasi Nilai Keseluruhan · {classFilter} ·{' '}
                     {selectedRecapMaterial
@@ -5534,10 +5544,10 @@ export function AdminDashboard({
                     · {semesterFilter}
                   </span>
                 </div>
-                <h2 className="mt-1 font-display text-xl font-bold text-slate-900">
+                <h2 className="mt-1 font-display text-lg font-bold text-slate-900 sm:text-xl">
                   Rekap Nilai Pengetahuan &amp; Keterampilan Keseluruhan Siswa
                 </h2>
-                <p className="mt-1 text-xs text-slate-500">
+                <p className="mt-1 text-xs leading-relaxed text-slate-500">
                   Menampilkan {filteredStudentRecapRows.length} dari{' '}
                   {recapSummaryStats.total} siswa pada filter kelas{' '}
                   {selectedRecapMaterial
@@ -5547,12 +5557,12 @@ export function AdminDashboard({
                 </p>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
                 {effectiveRecapMaterialFilter === 'ALL' && (
                   <button
                     type="button"
                     onClick={() => setRecapShowMaterials((prev) => !prev)}
-                    className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
+                    className={`inline-flex w-full items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap sm:w-auto ${
                       recapShowMaterials
                         ? 'border-emerald-600 bg-emerald-50 text-emerald-800'
                         : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
@@ -5580,7 +5590,7 @@ export function AdminDashboard({
                       format: 'xlsx',
                     })
                   }
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap sm:w-auto"
                 >
                   <Download className="h-3.5 w-3.5" />
                   <span>Unduh Rekap Excel</span>
@@ -5589,41 +5599,41 @@ export function AdminDashboard({
             </div>
 
             {/* Class Recap Summary Strip */}
-            <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
-              <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
+            <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-4 sm:gap-3">
+              <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-3 sm:px-4">
                 <p className="text-[11px] font-medium text-slate-500">
                   Rata-Rata Pengetahuan
                 </p>
-                <p className="mt-1 font-mono text-2xl font-bold text-slate-900 tabular-nums">
+                <p className="mt-1 font-mono text-xl font-bold text-slate-900 tabular-nums sm:text-2xl">
                   {recapSummaryStats.avgPengetahuan}
                 </p>
               </div>
-              <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
+              <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-3 sm:px-4">
                 <p className="text-[11px] font-medium text-slate-500">
                   {selectedRecapMaterial
                     ? `Rata-Rata ${selectedRecapMaterial.name}`
                     : 'Rata-Rata Keterampilan'}
                 </p>
-                <p className="mt-1 font-mono text-2xl font-bold text-emerald-700 tabular-nums">
+                <p className="mt-1 font-mono text-xl font-bold text-emerald-700 tabular-nums sm:text-2xl">
                   {recapSummaryStats.avgKeterampilan}
                 </p>
               </div>
-              <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 px-4 py-3">
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 px-3.5 py-3 sm:px-4">
                 <p className="text-[11px] font-medium text-emerald-700">
                   Tuntas KKM
                 </p>
-                <p className="mt-1 font-mono text-2xl font-bold text-emerald-700 tabular-nums">
+                <p className="mt-1 font-mono text-xl font-bold text-emerald-700 tabular-nums sm:text-2xl">
                   {recapSummaryStats.tuntasCount}{' '}
                   <span className="text-xs font-medium text-emerald-600">
                     siswa
                   </span>
                 </p>
               </div>
-              <div className="rounded-xl border border-rose-200 bg-rose-50/60 px-4 py-3">
+              <div className="rounded-xl border border-rose-200 bg-rose-50/60 px-3.5 py-3 sm:px-4">
                 <p className="text-[11px] font-medium text-rose-700">
                   Perlu Remedial / Belum Tuntas
                 </p>
-                <p className="mt-1 font-mono text-2xl font-bold text-rose-700 tabular-nums">
+                <p className="mt-1 font-mono text-xl font-bold text-rose-700 tabular-nums sm:text-2xl">
                   {recapSummaryStats.belumTuntasCount}{' '}
                   <span className="text-xs font-medium text-rose-600">
                     siswa
@@ -5729,193 +5739,386 @@ export function AdminDashboard({
                 inti, status, atau pencarian ini.
               </div>
             ) : (
-              <div className="mt-5 overflow-x-auto rounded-xl border border-slate-200">
-                <table className="w-full min-w-[760px] text-left text-xs">
-                  <thead className="bg-slate-50">
-                    <tr className="border-b border-slate-200 font-semibold text-slate-600">
-                      <th className="sticky left-0 z-10 bg-slate-50 px-3 py-3 text-center w-11">
-                        No
-                      </th>
-                      <th className="sticky left-11 z-10 bg-slate-50 px-3 py-3 min-w-[190px] border-r border-slate-200">
-                        Nama Siswa &amp; NISN
-                      </th>
-                      <th className="px-3 py-3 whitespace-nowrap">Kelas</th>
-                      <th className="px-3 py-3 text-right whitespace-nowrap">
-                        Pengetahuan
-                      </th>
-                      <th className="px-3 py-3 text-right whitespace-nowrap">
-                        {selectedRecapMaterial
-                          ? `Keterampilan (${selectedRecapMaterial.name})`
-                          : 'Rata-Rata Keterampilan'}
-                      </th>
-                      {effectiveRecapMaterialFilter === 'ALL' &&
-                        recapShowMaterials &&
-                        availableMaterials.map((mat) => (
-                          <th
-                            key={mat.code}
-                            className="px-2.5 py-3 text-right whitespace-nowrap text-[11px] font-semibold text-emerald-800 bg-emerald-50/40"
-                            title={`Nilai Keterampilan / Praktik: ${mat.name}`}
-                          >
-                            {mat.name}
-                          </th>
-                        ))}
-                      <th className="px-3 py-3 text-right whitespace-nowrap">
-                        Nilai Akhir
-                      </th>
-                      <th className="px-3 py-3 text-center whitespace-nowrap">
-                        Status (KKM)
-                      </th>
-                      <th className="px-3 py-3 text-right whitespace-nowrap">
-                        Aksi
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 bg-white">
-                    {filteredStudentRecapRows.map((row, idx) => {
-                      const kBelow =
-                        row.pengetahuanScore !== null &&
-                        row.pengetahuanScore < row.activeKkm;
-                      const pBelow =
-                        row.avgKeterampilan !== null &&
-                        row.avgKeterampilan < row.activeKkm;
-                      const avgBelow =
-                        row.avgCombined !== null &&
-                        row.avgCombined < row.activeKkm;
+              <>
+                {/* Mobile Vertical Card Stack (HP Friendly) */}
+                <div className="mt-4 space-y-3 md:hidden">
+                  {filteredStudentRecapRows.map((row, idx) => {
+                    const kBelow =
+                      row.pengetahuanScore !== null &&
+                      row.pengetahuanScore < row.activeKkm;
+                    const pBelow =
+                      row.avgKeterampilan !== null &&
+                      row.avgKeterampilan < row.activeKkm;
+                    const avgBelow =
+                      row.avgCombined !== null &&
+                      row.avgCombined < row.activeKkm;
 
-                      return (
-                        <tr
-                          key={row.student.id}
-                          className="group hover:bg-slate-50/80"
-                        >
-                          <td className="sticky left-0 z-10 bg-white group-hover:bg-slate-50 px-3 py-2.5 text-center font-mono font-semibold text-slate-500 tabular-nums">
-                            {idx + 1}
-                          </td>
-                          <td className="sticky left-11 z-10 bg-white group-hover:bg-slate-50 px-3 py-2.5 border-r border-slate-100">
-                            <p className="font-semibold text-slate-900">
+                    return (
+                      <div
+                        key={row.student.id}
+                        className="rounded-xl border border-slate-200 bg-white p-4"
+                      >
+                        <div className="flex items-start justify-between gap-2.5">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-600 tabular-nums">
+                                #{idx + 1}
+                              </span>
+                              <span className="rounded bg-slate-900 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                                {row.className}
+                              </span>
+                            </div>
+                            <p className="mt-1.5 text-sm font-bold leading-snug text-slate-900">
                               {row.name}
                             </p>
-                            <p className="font-mono text-[10px] text-slate-400">
+                            <p className="mt-0.5 font-mono text-[11px] text-slate-500">
                               NISN {row.nis}
                             </p>
-                          </td>
-                          <td className="px-3 py-2.5 font-semibold text-slate-700 whitespace-nowrap">
-                            {row.className}
-                          </td>
-                          <td
-                            className={`px-3 py-2.5 text-right font-mono font-semibold tabular-nums ${
-                              row.pengetahuanScore === null
-                                ? 'text-slate-400'
-                                : kBelow
-                                  ? 'text-red-600'
-                                  : 'text-slate-900'
-                            }`}
-                          >
-                            {row.pengetahuanScore !== null
-                              ? row.pengetahuanScore
-                              : '-'}
-                          </td>
-                          <td
-                            className={`px-3 py-2.5 text-right font-mono font-semibold tabular-nums ${
-                              row.avgKeterampilan === null
-                                ? 'text-slate-400'
-                                : pBelow
-                                  ? 'text-red-600'
-                                  : 'text-emerald-700'
-                            }`}
-                          >
-                            <div>
-                              {row.avgKeterampilan !== null
-                                ? row.avgKeterampilan
-                                : '-'}
-                            </div>
-                            <div className="font-sans text-[10px] font-normal text-slate-400">
-                              {selectedRecapMaterial
-                                ? row.avgKeterampilan !== null
-                                  ? selectedRecapMaterial.name
-                                  : 'Belum dinilai'
-                                : `${row.filledPraktikCount}/${availableMaterials.length} materi`}
-                            </div>
-                          </td>
-                          {effectiveRecapMaterialFilter === 'ALL' &&
-                            recapShowMaterials &&
-                            availableMaterials.map((mat) => {
-                              const matScore =
-                                row.perMaterialPraktik[mat.code] ?? null;
-                              const matBelow =
-                                matScore !== null && matScore < row.activeKkm;
-                              return (
-                                <td
-                                  key={mat.code}
-                                  className={`px-2.5 py-2.5 text-right font-mono tabular-nums bg-emerald-50/15 ${
-                                    matScore === null
-                                      ? 'text-slate-300'
-                                      : matBelow
-                                        ? 'font-semibold text-red-600'
-                                        : 'font-semibold text-slate-800'
-                                  }`}
-                                >
-                                  {matScore !== null ? matScore : '-'}
-                                </td>
-                              );
-                            })}
-                          <td
-                            className={`px-3 py-2.5 text-right font-mono font-bold tabular-nums ${
-                              row.avgCombined === null
-                                ? 'text-slate-400'
-                                : avgBelow
-                                  ? 'text-red-600'
-                                  : 'text-slate-900'
-                            }`}
-                          >
-                            {row.avgCombined !== null ? row.avgCombined : '-'}
-                          </td>
-                          <td className="px-3 py-2.5 text-center whitespace-nowrap">
+                          </div>
+
+                          <div className="shrink-0">
                             {row.status === 'TUNTAS' ? (
-                              <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 border border-emerald-200">
+                              <span className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-emerald-700">
                                 <CheckCircle2 className="h-3 w-3" />
                                 Tuntas ({row.activeKkm})
                               </span>
                             ) : row.status === 'BELUM_TUNTAS' ? (
-                              <span className="inline-flex items-center rounded-md bg-rose-50 px-2 py-0.5 text-[11px] font-semibold text-rose-700 border border-rose-200">
+                              <span className="inline-flex items-center rounded-md border border-rose-200 bg-rose-50 px-2 py-1 text-[11px] font-semibold text-rose-700">
                                 Remedial (&lt; {row.activeKkm})
                               </span>
                             ) : (
-                              <span className="inline-flex items-center rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-500">
+                              <span className="inline-flex items-center rounded-md bg-slate-100 px-2 py-1 text-[11px] font-medium text-slate-500">
                                 Belum Dinilai
                               </span>
                             )}
-                          </td>
-                          <td className="px-3 py-2.5 text-right whitespace-nowrap">
-                            <div className="inline-flex items-center gap-1">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setDetailStudent(row.student);
-                                  setDetailSemester(semesterFilter);
-                                  setInlineMatEditor(null);
-                                }}
-                                className="rounded-md bg-slate-900 px-2 py-1 text-[11px] font-semibold text-white hover:bg-slate-800"
-                              >
-                                Detail
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setPreviewStudent(row.student);
-                                  setPreviewSemester(semesterFilter);
-                                }}
-                                className="rounded-md border border-slate-300 px-2 py-1 text-[11px] font-semibold text-slate-800 hover:bg-slate-100"
-                              >
-                                FUT
-                              </button>
+                          </div>
+                        </div>
+
+                        {/* Stacked Vertical Score Rows */}
+                        <div className="mt-3 divide-y divide-slate-200/80 rounded-xl border border-slate-200/80 bg-slate-50/70 px-3.5">
+                          <div className="flex items-center justify-between gap-3 py-2.5">
+                            <span className="text-xs font-medium text-slate-600">
+                              Pengetahuan
+                            </span>
+                            <span
+                              className={`font-mono text-sm font-bold tabular-nums ${
+                                row.pengetahuanScore === null
+                                  ? 'text-slate-400'
+                                  : kBelow
+                                    ? 'text-red-600'
+                                    : 'text-slate-900'
+                              }`}
+                            >
+                              {row.pengetahuanScore !== null
+                                ? row.pengetahuanScore
+                                : '-'}
+                            </span>
+                          </div>
+
+                          <div className="flex items-center justify-between gap-3 py-2.5">
+                            <div className="min-w-0">
+                              <p className="text-xs font-medium text-slate-600">
+                                {selectedRecapMaterial
+                                  ? `Keterampilan (${selectedRecapMaterial.name})`
+                                  : 'Rata-Rata Keterampilan'}
+                              </p>
+                              <p className="text-[10px] text-slate-400">
+                                {selectedRecapMaterial
+                                  ? row.avgKeterampilan !== null
+                                    ? selectedRecapMaterial.name
+                                    : 'Belum dinilai'
+                                  : `${row.filledPraktikCount}/${availableMaterials.length} materi terisi`}
+                              </p>
                             </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+                            <span
+                              className={`shrink-0 font-mono text-sm font-bold tabular-nums ${
+                                row.avgKeterampilan === null
+                                  ? 'text-slate-400'
+                                  : pBelow
+                                    ? 'text-red-600'
+                                    : 'text-emerald-700'
+                              }`}
+                            >
+                              {row.avgKeterampilan !== null
+                                ? row.avgKeterampilan
+                                : '-'}
+                            </span>
+                          </div>
+
+                          {effectiveRecapMaterialFilter === 'ALL' &&
+                            recapShowMaterials && (
+                              <div className="py-2.5">
+                                <p className="mb-1.5 text-[10px] font-semibold uppercase tracking-wide text-emerald-800">
+                                  Rincian Keterampilan Per Materi
+                                </p>
+                                <div className="space-y-1">
+                                  {availableMaterials.map((mat) => {
+                                    const matScore =
+                                      row.perMaterialPraktik[mat.code] ?? null;
+                                    const matBelow =
+                                      matScore !== null &&
+                                      matScore < row.activeKkm;
+                                    return (
+                                      <div
+                                        key={mat.code}
+                                        className="flex items-center justify-between rounded-md bg-white px-2.5 py-1.5 text-[11px] border border-slate-200/70"
+                                      >
+                                        <span className="text-slate-700">
+                                          {mat.name}
+                                        </span>
+                                        <span
+                                          className={`font-mono font-bold tabular-nums ${
+                                            matScore === null
+                                              ? 'text-slate-300'
+                                              : matBelow
+                                                ? 'text-red-600'
+                                                : 'text-slate-900'
+                                          }`}
+                                        >
+                                          {matScore !== null ? matScore : '-'}
+                                        </span>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            )}
+
+                          <div className="flex items-center justify-between gap-3 py-2.5">
+                            <span className="text-xs font-bold text-slate-800">
+                              Nilai Akhir
+                            </span>
+                            <span
+                              className={`font-mono text-base font-extrabold tabular-nums ${
+                                row.avgCombined === null
+                                  ? 'text-slate-400'
+                                  : avgBelow
+                                    ? 'text-red-600'
+                                    : 'text-slate-900'
+                              }`}
+                            >
+                              {row.avgCombined !== null ? row.avgCombined : '-'}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="mt-3 grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDetailStudent(row.student);
+                              setDetailSemester(semesterFilter);
+                              setInlineMatEditor(null);
+                            }}
+                            className="rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+                          >
+                            Detail Nilai
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPreviewStudent(row.student);
+                              setPreviewSemester(semesterFilter);
+                            }}
+                            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-100"
+                          >
+                            Kartu FUT
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Desktop Table */}
+                <div className="mt-5 hidden overflow-x-auto rounded-xl border border-slate-200 md:block">
+                  <table className="w-full min-w-[760px] text-left text-xs">
+                    <thead className="bg-slate-50">
+                      <tr className="border-b border-slate-200 font-semibold text-slate-600">
+                        <th className="sticky left-0 z-10 bg-slate-50 px-3 py-3 text-center w-11">
+                          No
+                        </th>
+                        <th className="sticky left-11 z-10 bg-slate-50 px-3 py-3 min-w-[190px] border-r border-slate-200">
+                          Nama Siswa &amp; NISN
+                        </th>
+                        <th className="px-3 py-3 whitespace-nowrap">Kelas</th>
+                        <th className="px-3 py-3 text-right whitespace-nowrap">
+                          Pengetahuan
+                        </th>
+                        <th className="px-3 py-3 text-right whitespace-nowrap">
+                          {selectedRecapMaterial
+                            ? `Keterampilan (${selectedRecapMaterial.name})`
+                            : 'Rata-Rata Keterampilan'}
+                        </th>
+                        {effectiveRecapMaterialFilter === 'ALL' &&
+                          recapShowMaterials &&
+                          availableMaterials.map((mat) => (
+                            <th
+                              key={mat.code}
+                              className="px-2.5 py-3 text-right whitespace-nowrap text-[11px] font-semibold text-emerald-800 bg-emerald-50/40"
+                              title={`Nilai Keterampilan / Praktik: ${mat.name}`}
+                            >
+                              {mat.name}
+                            </th>
+                          ))}
+                        <th className="px-3 py-3 text-right whitespace-nowrap">
+                          Nilai Akhir
+                        </th>
+                        <th className="px-3 py-3 text-center whitespace-nowrap">
+                          Status (KKM)
+                        </th>
+                        <th className="px-3 py-3 text-right whitespace-nowrap">
+                          Aksi
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 bg-white">
+                      {filteredStudentRecapRows.map((row, idx) => {
+                        const kBelow =
+                          row.pengetahuanScore !== null &&
+                          row.pengetahuanScore < row.activeKkm;
+                        const pBelow =
+                          row.avgKeterampilan !== null &&
+                          row.avgKeterampilan < row.activeKkm;
+                        const avgBelow =
+                          row.avgCombined !== null &&
+                          row.avgCombined < row.activeKkm;
+
+                        return (
+                          <tr
+                            key={row.student.id}
+                            className="group hover:bg-slate-50/80"
+                          >
+                            <td className="sticky left-0 z-10 bg-white group-hover:bg-slate-50 px-3 py-2.5 text-center font-mono font-semibold text-slate-500 tabular-nums">
+                              {idx + 1}
+                            </td>
+                            <td className="sticky left-11 z-10 bg-white group-hover:bg-slate-50 px-3 py-2.5 border-r border-slate-100">
+                              <p className="font-semibold text-slate-900">
+                                {row.name}
+                              </p>
+                              <p className="font-mono text-[10px] text-slate-400">
+                                NISN {row.nis}
+                              </p>
+                            </td>
+                            <td className="px-3 py-2.5 font-semibold text-slate-700 whitespace-nowrap">
+                              {row.className}
+                            </td>
+                            <td
+                              className={`px-3 py-2.5 text-right font-mono font-semibold tabular-nums ${
+                                row.pengetahuanScore === null
+                                  ? 'text-slate-400'
+                                  : kBelow
+                                    ? 'text-red-600'
+                                    : 'text-slate-900'
+                              }`}
+                            >
+                              {row.pengetahuanScore !== null
+                                ? row.pengetahuanScore
+                                : '-'}
+                            </td>
+                            <td
+                              className={`px-3 py-2.5 text-right font-mono font-semibold tabular-nums ${
+                                row.avgKeterampilan === null
+                                  ? 'text-slate-400'
+                                  : pBelow
+                                    ? 'text-red-600'
+                                    : 'text-emerald-700'
+                              }`}
+                            >
+                              <div>
+                                {row.avgKeterampilan !== null
+                                  ? row.avgKeterampilan
+                                  : '-'}
+                              </div>
+                              <div className="font-sans text-[10px] font-normal text-slate-400">
+                                {selectedRecapMaterial
+                                  ? row.avgKeterampilan !== null
+                                    ? selectedRecapMaterial.name
+                                    : 'Belum dinilai'
+                                  : `${row.filledPraktikCount}/${availableMaterials.length} materi`}
+                              </div>
+                            </td>
+                            {effectiveRecapMaterialFilter === 'ALL' &&
+                              recapShowMaterials &&
+                              availableMaterials.map((mat) => {
+                                const matScore =
+                                  row.perMaterialPraktik[mat.code] ?? null;
+                                const matBelow =
+                                  matScore !== null && matScore < row.activeKkm;
+                                return (
+                                  <td
+                                    key={mat.code}
+                                    className={`px-2.5 py-2.5 text-right font-mono tabular-nums bg-emerald-50/15 ${
+                                      matScore === null
+                                        ? 'text-slate-300'
+                                        : matBelow
+                                          ? 'font-semibold text-red-600'
+                                          : 'font-semibold text-slate-800'
+                                    }`}
+                                  >
+                                    {matScore !== null ? matScore : '-'}
+                                  </td>
+                                );
+                              })}
+                            <td
+                              className={`px-3 py-2.5 text-right font-mono font-bold tabular-nums ${
+                                row.avgCombined === null
+                                  ? 'text-slate-400'
+                                  : avgBelow
+                                    ? 'text-red-600'
+                                    : 'text-slate-900'
+                              }`}
+                            >
+                              {row.avgCombined !== null ? row.avgCombined : '-'}
+                            </td>
+                            <td className="px-3 py-2.5 text-center whitespace-nowrap">
+                              {row.status === 'TUNTAS' ? (
+                                <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 border border-emerald-200">
+                                  <CheckCircle2 className="h-3 w-3" />
+                                  Tuntas ({row.activeKkm})
+                                </span>
+                              ) : row.status === 'BELUM_TUNTAS' ? (
+                                <span className="inline-flex items-center rounded-md bg-rose-50 px-2 py-0.5 text-[11px] font-semibold text-rose-700 border border-rose-200">
+                                  Remedial (&lt; {row.activeKkm})
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-500">
+                                  Belum Dinilai
+                                </span>
+                              )}
+                            </td>
+                            <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setDetailStudent(row.student);
+                                    setDetailSemester(semesterFilter);
+                                    setInlineMatEditor(null);
+                                  }}
+                                  className="rounded-md bg-slate-900 px-2 py-1 text-[11px] font-semibold text-white hover:bg-slate-800"
+                                >
+                                  Detail
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setPreviewStudent(row.student);
+                                    setPreviewSemester(semesterFilter);
+                                  }}
+                                  className="rounded-md border border-slate-300 px-2 py-1 text-[11px] font-semibold text-slate-800 hover:bg-slate-100"
+                                >
+                                  FUT
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </>
             )}
           </div>
         </div>
@@ -6259,13 +6462,13 @@ export function AdminDashboard({
           </div>
 
           {/* Grades Data Table + Inline Quick Entry */}
-          <div className="flex flex-col rounded-2xl border border-slate-200 bg-white p-6 lg:col-span-8">
-            <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex flex-col rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 lg:col-span-8">
+            <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-start sm:justify-between">
               <div>
                 <h2 className="font-display text-lg font-bold text-slate-900">
                   Input Cepat & Daftar Nilai PJOK ({classFilter} · {semesterFilter})
                 </h2>
-                <p className="text-xs text-slate-500 tabular-nums">
+                <p className="mt-0.5 text-xs leading-relaxed text-slate-500 tabular-nums">
                   Ketik nilai langsung di baris lalu tekan{' '}
                   <span className="font-semibold text-slate-700">Enter</span>{' '}
                   atau edit banyak siswa sekaligus lalu klik Simpan Semua ·{' '}
@@ -6278,12 +6481,12 @@ export function AdminDashboard({
                 </p>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
                 <button
                   type="button"
                   disabled={syncingAllGrades}
                   onClick={() => void handleSyncAllGrades()}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 sm:w-auto sm:py-1.5"
                 >
                   <RefreshCw
                     className={`h-3.5 w-3.5 ${syncingAllGrades ? 'animate-spin' : ''}`}
@@ -6296,11 +6499,11 @@ export function AdminDashboard({
                 </button>
 
                 {dirtyInlineCount > 0 && (
-                  <>
+                  <div className="grid grid-cols-2 gap-2 sm:flex sm:items-center">
                     <button
                       type="button"
                       onClick={() => setInlineEdits({})}
-                      className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100"
+                      className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 sm:py-1.5"
                     >
                       Batal ({dirtyInlineCount})
                     </button>
@@ -6332,7 +6535,7 @@ export function AdminDashboard({
                           Object.keys(inlineEdits)
                         );
                       }}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-emerald-700"
+                      className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-emerald-700 sm:py-1.5"
                     >
                       <Save className="h-3.5 w-3.5" />
                       <span>
@@ -6341,7 +6544,7 @@ export function AdminDashboard({
                           : `Simpan Semua (${dirtyInlineCount})`}
                       </span>
                     </button>
-                  </>
+                  </div>
                 )}
               </div>
             </div>
@@ -6355,7 +6558,7 @@ export function AdminDashboard({
                   value={gradeListSearch}
                   onChange={(e) => setGradeListSearch(e.target.value)}
                   placeholder="Cari nama siswa, NISN, atau kelas..."
-                  className="w-full rounded-lg border border-slate-300 bg-slate-50/60 py-2 pl-9 pr-3 text-xs text-slate-900 focus:border-emerald-500 focus:bg-white focus:outline-none"
+                  className="w-full rounded-lg border border-slate-300 bg-slate-50/60 py-2.5 pl-9 pr-3 text-xs text-slate-900 focus:border-emerald-500 focus:bg-white focus:outline-none sm:py-2"
                 />
               </div>
               <div className="sm:col-span-6">
@@ -6363,7 +6566,7 @@ export function AdminDashboard({
                   value={gradeListMaterialFilter}
                   onChange={(e) => setGradeListMaterialFilter(e.target.value)}
                   aria-label="Filter Materi Inti Input Cepat"
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-900"
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-xs font-semibold text-slate-900 sm:py-2"
                 >
                   <option value="ALL">
                     Semua Materi Inti (Tampilan Rekap)
@@ -6377,7 +6580,331 @@ export function AdminDashboard({
               </div>
             </div>
 
-            <div className="mt-3 max-h-[540px] overflow-y-auto">
+            {/* Mobile Vertical Card Layout */}
+            <div className="mt-4 max-h-[600px] space-y-3 overflow-y-auto pr-0.5 md:hidden">
+              <div className="flex items-center justify-between px-0.5 text-[11px] font-semibold text-slate-500">
+                <span>Daftar Siswa ({quickGradeRows.length})</span>
+                <span>Tata Letak Vertikal</span>
+              </div>
+              {quickGradeRows.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 px-4 py-8 text-center text-xs text-slate-500">
+                  Belum ada data siswa atau nilai untuk filter yang dipilih.
+                </div>
+              ) : (
+                quickGradeRows.map((row) => {
+                  const {
+                    key,
+                    student: stu,
+                    materialCode,
+                    materialName,
+                    grade: g,
+                  } = row;
+                  const draft = inlineEdits[key];
+                  const isDirty = Boolean(draft);
+                  const unifiedRowK =
+                    unifiedPengetahuanByStudentSem.get(
+                      `${stu.id}::${semesterFilter}`
+                    ) ?? null;
+                  const pStr = draft
+                    ? draft.praktik
+                    : g?.praktikScore !== null && g?.praktikScore !== undefined
+                      ? String(g.praktikScore)
+                      : '';
+                  const kStr = draft
+                    ? draft.pengetahuan
+                    : g?.pengetahuanScore !== null &&
+                        g?.pengetahuanScore !== undefined
+                      ? String(g.pengetahuanScore)
+                      : unifiedRowK !== null
+                        ? String(unifiedRowK)
+                        : '';
+
+                  const p =
+                    pStr.trim() !== '' && !Number.isNaN(Number(pStr))
+                      ? Math.max(0, Math.min(100, Math.round(Number(pStr))))
+                      : null;
+                  const k =
+                    kStr.trim() !== '' && !Number.isNaN(Number(kStr))
+                      ? Math.max(0, Math.min(100, Math.round(Number(kStr))))
+                      : null;
+                  const avg =
+                    p !== null && k !== null
+                      ? Math.round((p + k) / 2)
+                      : (p ?? k);
+                  const activeKkm = resolveEffectiveKkm({
+                    className: stu.className,
+                    semester: semesterFilter,
+                    semesterKkm,
+                    classKkm,
+                  });
+                  const pBelow = p !== null && p < activeKkm;
+                  const kBelow = k !== null && k < activeKkm;
+                  const avgBelow = avg !== null && avg < activeKkm;
+                  const hasEmpty = p === null || k === null;
+
+                  const unifiedK =
+                    unifiedPengetahuanByStudentSem.get(
+                      `${stu.id}::${semesterFilter}`
+                    ) ?? k;
+                  const unifiedKDesc = getPengetahuanDescription(unifiedK);
+
+                  const updateCellDraft = (
+                    field: 'praktik' | 'pengetahuan',
+                    val: string
+                  ) => {
+                    setInlineEdits((prev) => {
+                      const base = prev[key] ?? {
+                        praktik:
+                          g?.praktikScore !== null &&
+                          g?.praktikScore !== undefined
+                            ? String(g.praktikScore)
+                            : '',
+                        pengetahuan:
+                          g?.pengetahuanScore !== null &&
+                          g?.pengetahuanScore !== undefined
+                            ? String(g.pengetahuanScore)
+                            : unifiedRowK !== null
+                              ? String(unifiedRowK)
+                              : '',
+                      };
+                      return {
+                        ...prev,
+                        [key]: { ...base, [field]: val },
+                      };
+                    });
+                  };
+
+                  const saveCurrentRow = () => {
+                    void handleSaveBatchItems(
+                      [
+                        {
+                          studentId: stu.id,
+                          semester: semesterFilter,
+                          materialCode,
+                          praktikScore: p,
+                          pengetahuanScore: k,
+                        },
+                      ],
+                      [key]
+                    );
+                  };
+
+                  return (
+                    <div
+                      key={`mobile-${key}`}
+                      className={`rounded-2xl border p-4 shadow-xs transition-colors ${
+                        isDirty
+                          ? 'border-emerald-300 bg-emerald-50/50'
+                          : pBelow || kBelow || avgBelow
+                            ? 'border-rose-200 bg-rose-50/40'
+                            : 'border-slate-200 bg-white'
+                      }`}
+                    >
+                      {/* Identitas Siswa & Status */}
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="rounded bg-slate-900 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                              {stu.className}
+                            </span>
+                            <span className="font-mono text-[11px] text-slate-500">
+                              {stu.nis}
+                            </span>
+                          </div>
+                          <p className="mt-1.5 text-sm font-bold leading-snug text-slate-900">
+                            {stu.name}
+                          </p>
+                        </div>
+
+                        <div className="flex shrink-0 flex-col items-end gap-1">
+                          {isDirty && (
+                            <span className="rounded-md border border-emerald-300 bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+                              Perubahan Baru
+                            </span>
+                          )}
+                          {(pBelow || kBelow || avgBelow) && (
+                            <span className="rounded-md border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-bold text-rose-700">
+                              Di Bawah KKM
+                            </span>
+                          )}
+                          {hasEmpty && (
+                            <span className="rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-700">
+                              Belum Lengkap
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Materi & Deskripsi Otomatis (Vertikal) */}
+                      <div className="mt-3 rounded-xl border border-slate-200/80 bg-white/80 p-3">
+                        <p className="text-xs font-bold text-slate-900">
+                          {materialName}
+                        </p>
+                        {(p !== null ||
+                          unifiedKDesc ||
+                          g?.remedialDetail ||
+                          (g?.teacherNote &&
+                            !isAutoGeneratedGradeDescription(
+                              g.teacherNote
+                            ))) && (
+                          <div className="mt-1.5 space-y-1 text-[11px] leading-relaxed text-slate-600">
+                            {p !== null && (
+                              <p className="text-emerald-800">
+                                <span className="font-semibold">Praktik:</span>{' '}
+                                {getPraktikDescription(p, materialName)}
+                              </p>
+                            )}
+                            {unifiedKDesc && (
+                              <p className="text-slate-700">
+                                <span className="font-semibold">
+                                  Pengetahuan:
+                                </span>{' '}
+                                {unifiedKDesc}
+                              </p>
+                            )}
+                            {(g?.remedialDetail ||
+                              (g?.teacherNote &&
+                                !isAutoGeneratedGradeDescription(
+                                  g.teacherNote
+                                ))) && (
+                              <p className="text-slate-500">
+                                <span className="font-semibold">Catatan:</span>{' '}
+                                {g.remedialDetail || g.teacherNote}
+                              </p>
+                            )}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Input Nilai & Rata-Rata (Tata Letak Vertikal) */}
+                      <div className="mt-3 divide-y divide-slate-200/80 rounded-xl border border-slate-200/80 bg-slate-50/80 px-3.5">
+                        <label className="flex items-center justify-between gap-3 py-2.5">
+                          <div>
+                            <span className="block text-xs font-semibold text-slate-700">
+                              Nilai Praktik
+                            </span>
+                            <span className="text-[10px] text-slate-400">
+                              Skala 0–100
+                            </span>
+                          </div>
+                          <input
+                            type="number"
+                            min={0}
+                            max={100}
+                            value={pStr}
+                            placeholder="-"
+                            aria-label={`Nilai praktik mobile ${stu.name}`}
+                            onChange={(e) =>
+                              updateCellDraft('praktik', e.target.value)
+                            }
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                saveCurrentRow();
+                              }
+                            }}
+                            className={`w-24 rounded-lg border px-3 py-2 text-right font-mono text-sm tabular-nums focus:border-emerald-500 focus:outline-none ${
+                              pBelow
+                                ? 'border-red-300 bg-white font-bold text-red-600'
+                                : 'border-slate-300 bg-white font-semibold text-emerald-700'
+                            }`}
+                          />
+                        </label>
+
+                        <label className="flex items-center justify-between gap-3 py-2.5">
+                          <div>
+                            <span className="block text-xs font-semibold text-slate-700">
+                              Nilai Pengetahuan
+                            </span>
+                            <span className="text-[10px] text-slate-400">
+                              Skala 0–100
+                            </span>
+                          </div>
+                          <input
+                            type="number"
+                            min={0}
+                            max={100}
+                            value={kStr}
+                            placeholder="-"
+                            aria-label={`Nilai pengetahuan mobile ${stu.name}`}
+                            onChange={(e) =>
+                              updateCellDraft('pengetahuan', e.target.value)
+                            }
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                saveCurrentRow();
+                              }
+                            }}
+                            className={`w-24 rounded-lg border px-3 py-2 text-right font-mono text-sm tabular-nums focus:border-emerald-500 focus:outline-none ${
+                              kBelow
+                                ? 'border-red-300 bg-white font-bold text-red-600'
+                                : 'border-slate-300 bg-white font-semibold text-slate-900'
+                            }`}
+                          />
+                        </label>
+
+                        <div className="flex items-center justify-between gap-3 py-2.5">
+                          <span className="text-xs font-bold text-slate-800">
+                            Rata-Rata (KKM {activeKkm})
+                          </span>
+                          <span
+                            className={`font-mono text-base font-extrabold tabular-nums ${
+                              avg === null
+                                ? 'italic text-slate-400'
+                                : avgBelow
+                                  ? 'text-red-600'
+                                  : 'text-emerald-700'
+                            }`}
+                          >
+                            {avg !== null ? avg : '-'}
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Aksi Baris */}
+                      <div className="mt-3 flex flex-wrap items-center gap-2">
+                        {isDirty && (
+                          <button
+                            type="button"
+                            onClick={saveCurrentRow}
+                            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+                          >
+                            <Save className="h-3.5 w-3.5" />
+                            <span>Simpan</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setGradeStudentId(stu.id);
+                            setGradeMaterial(materialCode);
+                          }}
+                          className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                          <span>Edit Detail</span>
+                        </button>
+                        {g && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteGrade(g.id)}
+                            aria-label="Hapus nilai"
+                            className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            <span>Hapus</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {/* Desktop Table Layout */}
+            <div className="mt-3 hidden max-h-[540px] overflow-y-auto md:block">
               <table className="w-full text-left text-xs">
                 <thead className="sticky top-0 z-10 bg-white">
                   <tr className="border-b border-slate-200 font-semibold text-slate-500">
@@ -6675,10 +7202,10 @@ export function AdminDashboard({
                   {followUpIssues.slice(0, 40).map((item) => (
                     <div
                       key={`${item.student.id}-${item.materialCode}`}
-                      className="flex flex-wrap items-center justify-between gap-3 py-2.5 text-xs"
+                      className="flex flex-col items-stretch justify-between gap-2.5 py-3 text-xs sm:flex-row sm:flex-wrap sm:items-center sm:gap-3 sm:py-2.5"
                     >
                       <div className="min-w-0 flex-1">
-                        <p className="font-semibold text-slate-900">
+                        <p className="font-semibold text-slate-900 leading-snug">
                           {item.student.name}{' '}
                           <span className="font-mono text-[11px] font-normal text-slate-500">
                             ({item.student.className})
@@ -6698,7 +7225,7 @@ export function AdminDashboard({
                               : 'Nilai Kosong'}
                           </span>
                         </p>
-                        <p className="mt-0.5 text-[11px] text-slate-600 truncate">
+                        <p className="mt-1 text-[11px] text-slate-600 line-clamp-2 sm:mt-0.5 sm:truncate">
                           {item.remedialDetail || item.note}
                         </p>
                       </div>
@@ -6722,7 +7249,7 @@ export function AdminDashboard({
                             remedialDetail: item.remedialDetail || '',
                           });
                         }}
-                        className="rounded-lg border border-slate-300 px-2.5 py-1 text-[11px] font-semibold text-slate-800 hover:bg-slate-100 whitespace-nowrap shrink-0"
+                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-center text-[11px] font-semibold text-slate-800 hover:bg-slate-100 whitespace-nowrap shrink-0 sm:w-auto sm:px-2.5 sm:py-1"
                       >
                         Tambah Detail / Nilai
                       </button>
@@ -10849,7 +11376,7 @@ export function AdminDashboard({
 
               {/* Student LMS Points Progress Table (Real-Time + Per-Class Filter + Per-Module Reset) */}
               {(() => {
-                const filteredLmsStudents = students
+                const baseLmsStudents = students
                   .filter((s) => {
                     if (
                       lmsClassFilter !== 'Semua Kelas' &&
@@ -10874,6 +11401,27 @@ export function AdminDashboard({
                     progressByMod: studentLmsProgress[s.id] ?? {},
                   }));
 
+                const isLmsCompleted = (item: (typeof baseLmsStudents)[number]) =>
+                  item.summary.totalPoints > 0 ||
+                  item.summary.completedLk1Count > 0 ||
+                  item.summary.completedLk2Count > 0;
+
+                const completedLmsCount =
+                  baseLmsStudents.filter(isLmsCompleted).length;
+                const zeroPointsLmsCount = baseLmsStudents.filter(
+                  (item) => item.summary.totalPoints === 0
+                ).length;
+
+                const filteredLmsStudents = baseLmsStudents.filter((item) => {
+                  if (lmsPointsStatusFilter === 'COMPLETED') {
+                    return isLmsCompleted(item);
+                  }
+                  if (lmsPointsStatusFilter === 'ZERO') {
+                    return item.summary.totalPoints === 0;
+                  }
+                  return true;
+                });
+
                 const avgFilteredPoints =
                   filteredLmsStudents.length > 0
                     ? Math.round(
@@ -10889,8 +11437,183 @@ export function AdminDashboard({
                     item.summary.completedLk2Count >= item.summary.totalModules
                 ).length;
 
+                const renderExpandedStudentModules = (
+                  s: (typeof baseLmsStudents)[number]['student'],
+                  progressByMod: (typeof baseLmsStudents)[number]['progressByMod'],
+                  hasAnyProgress: boolean,
+                  allResetConfirmKey: string
+                ) => (
+                  <div className="rounded-xl border border-slate-200 bg-white p-3 sm:p-3.5">
+                    <div className="flex flex-col gap-2 border-b border-slate-100 pb-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+                      <div>
+                        <p className="text-xs font-bold text-slate-900">
+                          Rincian Modul LMS · {s.name} ({s.className})
+                        </p>
+                        <p className="mt-0.5 text-[11px] leading-relaxed text-slate-500">
+                          Reset per modul mengembalikan LK 1 & LK 2 modul tersebut ke kondisi belum dikerjakan dan mengurangi poin siswa.
+                        </p>
+                      </div>
+
+                      {hasAnyProgress &&
+                        (confirmResetLmsKey === allResetConfirmKey ? (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={resettingLmsKey === allResetConfirmKey}
+                              onClick={() =>
+                                void handleResetStudentLmsModule(s.id, 'ALL')
+                              }
+                              className="rounded-lg bg-red-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-red-700 disabled:opacity-60 whitespace-nowrap"
+                            >
+                              {resettingLmsKey === allResetConfirmKey
+                                ? 'Mereset...'
+                                : 'Ya, Reset Semua Modul'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmResetLmsKey(null)}
+                              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-600 hover:bg-slate-50 whitespace-nowrap"
+                            >
+                              Batal
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setConfirmResetLmsKey(allResetConfirmKey)
+                            }
+                            className="inline-flex self-start items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-[11px] font-semibold text-red-700 hover:bg-red-100 whitespace-nowrap shrink-0 sm:self-auto"
+                          >
+                            <RotateCcw className="h-3 w-3" />
+                            <span>Reset Semua Modul</span>
+                          </button>
+                        ))}
+                    </div>
+
+                    <div className="mt-2.5 space-y-2">
+                      {lmsModules.map((mod) => {
+                        const prog = progressByMod[mod.id];
+                        const lk1Done = Boolean(prog?.lk1Completed);
+                        const lk2Done = Boolean(prog?.lk2Completed);
+                        const modHasProgress = lk1Done || lk2Done;
+                        const modPoints =
+                          (lk1Done ? prog?.lk1PointsEarned || 0 : 0) +
+                          (lk2Done ? prog?.lk2PointsEarned || 0 : 0);
+                        const modKey = `${s.id}::${mod.id}`;
+                        const isConfirming = confirmResetLmsKey === modKey;
+                        const isResetting = resettingLmsKey === modKey;
+
+                        return (
+                          <div
+                            key={mod.id}
+                            className="flex flex-col gap-2 rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
+                                  #{mod.order}
+                                </span>
+                                <span className="text-xs font-semibold text-slate-900">
+                                  {mod.title}
+                                </span>
+                                {!mod.isPublished && (
+                                  <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                                    Tersembunyi
+                                  </span>
+                                )}
+                              </div>
+                              <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[11px] tabular-nums">
+                                <span
+                                  className={
+                                    lk1Done
+                                      ? 'font-semibold text-emerald-700'
+                                      : 'text-slate-400'
+                                  }
+                                >
+                                  LK 1:{' '}
+                                  {lk1Done
+                                    ? `Selesai (+${prog?.lk1PointsEarned || 0})`
+                                    : 'Belum'}
+                                </span>
+                                <span className="hidden text-slate-300 sm:inline">
+                                  ·
+                                </span>
+                                <span
+                                  className={
+                                    lk2Done
+                                      ? 'font-semibold text-emerald-700'
+                                      : 'text-slate-400'
+                                  }
+                                >
+                                  LK 2:{' '}
+                                  {lk2Done
+                                    ? `Skor ${prog?.lk2Score ?? 0} (${prog?.lk2CorrectCount ?? 0}/${prog?.lk2TotalQuestions ?? 0}) · +${prog?.lk2PointsEarned || 0}`
+                                    : lk1Done
+                                      ? 'Belum dikerjakan'
+                                      : 'Terkunci'}
+                                </span>
+                                <span className="hidden text-slate-300 sm:inline">
+                                  ·
+                                </span>
+                                <span className="font-bold text-amber-700">
+                                  Total: {modPoints} Poin
+                                </span>
+                              </div>
+                            </div>
+
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              {!modHasProgress ? (
+                                <span className="rounded border border-slate-200 bg-white px-2 py-1 text-[10px] font-medium text-slate-400">
+                                  Belum Ada Hasil
+                                </span>
+                              ) : isConfirming ? (
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    disabled={isResetting}
+                                    onClick={() =>
+                                      void handleResetStudentLmsModule(
+                                        s.id,
+                                        mod.id
+                                      )
+                                    }
+                                    className="rounded-lg bg-red-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-red-700 disabled:opacity-60 whitespace-nowrap"
+                                  >
+                                    {isResetting
+                                      ? 'Mereset...'
+                                      : 'Konfirmasi Reset'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmResetLmsKey(null)}
+                                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-600 hover:bg-slate-50 whitespace-nowrap"
+                                  >
+                                    Batal
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setConfirmResetLmsKey(modKey)
+                                  }
+                                  className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-red-700 hover:bg-red-50 whitespace-nowrap"
+                                >
+                                  <RotateCcw className="h-3 w-3" />
+                                  <span>Reset Modul</span>
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+
                 return (
-                  <div className="flex min-h-[960px] flex-col rounded-2xl border border-slate-200 bg-white p-6">
+                  <div className="flex flex-col rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 lg:min-h-[960px]">
                     <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
                       <div>
                         <div className="flex flex-wrap items-center gap-2">
@@ -10901,17 +11624,17 @@ export function AdminDashboard({
                             Real-Time{lmsRecapLastSyncedAt ? ` · ${getLocalTimeStr(lmsRecapLastSyncedAt)}` : ''}
                           </span>
                         </div>
-                        <p className="mt-0.5 text-xs text-slate-500">
-                          Pantau perolehan poin LK 1 & LK 2 secara real-time, filter per kelas, dan reset hasil per modul.
+                        <p className="mt-0.5 text-xs leading-relaxed text-slate-500">
+                          Pantau perolehan poin LK 1 & LK 2 secara real-time, filter per kelas, status pengerjaan poin LMS, dan reset hasil per modul.
                         </p>
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-2">
+                      <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
                         <select
                           value={lmsClassFilter}
                           onChange={(e) => setLmsClassFilter(e.target.value)}
                           aria-label="Filter kelas rekap poin LMS"
-                          className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800 focus:border-emerald-600 focus:outline-none"
+                          className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-semibold text-slate-800 focus:border-emerald-600 focus:outline-none sm:w-auto sm:py-1.5"
                         >
                           <option value="Semua Kelas">Semua Kelas</option>
                           {activeClasses.map((cls) => (
@@ -10922,13 +11645,13 @@ export function AdminDashboard({
                         </select>
 
                         <div className="relative">
-                          <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
+                          <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-400 sm:top-2" />
                           <input
                             type="text"
                             value={lmsStudentSearch}
                             onChange={(e) => setLmsStudentSearch(e.target.value)}
                             placeholder="Cari nama / NISN..."
-                            className="w-full rounded-lg border border-slate-300 pl-8 pr-3 py-1.5 text-xs sm:w-44"
+                            className="w-full rounded-lg border border-slate-300 py-2 pl-8 pr-3 text-xs sm:w-44 sm:py-1.5"
                           />
                         </div>
 
@@ -10937,7 +11660,7 @@ export function AdminDashboard({
                           onClick={() => void handleRefreshLmsRecapNow()}
                           disabled={lmsRecapRefreshing}
                           title="Sinkronkan ulang rekap poin LMS sekarang"
-                          className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+                          className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60 whitespace-nowrap shrink-0 sm:py-1.5"
                         >
                           <RefreshCw
                             className={`h-3.5 w-3.5 ${lmsRecapRefreshing ? 'animate-spin' : ''}`}
@@ -10956,13 +11679,19 @@ export function AdminDashboard({
                               studentLmsProgress,
                               classFilter: lmsClassFilter,
                             });
+                            const pointsFilterLabel =
+                              lmsPointsStatusFilter === 'COMPLETED'
+                                ? ' · Sudah Mengerjakan'
+                                : lmsPointsStatusFilter === 'ZERO'
+                                  ? ' · Poin Masih 0'
+                                  : '';
                             setFeedbackBanner({
                               type: 'success',
-                              text: `Hasil LMS (${filteredLmsStudents.length} siswa · ${lmsClassFilter}) berhasil diexport ke Excel (.xlsx).`,
+                              text: `Hasil LMS (${filteredLmsStudents.length} siswa · ${lmsClassFilter}${pointsFilterLabel}) berhasil diexport ke Excel (.xlsx).`,
                             });
                           }}
                           title="Export hasil perolehan poin & rincian LK LMS ke file Excel (.xlsx)"
-                          className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                          className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700 whitespace-nowrap shrink-0 sm:py-1.5"
                         >
                           <FileSpreadsheet className="h-3.5 w-3.5" />
                           <span>Export Excel</span>
@@ -10970,36 +11699,201 @@ export function AdminDashboard({
                       </div>
                     </div>
 
+                    {/* Filter Status Poin LMS (Sudah Mengerjakan / Poin Masih 0) */}
+                    <div className="mt-3 flex flex-col gap-1.5 sm:flex-row sm:flex-wrap sm:items-center sm:gap-2">
+                      <span className="text-[11px] font-semibold text-slate-500">
+                        Filter Poin LMS:
+                      </span>
+                      <div className="flex flex-wrap gap-1.5 sm:items-center sm:gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setLmsPointsStatusFilter('ALL')}
+                          className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 sm:px-3 ${
+                            lmsPointsStatusFilter === 'ALL'
+                              ? 'border-slate-900 bg-slate-900 text-white'
+                              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          Semua ({baseLmsStudents.length})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setLmsPointsStatusFilter('COMPLETED')}
+                          className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 sm:px-3 ${
+                            lmsPointsStatusFilter === 'COMPLETED'
+                              ? 'border-emerald-600 bg-emerald-600 text-white'
+                              : 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                          }`}
+                        >
+                          Sudah Mengerjakan ({completedLmsCount})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setLmsPointsStatusFilter('ZERO')}
+                          className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 sm:px-3 ${
+                            lmsPointsStatusFilter === 'ZERO'
+                              ? 'border-amber-600 bg-amber-600 text-white'
+                              : 'border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                          }`}
+                        >
+                          Poin Masih 0 ({zeroPointsLmsCount})
+                        </button>
+                      </div>
+                    </div>
+
                     {/* Summary Strip for Current Class Filter */}
-                    <div className="mt-4 grid grid-cols-3 gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3 text-xs">
-                      <div>
-                        <p className="text-[11px] text-slate-500">
+                    <div className="mt-3 grid grid-cols-3 gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 text-xs sm:gap-3 sm:p-3">
+                      <div className="min-w-0 rounded-lg border border-slate-200/70 bg-white p-2 sm:border-0 sm:bg-transparent sm:p-0">
+                        <p className="text-[10px] leading-tight text-slate-500 sm:text-[11px]">
                           Siswa Ditampilkan
                         </p>
-                        <p className="mt-0.5 font-mono text-sm font-bold text-slate-900 tabular-nums">
+                        <p className="mt-1 font-mono text-xs font-bold text-slate-900 tabular-nums sm:mt-0.5 sm:text-sm">
                           {filteredLmsStudents.length} Siswa
                         </p>
                       </div>
-                      <div>
-                        <p className="text-[11px] text-slate-500">
-                          Rata-Rata Poin LMS
+                      <div className="min-w-0 rounded-lg border border-slate-200/70 bg-white p-2 sm:border-0 sm:bg-transparent sm:p-0">
+                        <p className="text-[10px] leading-tight text-slate-500 sm:text-[11px]">
+                          Rata-Rata Poin
                         </p>
-                        <p className="mt-0.5 font-mono text-sm font-bold text-amber-700 tabular-nums">
+                        <p className="mt-1 font-mono text-xs font-bold text-amber-700 tabular-nums sm:mt-0.5 sm:text-sm">
                           {avgFilteredPoints} Poin
                         </p>
                       </div>
-                      <div>
-                        <p className="text-[11px] text-slate-500">
-                          Tuntas Semua LK 2
+                      <div className="min-w-0 rounded-lg border border-slate-200/70 bg-white p-2 sm:border-0 sm:bg-transparent sm:p-0">
+                        <p className="text-[10px] leading-tight text-slate-500 sm:text-[11px]">
+                          Tuntas LK 2
                         </p>
-                        <p className="mt-0.5 font-mono text-sm font-bold text-emerald-700 tabular-nums">
+                        <p className="mt-1 font-mono text-xs font-bold text-emerald-700 tabular-nums sm:mt-0.5 sm:text-sm">
                           {fullyCompletedCount} / {filteredLmsStudents.length}
                         </p>
                       </div>
                     </div>
 
-                    <div className="mt-4 flex-1 min-h-[740px] max-h-[1100px] overflow-y-auto overflow-x-auto">
-                      <table className="w-full text-left text-xs">
+                    <div className="mt-4 flex-1 max-h-[680px] overflow-y-auto md:min-h-[740px] md:max-h-[1100px] md:overflow-x-auto">
+                      {/* Mobile Card List (HP Friendly, no horizontal scroll) */}
+                      <div className="space-y-2.5 md:hidden">
+                        {filteredLmsStudents.length === 0 ? (
+                          <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 p-6 text-center text-xs text-slate-500">
+                            Tidak ada siswa yang sesuai dengan filter kelas, status poin LMS, atau pencarian.
+                          </div>
+                        ) : (
+                          filteredLmsStudents.map(
+                            ({ student: s, summary, progressByMod }) => {
+                              const isExpanded = expandedLmsStudentId === s.id;
+                              const hasAnyProgress = lmsModules.some((mod) => {
+                                const p = progressByMod[mod.id];
+                                return Boolean(
+                                  p?.lk1Completed || p?.lk2Completed
+                                );
+                              });
+                              const allResetConfirmKey = `${s.id}::ALL`;
+
+                              return (
+                                <div
+                                  key={s.id}
+                                  className={`rounded-xl border p-3.5 transition-colors ${
+                                    isExpanded
+                                      ? 'border-emerald-300 bg-emerald-50/35'
+                                      : 'border-slate-200 bg-white'
+                                  }`}
+                                >
+                                  <div className="flex items-start justify-between gap-2.5">
+                                    <div className="min-w-0 flex-1">
+                                      <p className="text-sm font-bold leading-snug text-slate-900">
+                                        {s.name}
+                                      </p>
+                                      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                                        <span className="rounded bg-slate-100 px-1.5 py-0.5 font-semibold text-slate-700">
+                                          {s.className}
+                                        </span>
+                                        <span className="font-mono">
+                                          NISN {s.nis}
+                                        </span>
+                                      </div>
+                                    </div>
+
+                                    <div
+                                      className={`shrink-0 rounded-lg border px-2.5 py-1 text-right ${
+                                        summary.totalPoints > 0
+                                          ? 'border-amber-200 bg-amber-50'
+                                          : 'border-slate-200 bg-slate-50'
+                                      }`}
+                                    >
+                                      <p
+                                        className={`font-mono text-xs font-bold tabular-nums ${
+                                          summary.totalPoints > 0
+                                            ? 'text-amber-700'
+                                            : 'text-slate-500'
+                                        }`}
+                                      >
+                                        {summary.totalPoints} / {summary.maxPoints}
+                                      </p>
+                                      <p className="text-[10px] font-medium text-slate-500">
+                                        Poin LMS
+                                      </p>
+                                    </div>
+                                  </div>
+
+                                  <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-slate-100 pt-2.5">
+                                    <div className="flex items-center gap-3 font-mono text-[11px] tabular-nums text-slate-700">
+                                      <span>
+                                        LK 1:{' '}
+                                        <strong className="text-slate-900">
+                                          {summary.completedLk1Count}/
+                                          {summary.totalModules}
+                                        </strong>
+                                      </span>
+                                      <span>
+                                        LK 2:{' '}
+                                        <strong className="text-slate-900">
+                                          {summary.completedLk2Count}/
+                                          {summary.totalModules}
+                                        </strong>
+                                      </span>
+                                    </div>
+
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setExpandedLmsStudentId((prev) =>
+                                          prev === s.id ? null : s.id
+                                        );
+                                        setConfirmResetLmsKey(null);
+                                      }}
+                                      className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                                        isExpanded
+                                          ? 'border-emerald-300 bg-emerald-100 text-emerald-900'
+                                          : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                                      }`}
+                                    >
+                                      <span>Detail & Reset</span>
+                                      {isExpanded ? (
+                                        <ChevronUp className="h-3.5 w-3.5" />
+                                      ) : (
+                                        <ChevronDown className="h-3.5 w-3.5" />
+                                      )}
+                                    </button>
+                                  </div>
+
+                                  {isExpanded && (
+                                    <div className="mt-3 border-t border-slate-200/80 pt-3">
+                                      {renderExpandedStudentModules(
+                                        s,
+                                        progressByMod,
+                                        hasAnyProgress,
+                                        allResetConfirmKey
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            }
+                          )
+                        )}
+                      </div>
+
+                      {/* Desktop Table */}
+                      <table className="hidden w-full text-left text-xs md:table">
                         <thead>
                           <tr className="border-b border-slate-200 text-slate-500">
                             <th className="py-2 pr-3">Nama Siswa</th>
@@ -11017,7 +11911,7 @@ export function AdminDashboard({
                                 colSpan={6}
                                 className="py-6 text-center text-xs text-slate-500"
                               >
-                                Tidak ada siswa yang sesuai dengan filter kelas atau pencarian.
+                                Tidak ada siswa yang sesuai dengan filter kelas, status poin LMS, atau pencarian.
                               </td>
                             </tr>
                           ) : (
@@ -11088,202 +11982,12 @@ export function AdminDashboard({
                                           colSpan={6}
                                           className="bg-slate-50/90 px-3 py-3"
                                         >
-                                          <div className="rounded-xl border border-slate-200 bg-white p-3.5">
-                                            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
-                                              <div>
-                                                <p className="text-xs font-bold text-slate-900">
-                                                  Rincian Modul LMS · {s.name} ({s.className})
-                                                </p>
-                                                <p className="text-[11px] text-slate-500">
-                                                  Reset per modul mengembalikan LK 1 & LK 2 modul tersebut ke kondisi belum dikerjakan dan mengurangi poin siswa.
-                                                </p>
-                                              </div>
-
-                                              {hasAnyProgress &&
-                                                (confirmResetLmsKey ===
-                                                allResetConfirmKey ? (
-                                                  <div className="flex items-center gap-1.5">
-                                                    <button
-                                                      type="button"
-                                                      disabled={
-                                                        resettingLmsKey ===
-                                                        allResetConfirmKey
-                                                      }
-                                                      onClick={() =>
-                                                        void handleResetStudentLmsModule(
-                                                          s.id,
-                                                          'ALL'
-                                                        )
-                                                      }
-                                                      className="rounded-lg bg-red-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-red-700 disabled:opacity-60"
-                                                    >
-                                                      {resettingLmsKey ===
-                                                      allResetConfirmKey
-                                                        ? 'Mereset...'
-                                                        : 'Ya, Reset Semua Modul'}
-                                                    </button>
-                                                    <button
-                                                      type="button"
-                                                      onClick={() =>
-                                                        setConfirmResetLmsKey(null)
-                                                      }
-                                                      className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-50"
-                                                    >
-                                                      Batal
-                                                    </button>
-                                                  </div>
-                                                ) : (
-                                                  <button
-                                                    type="button"
-                                                    onClick={() =>
-                                                      setConfirmResetLmsKey(
-                                                        allResetConfirmKey
-                                                      )
-                                                    }
-                                                    className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1 text-[11px] font-semibold text-red-700 hover:bg-red-100"
-                                                  >
-                                                    <RotateCcw className="h-3 w-3" />
-                                                    <span>Reset Semua Modul</span>
-                                                  </button>
-                                                ))}
-                                            </div>
-
-                                            <div className="mt-2.5 space-y-2">
-                                              {lmsModules.map((mod) => {
-                                                const prog = progressByMod[mod.id];
-                                                const lk1Done = Boolean(
-                                                  prog?.lk1Completed
-                                                );
-                                                const lk2Done = Boolean(
-                                                  prog?.lk2Completed
-                                                );
-                                                const modHasProgress =
-                                                  lk1Done || lk2Done;
-                                                const modPoints =
-                                                  (lk1Done
-                                                    ? prog?.lk1PointsEarned || 0
-                                                    : 0) +
-                                                  (lk2Done
-                                                    ? prog?.lk2PointsEarned || 0
-                                                    : 0);
-                                                const modKey = `${s.id}::${mod.id}`;
-                                                const isConfirming =
-                                                  confirmResetLmsKey === modKey;
-                                                const isResetting =
-                                                  resettingLmsKey === modKey;
-
-                                                return (
-                                                  <div
-                                                    key={mod.id}
-                                                    className="flex flex-col gap-2 rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2 sm:flex-row sm:items-center sm:justify-between"
-                                                  >
-                                                    <div className="min-w-0 flex-1">
-                                                      <div className="flex flex-wrap items-center gap-1.5">
-                                                        <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
-                                                          #{mod.order}
-                                                        </span>
-                                                        <span className="truncate text-xs font-semibold text-slate-900">
-                                                          {mod.title}
-                                                        </span>
-                                                        {!mod.isPublished && (
-                                                          <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
-                                                            Tersembunyi
-                                                          </span>
-                                                        )}
-                                                      </div>
-                                                      <div className="mt-1 flex flex-wrap items-center gap-2 font-mono text-[11px] tabular-nums">
-                                                        <span
-                                                          className={
-                                                            lk1Done
-                                                              ? 'font-semibold text-emerald-700'
-                                                              : 'text-slate-400'
-                                                          }
-                                                        >
-                                                          LK 1:{' '}
-                                                          {lk1Done
-                                                            ? `Selesai (+${prog?.lk1PointsEarned || 0})`
-                                                            : 'Belum'}
-                                                        </span>
-                                                        <span className="text-slate-300">
-                                                          ·
-                                                        </span>
-                                                        <span
-                                                          className={
-                                                            lk2Done
-                                                              ? 'font-semibold text-emerald-700'
-                                                              : 'text-slate-400'
-                                                          }
-                                                        >
-                                                          LK 2:{' '}
-                                                          {lk2Done
-                                                            ? `Skor ${prog?.lk2Score ?? 0} (${prog?.lk2CorrectCount ?? 0}/${prog?.lk2TotalQuestions ?? 0}) · +${prog?.lk2PointsEarned || 0}`
-                                                            : lk1Done
-                                                              ? 'Belum dikerjakan'
-                                                              : 'Terkunci'}
-                                                        </span>
-                                                        <span className="text-slate-300">
-                                                          ·
-                                                        </span>
-                                                        <span className="font-bold text-amber-700">
-                                                          Total: {modPoints} Poin
-                                                        </span>
-                                                      </div>
-                                                    </div>
-
-                                                    <div className="flex shrink-0 items-center gap-1.5">
-                                                      {!modHasProgress ? (
-                                                        <span className="rounded border border-slate-200 bg-white px-2 py-1 text-[10px] font-medium text-slate-400">
-                                                          Belum Ada Hasil
-                                                        </span>
-                                                      ) : isConfirming ? (
-                                                        <div className="flex items-center gap-1">
-                                                          <button
-                                                            type="button"
-                                                            disabled={isResetting}
-                                                            onClick={() =>
-                                                              void handleResetStudentLmsModule(
-                                                                s.id,
-                                                                mod.id
-                                                              )
-                                                            }
-                                                            className="rounded-lg bg-red-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-red-700 disabled:opacity-60"
-                                                          >
-                                                            {isResetting
-                                                              ? 'Mereset...'
-                                                              : 'Konfirmasi Reset'}
-                                                          </button>
-                                                          <button
-                                                            type="button"
-                                                            onClick={() =>
-                                                              setConfirmResetLmsKey(
-                                                                null
-                                                              )
-                                                            }
-                                                            className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-50"
-                                                          >
-                                                            Batal
-                                                          </button>
-                                                        </div>
-                                                      ) : (
-                                                        <button
-                                                          type="button"
-                                                          onClick={() =>
-                                                            setConfirmResetLmsKey(
-                                                              modKey
-                                                            )
-                                                          }
-                                                          className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-red-700 hover:bg-red-50"
-                                                        >
-                                                          <RotateCcw className="h-3 w-3" />
-                                                          <span>Reset Modul</span>
-                                                        </button>
-                                                      )}
-                                                    </div>
-                                                  </div>
-                                                );
-                                              })}
-                                            </div>
-                                          </div>
+                                          {renderExpandedStudentModules(
+                                            s,
+                                            progressByMod,
+                                            hasAnyProgress,
+                                            allResetConfirmKey
+                                          )}
                                         </td>
                                       </tr>
                                     )}
