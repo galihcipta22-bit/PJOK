@@ -184,6 +184,7 @@ export interface DefaultSnapshotInfo {
   updatedAt: string;
   gradesCount: number;
   studentsCount: number;
+  attendanceCount?: number;
   source?: 'import' | 'manual' | 'cloud';
 }
 

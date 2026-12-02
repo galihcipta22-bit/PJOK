@@ -4165,10 +4165,29 @@ export async function loadAdminDashboardFromCloud(
   }
 
   let effectiveBaseAttendance = attendance;
-  if (fallbackPayload && fallbackPayload.attendance.length > 0) {
+  if (fallbackPayload) {
+    const parseAttMs = (a: AttendanceRecord): number => {
+      const normTime = (a.time || '00:00:00').replace(/\./g, ':');
+      return a.date ? Date.parse(`${a.date}T${normTime}`) || 0 : 0;
+    };
+    const localResetMap = fallbackPayload.attendanceUpdatedAtByStudent ?? {};
+    const getLocalResetMs = (sid: string): number =>
+      Math.max(
+        localResetMap.ALL ? Date.parse(localResetMap.ALL) || 0 : 0,
+        localResetMap[sid] ? Date.parse(localResetMap[sid]) || 0 : 0
+      );
+
     const attMap = new Map<string, AttendanceRecord>();
-    attendance.forEach((a) => attMap.set(`${a.studentId}::${a.date}`, a));
-    let localAttAdded = false;
+    let localAttChanged = false;
+    attendance.forEach((a) => {
+      const resetMs = getLocalResetMs(a.studentId);
+      if (resetMs > parseAttMs(a)) {
+        localAttChanged = true;
+        return;
+      }
+      attMap.set(`${a.studentId}::${a.date}`, a);
+    });
+
     for (const localA of fallbackPayload.attendance) {
       const resolvedStudentId = resolveCloudStudentId(localA.studentId);
       if (!cloudStuById.has(resolvedStudentId)) continue;
@@ -4183,10 +4202,10 @@ export async function loadAdminDashboardFromCloud(
         `${candidateA.date} ${candidateA.time}` > `${cloudA.date} ${cloudA.time}`
       ) {
         attMap.set(key, candidateA);
-        localAttAdded = true;
+        localAttChanged = true;
       }
     }
-    if (localAttAdded) {
+    if (localAttChanged) {
       effectiveBaseAttendance = Array.from(attMap.values()).sort((a, b) =>
         `${b.date} ${b.time}`.localeCompare(`${a.date} ${a.time}`)
       );

@@ -87,6 +87,7 @@ interface DefaultSnapshotFile {
     updatedAt: string;
     gradesCount: number;
     studentsCount: number;
+    attendanceCount?: number;
     source: 'import' | 'manual' | 'cloud';
   };
   data: DatabaseState;
@@ -139,6 +140,9 @@ function readDefaultSnapshotFileSafe(): DefaultSnapshotFile | null {
         gradesCount: Number(parsed.meta?.gradesCount ?? parsed.data.grades.length),
         studentsCount: Number(
           parsed.meta?.studentsCount ?? parsed.data.students.length
+        ),
+        attendanceCount: Number(
+          parsed.meta?.attendanceCount ?? parsed.data.attendance.length
         ),
         source:
           parsed.meta?.source === 'manual' || parsed.meta?.source === 'cloud'
@@ -886,6 +890,7 @@ export function getDefaultSnapshotInfo(): DefaultSnapshotInfo {
       updatedAt: '',
       gradesCount: 0,
       studentsCount: 0,
+      attendanceCount: 0,
     };
   }
   return {
@@ -893,6 +898,8 @@ export function getDefaultSnapshotInfo(): DefaultSnapshotInfo {
     updatedAt: snap.meta.updatedAt,
     gradesCount: snap.meta.gradesCount,
     studentsCount: snap.meta.studentsCount,
+    attendanceCount:
+      snap.meta.attendanceCount ?? snap.data.attendance?.length ?? 0,
     source: snap.meta.source,
   };
 }
@@ -912,6 +919,7 @@ export function saveCustomDefaultSnapshot(
       updatedAt: nowIso,
       gradesCount: cloned.grades.length,
       studentsCount: cloned.students.length,
+      attendanceCount: cloned.attendance.length,
       source,
     },
     data: cloned,
@@ -922,6 +930,44 @@ export function saveCustomDefaultSnapshot(
   return {
     exists: true,
     ...snapshot.meta,
+  };
+}
+
+export function restoreAttendanceFromDefaultSnapshot(): {
+  found: boolean;
+  restoredCount: number;
+  updatedAt: string;
+  attendance: AttendanceRecord[];
+} {
+  const snap = readDefaultSnapshotFileSafe();
+  if (!snap) {
+    return {
+      found: false,
+      restoredCount: 0,
+      updatedAt: '',
+      attendance: [],
+    };
+  }
+  const existing = getDb();
+  const validStudentIds = new Set(existing.students.map((s) => s.id));
+  const rawRestored = Array.isArray(snap.data.attendance)
+    ? (JSON.parse(JSON.stringify(snap.data.attendance)) as AttendanceRecord[])
+    : [];
+  const stripped = stripSeedDefaultAttendance(rawRestored);
+  const nextAttendance = stripped.attendance.filter((a) =>
+    validStudentIds.has(a.studentId)
+  );
+  existing.attendance = nextAttendance;
+  existing.attendanceUpdatedAtByStudent = {
+    ...(snap.data.attendanceUpdatedAtByStudent ?? {}),
+    ALL: new Date().toISOString(),
+  };
+  saveDb(existing);
+  return {
+    found: true,
+    restoredCount: nextAttendance.length,
+    updatedAt: snap.meta.updatedAt,
+    attendance: nextAttendance,
   };
 }
 

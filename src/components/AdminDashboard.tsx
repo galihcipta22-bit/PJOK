@@ -1,4 +1,4 @@
-import { Html5Qrcode } from 'html5-qrcode';
+import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
 import QRCode from 'qrcode';
 import {
   AlertTriangle,
@@ -96,6 +96,7 @@ import type {
   AdminDashboardPayload,
   AdminStudentSummary,
   AttendanceMethod,
+  AttendanceRecord,
   AttendanceStatus,
   DefaultSnapshotInfo,
   ExamQuestion,
@@ -248,6 +249,9 @@ type PendingImportState =
 const MAX_CLOUD_MEDIA_CHARS = 360000;
 const DEFAULT_HERO_IMAGE_URL =
   '/src/assets/images/hero_sports_arena_1794923888842.jpg';
+const ATTENDANCE_DEFAULT_META_KEY = 'pjok_attendance_default_meta_v1';
+const ATTENDANCE_DEFAULT_RECORDS_KEY = 'pjok_attendance_default_records_v1';
+const QR_SAME_CODE_COOLDOWN_MS = 3000;
 
 function compressImageToDataUrl(file: File, maxDim = 400): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -338,7 +342,7 @@ export function AdminDashboard({
     settings,
     students,
     grades,
-    attendance,
+    attendance: payloadAttendance,
     notifications,
     availableSemesters,
     semesterKkm,
@@ -480,6 +484,34 @@ export function AdminDashboard({
   >(null);
   const [resettingAttendance, setResettingAttendance] =
     useState<boolean>(false);
+  const [pendingScannedAttendance, setPendingScannedAttendance] = useState<
+    AttendanceRecord[]
+  >([]);
+  const [savingAttendanceDefault, setSavingAttendanceDefault] =
+    useState<boolean>(false);
+  const [restoringAttendanceDefault, setRestoringAttendanceDefault] =
+    useState<boolean>(false);
+  const [confirmRestoreAttDefault, setConfirmRestoreAttDefault] =
+    useState<boolean>(false);
+  const [attendanceDefaultSavedInfo, setAttendanceDefaultSavedInfo] = useState<{
+    savedAt: string;
+    count: number;
+  } | null>(() => {
+    try {
+      const raw = localStorage.getItem(ATTENDANCE_DEFAULT_META_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as { savedAt?: string; count?: number };
+      if (parsed && typeof parsed.savedAt === 'string') {
+        return {
+          savedAt: parsed.savedAt,
+          count: typeof parsed.count === 'number' ? parsed.count : 0,
+        };
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  });
   const [cameraActive, setCameraActive] = useState(false);
   const [voiceNotifEnabled, setVoiceNotifEnabled] = useState(true);
   const voiceNotifEnabledRef = useRef(true);
@@ -493,8 +525,9 @@ export function AdminDashboard({
   );
   const rfidInputRef = useRef<HTMLInputElement | null>(null);
   const qrScannerRef = useRef<Html5Qrcode | null>(null);
-  const qrLastScanRef = useRef<{ code: string; at: number } | null>(null);
-  const qrScanInFlightRef = useRef<boolean>(false);
+  const qrCodeLastScanMapRef = useRef<Map<string, number>>(new Map());
+  const attRefreshInFlightRef = useRef<boolean>(false);
+  const attRefreshQueuedRef = useRef<boolean>(false);
   const recentAttendanceSessionRef = useRef<
     Map<string, { status: string; time: string }>
   >(new Map());
@@ -502,6 +535,82 @@ export function AdminDashboard({
   const scanCallbackRef = useRef<
     (code: string, method: AttendanceMethod) => Promise<void>
   >(async () => {});
+
+  const attendance = useMemo(() => {
+    if (pendingScannedAttendance.length === 0) return payloadAttendance;
+    const seenIds = new Set(payloadAttendance.map((a) => a.id));
+    const seenKeys = new Set(
+      payloadAttendance.map((a) => `${a.studentId}::${a.date}`)
+    );
+    const merged = [...payloadAttendance];
+    pendingScannedAttendance.forEach((p) => {
+      const key = `${p.studentId}::${p.date}`;
+      if (!seenIds.has(p.id) && !seenKeys.has(key)) {
+        seenIds.add(p.id);
+        seenKeys.add(key);
+        merged.push(p);
+      }
+    });
+    return merged;
+  }, [payloadAttendance, pendingScannedAttendance]);
+
+  useEffect(() => {
+    if (pendingScannedAttendance.length === 0) return;
+    const payloadIds = new Set(payloadAttendance.map((a) => a.id));
+    const payloadKeys = new Set(
+      payloadAttendance.map((a) => `${a.studentId}::${a.date}`)
+    );
+    setPendingScannedAttendance((prev) => {
+      const remaining = prev.filter(
+        (p) =>
+          !payloadIds.has(p.id) && !payloadKeys.has(`${p.studentId}::${p.date}`)
+      );
+      return remaining.length === prev.length ? prev : remaining;
+    });
+  }, [payloadAttendance, pendingScannedAttendance.length]);
+
+  useEffect(() => {
+    if (!defaultSnapshotInfo?.exists || !defaultSnapshotInfo.updatedAt) return;
+    setAttendanceDefaultSavedInfo((prev) => {
+      if (prev && prev.savedAt >= defaultSnapshotInfo.updatedAt) {
+        return prev;
+      }
+      const next = {
+        savedAt: defaultSnapshotInfo.updatedAt,
+        count:
+          typeof defaultSnapshotInfo.attendanceCount === 'number'
+            ? defaultSnapshotInfo.attendanceCount
+            : (prev?.count ?? 0),
+      };
+      try {
+        localStorage.setItem(ATTENDANCE_DEFAULT_META_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+  }, [
+    defaultSnapshotInfo?.exists,
+    defaultSnapshotInfo?.updatedAt,
+    defaultSnapshotInfo?.attendanceCount,
+  ]);
+
+  const triggerAttendanceSyncRefresh = useCallback(() => {
+    if (attRefreshInFlightRef.current) {
+      attRefreshQueuedRef.current = true;
+      return;
+    }
+    attRefreshInFlightRef.current = true;
+    void onRefresh('attendance')
+      .catch(() => {})
+      .finally(() => {
+        attRefreshInFlightRef.current = false;
+        if (attRefreshQueuedRef.current) {
+          attRefreshQueuedRef.current = false;
+          triggerAttendanceSyncRefresh();
+        }
+      });
+  }, [onRefresh]);
 
   // Student Editor State
   const [editingStudent, setEditingStudent] = useState<{
@@ -2083,7 +2192,10 @@ export function AdminDashboard({
 
     if (matchedStudent) {
       const sessionKey = `${attendanceDate}::${matchedStudent.id}`;
-      const existingOnDate = currentPayload.attendance.find(
+      const baseAttendance = payloadOverride
+        ? payloadOverride.attendance
+        : attendance;
+      const existingOnDate = baseAttendance.find(
         (a) => a.studentId === matchedStudent.id && a.date === attendanceDate
       );
       const sessionRecorded = recentAttendanceSessionRef.current.get(sessionKey);
@@ -2119,7 +2231,7 @@ export function AdminDashboard({
         unregisteredCode?: string;
         alreadyAttended?: boolean;
         student?: { id?: string; name: string; className: string };
-        record?: { status: string; time?: string };
+        record?: AttendanceRecord;
         existingRecord?: { status: string; time: string };
         whatsappUrl?: string;
       }>(
@@ -2198,6 +2310,17 @@ export function AdminDashboard({
             }
           );
         }
+        if (apiRes.data.record && apiRes.data.record.studentId) {
+          const newRec = apiRes.data.record;
+          setPendingScannedAttendance((prev) => {
+            const exists = prev.some(
+              (p) =>
+                p.id === newRec.id ||
+                (p.studentId === newRec.studentId && p.date === newRec.date)
+            );
+            return exists ? prev : [newRec, ...prev];
+          });
+        }
         setFeedbackBanner({
           type: 'success',
           text: `Presensi tercatat: ${apiRes.data.student?.name} (${apiRes.data.student?.className}) — Status ${apiRes.data.record?.status}.`,
@@ -2209,7 +2332,7 @@ export function AdminDashboard({
           enabled: voiceNotifEnabledRef.current,
         });
         setRfidInput('');
-        await onRefresh('attendance');
+        triggerAttendanceSyncRefresh();
         return;
       }
 
@@ -2257,9 +2380,6 @@ export function AdminDashboard({
         );
         return;
       }
-      if (onCommitCloudPayload) {
-        await onCommitCloudPayload(localRes.nextPayload, 'attendance');
-      }
       recentAttendanceSessionRef.current.set(
         `${attendanceDate}::${localRes.student.id}`,
         {
@@ -2267,6 +2387,15 @@ export function AdminDashboard({
           time: localRes.record.time,
         }
       );
+      setPendingScannedAttendance((prev) => {
+        const exists = prev.some(
+          (p) =>
+            p.id === localRes.record.id ||
+            (p.studentId === localRes.record.studentId &&
+              p.date === localRes.record.date)
+        );
+        return exists ? prev : [localRes.record, ...prev];
+      });
       setFeedbackBanner({
         type: 'success',
         text: `Presensi tercatat & disinkronkan: ${localRes.student.name} (${localRes.student.className}) — Status ${localRes.record.status}.`,
@@ -2278,6 +2407,11 @@ export function AdminDashboard({
         enabled: voiceNotifEnabledRef.current,
       });
       setRfidInput('');
+      if (onCommitCloudPayload) {
+        void onCommitCloudPayload(localRes.nextPayload, 'attendance').catch(
+          () => {}
+        );
+      }
     } catch {
       setFeedbackBanner({
         type: 'error',
@@ -2479,8 +2613,7 @@ export function AdminDashboard({
   async function startQrCamera() {
     unlockAttendanceAudio();
     setFeedbackBanner(null);
-    qrLastScanRef.current = null;
-    qrScanInFlightRef.current = false;
+    qrCodeLastScanMapRef.current.clear();
     try {
       if (qrScannerRef.current) {
         try {
@@ -2491,26 +2624,47 @@ export function AdminDashboard({
         qrScannerRef.current = null;
       }
       setCameraActive(true);
-      await new Promise((r) => setTimeout(r, 120));
-      const scanner = new Html5Qrcode('qr-reader-viewport');
+      await new Promise((r) => setTimeout(r, 50));
+      const scanner = new Html5Qrcode('qr-reader-viewport', {
+        verbose: false,
+        formatsToSupport: [Html5QrcodeSupportedFormats.QR_CODE],
+        useBarCodeDetectorIfSupported: true,
+        experimentalFeatures: {
+          useBarCodeDetectorIfSupported: true,
+        },
+      });
       qrScannerRef.current = scanner;
       await scanner.start(
         { facingMode: 'environment' },
-        { fps: 10, qrbox: { width: 220, height: 220 } },
+        {
+          fps: 25,
+          disableFlip: false,
+          qrbox: (viewfinderWidth, viewfinderHeight) => {
+            const minEdge = Math.min(viewfinderWidth, viewfinderHeight);
+            const size = Math.max(180, Math.floor(minEdge * 0.78));
+            return { width: size, height: size };
+          },
+        },
         (decodedText) => {
           const cleanCode = decodedText.trim();
           if (!cleanCode) return;
           const now = Date.now();
-          const lastScan = qrLastScanRef.current;
-          if (qrScanInFlightRef.current) return;
-          if (lastScan && lastScan.code === cleanCode && now - lastScan.at < 2500) {
+          const lastScannedAt = qrCodeLastScanMapRef.current.get(cleanCode);
+          if (
+            lastScannedAt &&
+            now - lastScannedAt < QR_SAME_CODE_COOLDOWN_MS
+          ) {
             return;
           }
-          qrLastScanRef.current = { code: cleanCode, at: now };
-          qrScanInFlightRef.current = true;
-          void scanCallbackRef.current(cleanCode, 'QR_SCAN').finally(() => {
-            qrScanInFlightRef.current = false;
-          });
+          qrCodeLastScanMapRef.current.set(cleanCode, now);
+          if (qrCodeLastScanMapRef.current.size > 120) {
+            for (const [key, ts] of qrCodeLastScanMapRef.current.entries()) {
+              if (now - ts >= QR_SAME_CODE_COOLDOWN_MS * 3) {
+                qrCodeLastScanMapRef.current.delete(key);
+              }
+            }
+          }
+          void scanCallbackRef.current(cleanCode, 'QR_SCAN');
         },
         () => {}
       );
@@ -2524,8 +2678,7 @@ export function AdminDashboard({
   }
 
   async function stopQrCamera() {
-    qrLastScanRef.current = null;
-    qrScanInFlightRef.current = false;
+    qrCodeLastScanMapRef.current.clear();
     if (qrScannerRef.current) {
       try {
         await qrScannerRef.current.stop();
@@ -2889,8 +3042,12 @@ export function AdminDashboard({
         }
         if (cleanTarget === 'ALL') {
           setManualAttDrafts({});
+          setPendingScannedAttendance([]);
           recentAttendanceSessionRef.current.clear();
         } else {
+          setPendingScannedAttendance((prev) =>
+            prev.filter((p) => p.studentId !== cleanTarget)
+          );
           for (const key of Array.from(recentAttendanceSessionRef.current.keys())) {
             if (key.endsWith(`::${cleanTarget}`)) {
               recentAttendanceSessionRef.current.delete(key);
@@ -2926,8 +3083,12 @@ export function AdminDashboard({
       }
       if (cleanTarget === 'ALL') {
         setManualAttDrafts({});
+        setPendingScannedAttendance([]);
         recentAttendanceSessionRef.current.clear();
       } else {
+        setPendingScannedAttendance((prev) =>
+          prev.filter((p) => p.studentId !== cleanTarget)
+        );
         for (const key of Array.from(recentAttendanceSessionRef.current.keys())) {
           if (key.endsWith(`::${cleanTarget}`)) {
             recentAttendanceSessionRef.current.delete(key);
@@ -2955,6 +3116,228 @@ export function AdminDashboard({
       });
     } finally {
       setResettingAttendance(false);
+    }
+  }
+
+  async function handleSaveAttendanceAsDefault() {
+    setSavingAttendanceDefault(true);
+    setConfirmRestoreAttDefault(false);
+    setFeedbackBanner(null);
+
+    const sortedAttendance = attendance
+      .slice()
+      .sort((a, b) => `${b.date} ${b.time}`.localeCompare(`${a.date} ${a.time}`));
+    const nowIso = new Date().toISOString();
+    const nextUpdatedAtMap: Record<string, string> = {
+      ...(payload.attendanceUpdatedAtByStudent ?? {}),
+    };
+    if (sortedAttendance.length === 0) {
+      nextUpdatedAtMap.ALL = nowIso;
+    } else {
+      sortedAttendance.forEach((rec) => {
+        if (!nextUpdatedAtMap[rec.studentId]) {
+          nextUpdatedAtMap[rec.studentId] = nowIso;
+        }
+      });
+    }
+
+    try {
+      const apiRes = await tryJsonApiFetchWithRetry<{
+        defaultSnapshotInfo?: DefaultSnapshotInfo;
+        error?: string;
+      }>(
+        '/api/admin/default-snapshot',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            attendance: sortedAttendance,
+            attendanceUpdatedAtByStudent: nextUpdatedAtMap,
+          }),
+        },
+        isCloudAdminToken(token)
+      );
+
+      if (apiRes.reachable && !apiRes.ok) {
+        setFeedbackBanner({
+          type: 'error',
+          text:
+            apiRes.data.error ||
+            'Gagal menyimpan Log Kehadiran Real-Time sebagai Default Tersimpan.',
+        });
+        return;
+      }
+
+      const savedAt = apiRes.reachable
+        ? (apiRes.data.defaultSnapshotInfo?.updatedAt ?? nowIso)
+        : nowIso;
+      const savedCount = apiRes.reachable
+        ? (apiRes.data.defaultSnapshotInfo?.attendanceCount ??
+          sortedAttendance.length)
+        : sortedAttendance.length;
+
+      try {
+        localStorage.setItem(
+          ATTENDANCE_DEFAULT_RECORDS_KEY,
+          JSON.stringify({
+            attendance: sortedAttendance,
+            attendanceUpdatedAtByStudent: nextUpdatedAtMap,
+          })
+        );
+        localStorage.setItem(
+          ATTENDANCE_DEFAULT_META_KEY,
+          JSON.stringify({ savedAt, count: savedCount })
+        );
+      } catch {
+        // ignore storage quota errors
+      }
+      setAttendanceDefaultSavedInfo({ savedAt, count: savedCount });
+
+      if (onCommitCloudPayload && (cloudConnected || !apiRes.reachable)) {
+        await onCommitCloudPayload(
+          {
+            ...payload,
+            attendance: sortedAttendance,
+            attendanceUpdatedAtByStudent: nextUpdatedAtMap,
+          },
+          'attendance'
+        );
+      }
+
+      setFeedbackBanner({
+        type: 'success',
+        text: `Rekap Log Kehadiran Real-Time (${savedCount} catatan) berhasil disimpan sebagai Default Tersimpan dan tidak akan berubah-ubah saat sinkronisasi.`,
+      });
+      if (apiRes.reachable) {
+        await onRefresh('pull');
+      }
+    } catch {
+      setFeedbackBanner({
+        type: 'error',
+        text: 'Gagal menyimpan Log Kehadiran Real-Time sebagai Default Tersimpan.',
+      });
+    } finally {
+      setSavingAttendanceDefault(false);
+    }
+  }
+
+  async function handleRestoreAttendanceDefault() {
+    setRestoringAttendanceDefault(true);
+    setFeedbackBanner(null);
+
+    try {
+      const apiRes = await tryJsonApiFetchWithRetry<{
+        ok?: boolean;
+        restoredCount?: number;
+        updatedAt?: string;
+        attendance?: AttendanceRecord[];
+        defaultSnapshotInfo?: DefaultSnapshotInfo;
+        error?: string;
+      }>(
+        '/api/admin/attendance/restore-default',
+        {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}` },
+        },
+        isCloudAdminToken(token)
+      );
+
+      if (apiRes.reachable) {
+        if (!apiRes.ok) {
+          setFeedbackBanner({
+            type: 'error',
+            text:
+              apiRes.data.error ||
+              'Belum ada Log Kehadiran Default yang tersimpan. Klik "Simpan Default" terlebih dahulu.',
+          });
+          setConfirmRestoreAttDefault(false);
+          return;
+        }
+        setPendingScannedAttendance([]);
+        recentAttendanceSessionRef.current.clear();
+        setManualAttDrafts({});
+        setConfirmRestoreAttDefault(false);
+        const restoredList = apiRes.data.attendance ?? [];
+        const restoredCount = apiRes.data.restoredCount ?? restoredList.length;
+        if (onCommitCloudPayload && cloudConnected) {
+          await onCommitCloudPayload(
+            {
+              ...payload,
+              attendance: restoredList,
+              attendanceUpdatedAtByStudent: {
+                ...(payload.attendanceUpdatedAtByStudent ?? {}),
+                ALL: new Date().toISOString(),
+              },
+            },
+            'attendance'
+          );
+        }
+        setFeedbackBanner({
+          type: 'success',
+          text: `Log Kehadiran Real-Time (${restoredCount} catatan) berhasil dipulihkan dari Default Tersimpan.`,
+        });
+        await onRefresh('attendance');
+        return;
+      }
+
+      let savedAttendance: AttendanceRecord[] | null = null;
+      let savedUpdatedAt: Record<string, string> | undefined;
+      try {
+        const raw = localStorage.getItem(ATTENDANCE_DEFAULT_RECORDS_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw) as {
+            attendance?: AttendanceRecord[];
+            attendanceUpdatedAtByStudent?: Record<string, string>;
+          };
+          if (Array.isArray(parsed.attendance)) {
+            savedAttendance = parsed.attendance;
+            savedUpdatedAt = parsed.attendanceUpdatedAtByStudent;
+          }
+        }
+      } catch {
+        savedAttendance = null;
+      }
+
+      if (!savedAttendance) {
+        setConfirmRestoreAttDefault(false);
+        setFeedbackBanner({
+          type: 'error',
+          text: 'Belum ada Log Kehadiran Default yang tersimpan di perangkat ini. Klik "Simpan Default" terlebih dahulu.',
+        });
+        return;
+      }
+
+      setPendingScannedAttendance([]);
+      recentAttendanceSessionRef.current.clear();
+      setManualAttDrafts({});
+      setConfirmRestoreAttDefault(false);
+      if (onCommitCloudPayload) {
+        await onCommitCloudPayload(
+          {
+            ...payload,
+            attendance: savedAttendance,
+            attendanceUpdatedAtByStudent: {
+              ...(savedUpdatedAt ?? {}),
+              ALL: new Date().toISOString(),
+            },
+          },
+          'attendance'
+        );
+      }
+      setFeedbackBanner({
+        type: 'success',
+        text: `Log Kehadiran Real-Time (${savedAttendance.length} catatan) berhasil dipulihkan dari Default Tersimpan & disinkronkan ke Cloud.`,
+      });
+    } catch {
+      setFeedbackBanner({
+        type: 'error',
+        text: 'Gagal memulihkan Default Tersimpan log kehadiran.',
+      });
+    } finally {
+      setRestoringAttendanceDefault(false);
     }
   }
 
@@ -8321,7 +8704,7 @@ export function AdminDashboard({
                     <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-[11px] font-medium text-emerald-800">
                       <span className="h-2 w-2 rounded-full bg-emerald-600 animate-pulse shrink-0" />
                       <span>
-                        Kamera aktif untuk scan beruntun. Arahkan QR peserta berikutnya; tekan &quot;Matikan Kamera&quot; jika sudah selesai.
+                        Kamera QR cepat aktif (deteksi instan · jeda anti-ganda 3 detik per kartu). Arahkan QR peserta berikutnya; tekan &quot;Matikan Kamera&quot; jika selesai.
                       </span>
                     </div>
                     <div
@@ -8367,31 +8750,103 @@ export function AdminDashboard({
 
             {/* Live Attendance Log & Parent WhatsApp Dispatch Log */}
             <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 lg:col-span-7">
-              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                <div>
-                  <h2 className="font-display text-lg font-bold text-slate-900">
-                    Log Kehadiran Real-Time & Notifikasi WhatsApp
-                  </h2>
-                  <p className="text-xs text-slate-500">
-                    Siswa yang tercatat Alpa/Ijin-Dispen/Sakit otomatis memicu notifikasi ke WhatsApp orang tua.
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="font-display text-lg font-bold text-slate-900">
+                      Log Kehadiran Real-Time & Notifikasi WhatsApp
+                    </h2>
+                    {attendanceDefaultSavedInfo && (
+                      <span className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
+                        <CheckCircle2 className="h-3 w-3 shrink-0" />
+                        <span>
+                          Default Tersimpan ({attendanceDefaultSavedInfo.count}{' '}
+                          log ·{' '}
+                          {new Date(
+                            attendanceDefaultSavedInfo.savedAt
+                          ).toLocaleString('id-ID', {
+                            day: '2-digit',
+                            month: 'short',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
+                          )
+                        </span>
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    Simpan rekap kehadiran terakhir sebagai default agar tersimpan permanen. Siswa Alpa/Ijin-Dispen/Sakit otomatis memicu notifikasi WhatsApp orang tua.
                   </p>
                 </div>
-                <select
-                  value={attLogClassFilter}
-                  onChange={(e) => {
-                    setAttLogClassFilter(e.target.value);
-                    setConfirmResetAttTarget(null);
-                  }}
-                  aria-label="Filter kelas pada log kehadiran"
-                  className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700"
-                >
-                  <option value="Semua Kelas">Semua Kelas</option>
-                  {activeClasses.map((c) => (
-                    <option key={c} value={c}>
-                      Kelas {c}
-                    </option>
-                  ))}
-                </select>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={savingAttendanceDefault || restoringAttendanceDefault}
+                    onClick={() => void handleSaveAttendanceAsDefault()}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <Save className="h-3.5 w-3.5" />
+                    <span>
+                      {savingAttendanceDefault
+                        ? 'Menyimpan...'
+                        : 'Simpan Default'}
+                    </span>
+                  </button>
+
+                  {attendanceDefaultSavedInfo &&
+                    (confirmRestoreAttDefault ? (
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={restoringAttendanceDefault}
+                          onClick={() => void handleRestoreAttendanceDefault()}
+                          className="rounded-lg bg-sky-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-sky-700 disabled:opacity-50 whitespace-nowrap"
+                        >
+                          {restoringAttendanceDefault
+                            ? 'Memulihkan...'
+                            : 'Ya, Pulihkan'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={restoringAttendanceDefault}
+                          onClick={() => setConfirmRestoreAttDefault(false)}
+                          className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                        >
+                          Batal
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={
+                          savingAttendanceDefault || restoringAttendanceDefault
+                        }
+                        onClick={() => setConfirmRestoreAttDefault(true)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-sky-300 bg-sky-50 px-3 py-1.5 text-xs font-semibold text-sky-800 hover:bg-sky-100 disabled:opacity-50 whitespace-nowrap"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        <span>Pulihkan Default</span>
+                      </button>
+                    ))}
+
+                  <select
+                    value={attLogClassFilter}
+                    onChange={(e) => {
+                      setAttLogClassFilter(e.target.value);
+                      setConfirmResetAttTarget(null);
+                    }}
+                    aria-label="Filter kelas pada log kehadiran"
+                    className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700"
+                  >
+                    <option value="Semua Kelas">Semua Kelas</option>
+                    {activeClasses.map((c) => (
+                      <option key={c} value={c}>
+                        Kelas {c}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
 
               {/* Reset Attendance Log Controls (All or Per Student) */}

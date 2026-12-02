@@ -22,6 +22,7 @@ import {
   hashSecret,
   normalizePhone,
   resetDatabaseToSeed,
+  restoreAttendanceFromDefaultSnapshot,
   sanitizeStudent,
   saveCustomDefaultSnapshot,
   saveDb,
@@ -2620,12 +2621,55 @@ async function startServer() {
   app.post(
     '/api/admin/default-snapshot',
     requireAuth('admin'),
-    (_req, res) => {
+    (req, res) => {
       const db = getDb();
+      const body = (req.body ?? {}) as {
+        attendance?: AttendanceRecord[];
+        attendanceUpdatedAtByStudent?: Record<string, string>;
+      };
+      if (Array.isArray(body.attendance)) {
+        const validStudentIds = new Set(db.students.map((s) => s.id));
+        const stripped = stripSeedDefaultAttendance(body.attendance);
+        db.attendance = stripped.attendance.filter((a) =>
+          validStudentIds.has(a.studentId)
+        );
+        if (
+          body.attendanceUpdatedAtByStudent &&
+          typeof body.attendanceUpdatedAtByStudent === 'object'
+        ) {
+          db.attendanceUpdatedAtByStudent = {
+            ...(db.attendanceUpdatedAtByStudent ?? {}),
+            ...body.attendanceUpdatedAtByStudent,
+          };
+        }
+        saveDb(db);
+      }
       const defaultSnapshotInfo = saveCustomDefaultSnapshot(db, 'manual');
       res.json({
         ok: true,
         defaultSnapshotInfo,
+      });
+    }
+  );
+
+  app.post(
+    '/api/admin/attendance/restore-default',
+    requireAuth('admin'),
+    (_req, res) => {
+      const restored = restoreAttendanceFromDefaultSnapshot();
+      if (!restored.found) {
+        res.status(404).json({
+          error:
+            'Belum ada Log Kehadiran Default yang tersimpan. Klik "Simpan Default" terlebih dahulu.',
+        });
+        return;
+      }
+      res.json({
+        ok: true,
+        restoredCount: restored.restoredCount,
+        updatedAt: restored.updatedAt,
+        attendance: restored.attendance,
+        defaultSnapshotInfo: getDefaultSnapshotInfo(),
       });
     }
   );
