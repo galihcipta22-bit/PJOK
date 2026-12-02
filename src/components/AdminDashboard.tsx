@@ -8779,14 +8779,16 @@ export function AdminDashboard({
                     Simpan rekap kehadiran terakhir sebagai default agar tersimpan permanen. Siswa Alpa/Ijin-Dispen/Sakit otomatis memicu notifikasi WhatsApp orang tua.
                   </p>
                 </div>
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center sm:shrink-0">
                   <button
                     type="button"
                     disabled={savingAttendanceDefault || restoringAttendanceDefault}
                     onClick={() => void handleSaveAttendanceAsDefault()}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap"
+                    className={`inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap sm:w-auto sm:py-1.5 ${
+                      attendanceDefaultSavedInfo ? '' : 'col-span-2 sm:col-span-1'
+                    }`}
                   >
-                    <Save className="h-3.5 w-3.5" />
+                    <Save className="h-3.5 w-3.5 shrink-0" />
                     <span>
                       {savingAttendanceDefault
                         ? 'Menyimpan...'
@@ -8796,12 +8798,12 @@ export function AdminDashboard({
 
                   {attendanceDefaultSavedInfo &&
                     (confirmRestoreAttDefault ? (
-                      <div className="inline-flex items-center gap-1.5">
+                      <div className="grid grid-cols-2 gap-1.5 sm:inline-flex sm:items-center">
                         <button
                           type="button"
                           disabled={restoringAttendanceDefault}
                           onClick={() => void handleRestoreAttendanceDefault()}
-                          className="rounded-lg bg-sky-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-sky-700 disabled:opacity-50 whitespace-nowrap"
+                          className="w-full rounded-lg bg-sky-600 px-2 py-2 text-[11px] font-semibold text-white hover:bg-sky-700 disabled:opacity-50 whitespace-nowrap sm:w-auto sm:px-2.5 sm:py-1.5"
                         >
                           {restoringAttendanceDefault
                             ? 'Memulihkan...'
@@ -8811,7 +8813,7 @@ export function AdminDashboard({
                           type="button"
                           disabled={restoringAttendanceDefault}
                           onClick={() => setConfirmRestoreAttDefault(false)}
-                          className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                          className="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 whitespace-nowrap sm:w-auto sm:px-2.5 sm:py-1.5"
                         >
                           Batal
                         </button>
@@ -8823,9 +8825,9 @@ export function AdminDashboard({
                           savingAttendanceDefault || restoringAttendanceDefault
                         }
                         onClick={() => setConfirmRestoreAttDefault(true)}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-sky-300 bg-sky-50 px-3 py-1.5 text-xs font-semibold text-sky-800 hover:bg-sky-100 disabled:opacity-50 whitespace-nowrap"
+                        className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-sky-300 bg-sky-50 px-3 py-2 text-xs font-semibold text-sky-800 hover:bg-sky-100 disabled:opacity-50 whitespace-nowrap sm:w-auto sm:py-1.5"
                       >
-                        <RotateCcw className="h-3.5 w-3.5" />
+                        <RotateCcw className="h-3.5 w-3.5 shrink-0" />
                         <span>Pulihkan Default</span>
                       </button>
                     ))}
@@ -8837,7 +8839,7 @@ export function AdminDashboard({
                       setConfirmResetAttTarget(null);
                     }}
                     aria-label="Filter kelas pada log kehadiran"
-                    className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700"
+                    className="col-span-2 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 sm:col-span-1 sm:w-auto sm:py-1.5"
                   >
                     <option value="Semua Kelas">Semua Kelas</option>
                     {activeClasses.map((c) => (
@@ -8850,38 +8852,40 @@ export function AdminDashboard({
               </div>
 
               {/* Reset Attendance Log Controls (All or Per Student) */}
-              <div className="mt-3 flex flex-col gap-2.5 rounded-xl border border-slate-200 bg-slate-50 p-3 sm:flex-row sm:items-center sm:justify-between">
-                <div className="flex flex-1 flex-wrap items-center gap-2">
-                  <select
-                    value={resetAttStudentId}
-                    onChange={(e) => {
-                      setResetAttStudentId(e.target.value);
-                      setConfirmResetAttTarget(null);
-                    }}
-                    aria-label="Pilih siswa untuk reset log kehadiran"
-                    className="min-w-[180px] flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800"
-                  >
-                    {attLogStudentOptions.length === 0 ? (
-                      <option value="">Tidak ada siswa</option>
-                    ) : (
-                      attLogStudentOptions.map((stu) => (
-                        <option key={stu.id} value={stu.id}>
-                          {stu.name} · {stu.className} (
-                          {attCountByStudent.get(stu.id) ?? 0} log)
-                        </option>
-                      ))
-                    )}
-                  </select>
+              <div className="mt-3 flex flex-col gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3 sm:flex-row sm:items-center sm:justify-between sm:gap-2.5">
+                <select
+                  value={resetAttStudentId}
+                  onChange={(e) => {
+                    setResetAttStudentId(e.target.value);
+                    setConfirmResetAttTarget(null);
+                  }}
+                  aria-label="Pilih siswa untuk reset log kehadiran"
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-medium text-slate-800 sm:min-w-[180px] sm:flex-1 sm:py-1.5"
+                >
+                  {attLogStudentOptions.length === 0 ? (
+                    <option value="">Tidak ada siswa</option>
+                  ) : (
+                    attLogStudentOptions.map((stu) => (
+                      <option key={stu.id} value={stu.id}>
+                        {stu.name} · {stu.className} (
+                        {attCountByStudent.get(stu.id) ?? 0} log)
+                      </option>
+                    ))
+                  )}
+                </select>
 
-                  {confirmResetAttTarget && confirmResetAttTarget !== 'ALL' && confirmResetAttTarget === resetAttStudentId ? (
-                    <div className="inline-flex items-center gap-1.5">
+                <div className="grid grid-cols-2 gap-2 sm:flex sm:shrink-0 sm:items-center">
+                  {confirmResetAttTarget &&
+                  confirmResetAttTarget !== 'ALL' &&
+                  confirmResetAttTarget === resetAttStudentId ? (
+                    <div className="col-span-2 grid grid-cols-2 gap-1.5 sm:col-span-1 sm:inline-flex sm:items-center">
                       <button
                         type="button"
                         disabled={resettingAttendance}
                         onClick={() =>
                           void handleResetAttendance(resetAttStudentId)
                         }
-                        className="rounded-lg bg-red-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+                        className="w-full rounded-lg bg-red-600 px-2.5 py-2 text-[11px] font-semibold text-white hover:bg-red-700 disabled:opacity-50 whitespace-nowrap sm:w-auto sm:py-1.5"
                       >
                         {resettingAttendance ? 'Mereset...' : 'Ya, Reset Siswa'}
                       </button>
@@ -8889,7 +8893,7 @@ export function AdminDashboard({
                         type="button"
                         disabled={resettingAttendance}
                         onClick={() => setConfirmResetAttTarget(null)}
-                        className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 whitespace-nowrap sm:w-auto sm:py-1.5"
                       >
                         Batal
                       </button>
@@ -8905,45 +8909,47 @@ export function AdminDashboard({
                       onClick={() =>
                         setConfirmResetAttTarget(resetAttStudentId)
                       }
-                      className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50 whitespace-nowrap"
+                      className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50 whitespace-nowrap sm:w-auto sm:py-1.5"
                     >
-                      <RotateCcw className="h-3.5 w-3.5" />
+                      <RotateCcw className="h-3.5 w-3.5 shrink-0" />
                       <span>Reset Siswa</span>
                     </button>
                   )}
-                </div>
 
-                <div className="flex items-center justify-end">
                   {confirmResetAttTarget === 'ALL' ? (
-                    <div className="inline-flex items-center gap-1.5">
+                    <div className="col-span-2 flex flex-wrap items-center justify-between gap-1.5 rounded-lg border border-red-200 bg-red-50/70 px-2.5 py-1.5 sm:col-span-1 sm:inline-flex sm:border-0 sm:bg-transparent sm:p-0">
                       <span className="text-[11px] font-semibold text-red-700">
                         Hapus {attendance.length} log?
                       </span>
-                      <button
-                        type="button"
-                        disabled={resettingAttendance}
-                        onClick={() => void handleResetAttendance('ALL')}
-                        className="rounded-lg bg-red-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-red-700 disabled:opacity-50"
-                      >
-                        {resettingAttendance ? 'Mereset...' : 'Ya, Reset Semua'}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={resettingAttendance}
-                        onClick={() => setConfirmResetAttTarget(null)}
-                        className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
-                      >
-                        Batal
-                      </button>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={resettingAttendance}
+                          onClick={() => void handleResetAttendance('ALL')}
+                          className="rounded-lg bg-red-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-red-700 disabled:opacity-50 whitespace-nowrap"
+                        >
+                          {resettingAttendance
+                            ? 'Mereset...'
+                            : 'Ya, Reset Semua'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={resettingAttendance}
+                          onClick={() => setConfirmResetAttTarget(null)}
+                          className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 whitespace-nowrap"
+                        >
+                          Batal
+                        </button>
+                      </div>
                     </div>
                   ) : (
                     <button
                       type="button"
                       disabled={resettingAttendance || attendance.length === 0}
                       onClick={() => setConfirmResetAttTarget('ALL')}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-red-300 bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100 disabled:opacity-50 whitespace-nowrap"
+                      className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-100 disabled:opacity-50 whitespace-nowrap sm:w-auto sm:py-1.5"
                     >
-                      <Trash2 className="h-3.5 w-3.5" />
+                      <Trash2 className="h-3.5 w-3.5 shrink-0" />
                       <span>Reset Semua ({attendance.length})</span>
                     </button>
                   )}
