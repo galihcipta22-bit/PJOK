@@ -135,7 +135,7 @@ export function Navbar({
               className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 whitespace-nowrap shrink-0 sm:text-sm"
             >
               <LogIn className="h-4 w-4" />
-              <span>Masuk NISN / Guru</span>
+              <span>Log In</span>
             </button>
           ) : (
             <button
