@@ -478,6 +478,8 @@ export function AdminDashboard({
   const [savingManualAtt, setSavingManualAtt] = useState<boolean>(false);
   const [attLogClassFilter, setAttLogClassFilter] =
     useState<string>('Semua Kelas');
+  const [attLogDateFilter, setAttLogDateFilter] = useState<string>('');
+  const [refreshingAttLogs, setRefreshingAttLogs] = useState<boolean>(false);
   const [resetAttStudentId, setResetAttStudentId] = useState<string>('');
   const [confirmResetAttTarget, setConfirmResetAttTarget] = useState<
     string | null
@@ -3341,6 +3343,25 @@ export function AdminDashboard({
     }
   }
 
+  async function handleRefreshAttendanceLogs() {
+    setRefreshingAttLogs(true);
+    setFeedbackBanner(null);
+    try {
+      await onRefresh('attendance');
+      setFeedbackBanner({
+        type: 'success',
+        text: 'Log Kehadiran Real-Time berhasil disegarkan.',
+      });
+    } catch {
+      setFeedbackBanner({
+        type: 'error',
+        text: 'Gagal menyegarkan Log Kehadiran Real-Time. Silakan coba lagi.',
+      });
+    } finally {
+      setRefreshingAttLogs(false);
+    }
+  }
+
   async function handleStudentPhotoUpload(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -5217,6 +5238,7 @@ export function AdminDashboard({
   }, [students, manualAttClassFilter, manualAttSearch]);
 
   const filteredAttendanceLogs = useMemo(() => {
+    const targetDate = attLogDateFilter.trim();
     return attendance
       .filter((att) => {
         const stu = studentLookup.get(att.studentId);
@@ -5227,13 +5249,16 @@ export function AdminDashboard({
         ) {
           return false;
         }
+        if (targetDate && att.date !== targetDate) {
+          return false;
+        }
         return true;
       })
       .slice()
       .sort((a, b) =>
         `${b.date} ${b.time}`.localeCompare(`${a.date} ${a.time}`)
       );
-  }, [attendance, studentLookup, attLogClassFilter]);
+  }, [attendance, studentLookup, attLogClassFilter, attLogDateFilter]);
 
   const attCountByStudent = useMemo(() => {
     const map = new Map<string, number>();
@@ -8078,61 +8103,64 @@ export function AdminDashboard({
                   Pilih kelas dan tanggal, lalu centang keterangan Hadir, Ijin/Dispen, Sakit, atau Alpa. Data langsung masuk ke Log Kehadiran dan sinkron ke akun siswa.
                 </p>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="grid grid-cols-[36px_minmax(0,1fr)_minmax(0,1fr)] items-center gap-1.5 sm:flex sm:flex-nowrap sm:items-center sm:gap-2">
                 <button
                   type="button"
                   onClick={() => {
                     unlockAttendanceAudio();
                     setVoiceNotifEnabled((prev) => !prev);
                   }}
-                  className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  title={voiceNotifEnabled ? 'Suara Aktif' : 'Suara Mati'}
+                  aria-label={voiceNotifEnabled ? 'Suara Aktif' : 'Suara Mati'}
+                  className={`inline-flex h-9 w-9 items-center justify-center rounded-lg border transition-colors shrink-0 ${
                     voiceNotifEnabled
                       ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
                       : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-100'
                   }`}
                 >
                   {voiceNotifEnabled ? (
-                    <Volume2 className="h-3.5 w-3.5" />
+                    <Volume2 className="h-4 w-4" />
                   ) : (
-                    <VolumeX className="h-3.5 w-3.5" />
+                    <VolumeX className="h-4 w-4" />
                   )}
-                  <span>{voiceNotifEnabled ? 'Suara Aktif' : 'Suara Mati'}</span>
                 </button>
                 <button
                   type="button"
                   onClick={handleCheckAllManualHadir}
                   disabled={manualAttStudents.length === 0 || savingManualAtt}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50 whitespace-nowrap shrink-0"
+                  className="inline-flex h-9 w-full min-w-0 items-center justify-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50 whitespace-nowrap sm:w-auto sm:gap-1.5 sm:px-3 sm:text-xs"
                 >
-                  <CheckCircle2 className="h-3.5 w-3.5" />
-                  <span>Centang Semua Hadir</span>
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">Centang Semua Hadir</span>
                 </button>
-                {Object.keys(manualAttDrafts).length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setManualAttDrafts({})}
-                    disabled={savingManualAtt}
-                    className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50 whitespace-nowrap shrink-0"
-                  >
-                    <RotateCcw className="h-3.5 w-3.5" />
-                    <span>Batal Pilihan</span>
-                  </button>
-                )}
                 <button
                   type="button"
                   onClick={handleSaveManualAttendance}
                   disabled={
                     savingManualAtt || Object.keys(manualAttDrafts).length === 0
                   }
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0"
+                  className="inline-flex h-9 w-full min-w-0 items-center justify-center gap-1 rounded-lg bg-slate-900 px-2 text-[11px] font-semibold text-white hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap sm:w-auto sm:gap-1.5 sm:px-4 sm:text-xs"
                 >
-                  <Save className="h-3.5 w-3.5" />
-                  <span>
+                  <Save className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">
                     {savingManualAtt
                       ? 'Menyimpan...'
-                      : `Simpan Absensi Manual (${Object.keys(manualAttDrafts).length})`}
+                      : Object.keys(manualAttDrafts).length > 0
+                        ? `Simpan Absensi (${Object.keys(manualAttDrafts).length})`
+                        : 'Simpan Absensi'}
                   </span>
                 </button>
+                {Object.keys(manualAttDrafts).length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setManualAttDrafts({})}
+                    disabled={savingManualAtt}
+                    className="col-span-3 inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50 whitespace-nowrap sm:w-auto"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5 shrink-0" />
+                    <span>Batal Pilihan</span>
+                  </button>
+                )}
               </div>
             </div>
 
@@ -8587,19 +8615,6 @@ export function AdminDashboard({
                       {usbSerialConnected ? 'USB Serial Terhubung' : 'Hubungkan USB Serial'}
                     </span>
                   </button>
-                  {students.slice(0, 2).map((st) => (
-                    <button
-                      key={st.id}
-                      type="button"
-                      onClick={() =>
-                        void submitAttendanceScan(st.rfidUid, 'RFID_TAP')
-                      }
-                      className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100"
-                    >
-                      <Radio className="h-3 w-3" />
-                      <span>Simulasi Tap {st.name.split(' ')[0]}</span>
-                    </button>
-                  ))}
                 </div>
 
                 {unregisteredUid && (
@@ -8750,104 +8765,180 @@ export function AdminDashboard({
 
             {/* Live Attendance Log & Parent WhatsApp Dispatch Log */}
             <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 lg:col-span-7">
-              <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+              <div className="flex flex-col gap-3">
                 <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="font-display text-lg font-bold text-slate-900">
-                      Log Kehadiran Real-Time & Notifikasi WhatsApp
-                    </h2>
-                    {attendanceDefaultSavedInfo && (
-                      <span className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
-                        <CheckCircle2 className="h-3 w-3 shrink-0" />
-                        <span>
-                          Default Tersimpan ({attendanceDefaultSavedInfo.count}{' '}
-                          log ·{' '}
-                          {new Date(
-                            attendanceDefaultSavedInfo.savedAt
-                          ).toLocaleString('id-ID', {
-                            day: '2-digit',
-                            month: 'short',
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          })}
-                          )
-                        </span>
-                      </span>
-                    )}
-                  </div>
-                  <p className="mt-0.5 text-xs text-slate-500">
+                  <h2 className="font-display text-base sm:text-lg font-bold leading-snug text-slate-900">
+                    Log Kehadiran Real-Time & Notifikasi WhatsApp
+                  </h2>
+                  <p className="mt-1 text-xs leading-relaxed text-slate-500">
                     Simpan rekap kehadiran terakhir sebagai default agar tersimpan permanen. Siswa Alpa/Ijin-Dispen/Sakit otomatis memicu notifikasi WhatsApp orang tua.
                   </p>
+                  {attendanceDefaultSavedInfo && (
+                    <div className="mt-2.5 flex items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/80 px-3 py-1.5 text-[11px] font-semibold text-emerald-800 sm:inline-flex sm:justify-start">
+                      <span className="inline-flex items-center gap-1.5">
+                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                        <span>Default Tersimpan</span>
+                      </span>
+                      <span className="font-mono text-[10px] font-semibold text-emerald-700 tabular-nums">
+                        {attendanceDefaultSavedInfo.count} log ·{' '}
+                        {new Date(
+                          attendanceDefaultSavedInfo.savedAt
+                        ).toLocaleString('id-ID', {
+                          day: '2-digit',
+                          month: 'short',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
+                      </span>
+                    </div>
+                  )}
                 </div>
-                <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center sm:shrink-0">
-                  <button
-                    type="button"
-                    disabled={savingAttendanceDefault || restoringAttendanceDefault}
-                    onClick={() => void handleSaveAttendanceAsDefault()}
-                    className={`inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap sm:w-auto sm:py-1.5 ${
-                      attendanceDefaultSavedInfo ? '' : 'col-span-2 sm:col-span-1'
-                    }`}
-                  >
-                    <Save className="h-3.5 w-3.5 shrink-0" />
-                    <span>
-                      {savingAttendanceDefault
-                        ? 'Menyimpan...'
-                        : 'Simpan Default'}
-                    </span>
-                  </button>
 
-                  {attendanceDefaultSavedInfo &&
-                    (confirmRestoreAttDefault ? (
-                      <div className="grid grid-cols-2 gap-1.5 sm:inline-flex sm:items-center">
-                        <button
-                          type="button"
-                          disabled={restoringAttendanceDefault}
-                          onClick={() => void handleRestoreAttendanceDefault()}
-                          className="w-full rounded-lg bg-sky-600 px-2 py-2 text-[11px] font-semibold text-white hover:bg-sky-700 disabled:opacity-50 whitespace-nowrap sm:w-auto sm:px-2.5 sm:py-1.5"
-                        >
-                          {restoringAttendanceDefault
-                            ? 'Memulihkan...'
-                            : 'Ya, Pulihkan'}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={restoringAttendanceDefault}
-                          onClick={() => setConfirmRestoreAttDefault(false)}
-                          className="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 whitespace-nowrap sm:w-auto sm:px-2.5 sm:py-1.5"
-                        >
-                          Batal
-                        </button>
-                      </div>
-                    ) : (
+                <div className="flex flex-col gap-2 border-t border-slate-100 pt-3">
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
                       <button
                         type="button"
                         disabled={
                           savingAttendanceDefault || restoringAttendanceDefault
                         }
-                        onClick={() => setConfirmRestoreAttDefault(true)}
-                        className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-sky-300 bg-sky-50 px-3 py-2 text-xs font-semibold text-sky-800 hover:bg-sky-100 disabled:opacity-50 whitespace-nowrap sm:w-auto sm:py-1.5"
+                        onClick={() => void handleSaveAttendanceAsDefault()}
+                        className={`inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap sm:w-auto sm:py-1.5 ${
+                          attendanceDefaultSavedInfo
+                            ? ''
+                            : 'col-span-2 sm:col-span-1'
+                        }`}
                       >
-                        <RotateCcw className="h-3.5 w-3.5 shrink-0" />
-                        <span>Pulihkan Default</span>
+                        <Save className="h-3.5 w-3.5 shrink-0" />
+                        <span>
+                          {savingAttendanceDefault
+                            ? 'Menyimpan...'
+                            : 'Simpan Default'}
+                        </span>
                       </button>
-                    ))}
 
-                  <select
-                    value={attLogClassFilter}
-                    onChange={(e) => {
-                      setAttLogClassFilter(e.target.value);
-                      setConfirmResetAttTarget(null);
-                    }}
-                    aria-label="Filter kelas pada log kehadiran"
-                    className="col-span-2 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 sm:col-span-1 sm:w-auto sm:py-1.5"
-                  >
-                    <option value="Semua Kelas">Semua Kelas</option>
-                    {activeClasses.map((c) => (
-                      <option key={c} value={c}>
-                        Kelas {c}
-                      </option>
-                    ))}
-                  </select>
+                      {attendanceDefaultSavedInfo &&
+                        (confirmRestoreAttDefault ? (
+                          <div className="grid grid-cols-2 gap-1.5 sm:inline-flex sm:items-center">
+                            <button
+                              type="button"
+                              disabled={restoringAttendanceDefault}
+                              onClick={() =>
+                                void handleRestoreAttendanceDefault()
+                              }
+                              className="w-full rounded-lg bg-red-600 px-2 py-2 text-[11px] font-semibold text-white hover:bg-red-700 disabled:opacity-50 whitespace-nowrap sm:w-auto sm:px-2.5 sm:py-1.5"
+                            >
+                              {restoringAttendanceDefault
+                                ? 'Memulihkan...'
+                                : 'Ya, Pulihkan'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={restoringAttendanceDefault}
+                              onClick={() => setConfirmRestoreAttDefault(false)}
+                              className="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 whitespace-nowrap sm:w-auto sm:px-2.5 sm:py-1.5"
+                            >
+                              Batal
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={
+                              savingAttendanceDefault ||
+                              restoringAttendanceDefault
+                            }
+                            onClick={() => setConfirmRestoreAttDefault(true)}
+                            className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-red-600 px-3 py-2 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50 whitespace-nowrap sm:w-auto sm:py-1.5"
+                          >
+                            <RotateCcw className="h-3.5 w-3.5 shrink-0 text-white" />
+                            <span>Pulihkan Default</span>
+                          </button>
+                        ))}
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 sm:flex sm:items-center">
+                      <button
+                        type="button"
+                        disabled={refreshingAttLogs}
+                        onClick={() => void handleRefreshAttendanceLogs()}
+                        className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50 whitespace-nowrap sm:w-auto sm:py-1.5"
+                      >
+                        <RefreshCw
+                          className={`h-3.5 w-3.5 shrink-0 ${
+                            refreshingAttLogs ? 'animate-spin' : ''
+                          }`}
+                        />
+                        <span>
+                          {refreshingAttLogs ? 'Menyegarkan...' : 'Refresh Log'}
+                        </span>
+                      </button>
+
+                      <select
+                        value={attLogClassFilter}
+                        onChange={(e) => {
+                          setAttLogClassFilter(e.target.value);
+                          setConfirmResetAttTarget(null);
+                        }}
+                        aria-label="Filter kelas pada log kehadiran"
+                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 sm:w-auto sm:min-w-[144px] sm:py-1.5"
+                      >
+                        <option value="Semua Kelas">Semua Kelas</option>
+                        {activeClasses.map((c) => (
+                          <option key={c} value={c}>
+                            Kelas {c}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  {/* Filter Log Absensi Sesuai Tanggal */}
+                  <div className="flex flex-col gap-2 rounded-xl border border-slate-200 bg-slate-50/80 p-2.5 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label
+                        htmlFor="att-log-date-filter"
+                        className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 shrink-0"
+                      >
+                        <Calendar className="h-3.5 w-3.5 text-emerald-600" />
+                        <span>Tanggal Log:</span>
+                      </label>
+                      <input
+                        id="att-log-date-filter"
+                        type="date"
+                        value={attLogDateFilter}
+                        onChange={(e) => setAttLogDateFilter(e.target.value)}
+                        aria-label="Filter tanggal pada log kehadiran"
+                        className="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs font-medium text-slate-800 sm:flex-initial"
+                      />
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setAttLogDateFilter(getLocalDateStr())}
+                          className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                            attLogDateFilter === getLocalDateStr()
+                              ? 'border-emerald-600 bg-emerald-600 text-white'
+                              : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                          }`}
+                        >
+                          Hari Ini
+                        </button>
+                        {attLogDateFilter && (
+                          <button
+                            type="button"
+                            onClick={() => setAttLogDateFilter('')}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 whitespace-nowrap"
+                          >
+                            <X className="h-3 w-3" />
+                            <span>Semua Tanggal</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <span className="font-mono text-[11px] font-semibold text-slate-600 tabular-nums">
+                      {filteredAttendanceLogs.length} log ditampilkan
+                    </span>
+                  </div>
                 </div>
               </div>
 
@@ -8959,7 +9050,9 @@ export function AdminDashboard({
               <div className="mt-4 max-h-[600px] overflow-y-auto">
                 {filteredAttendanceLogs.length === 0 ? (
                   <p className="py-10 text-center text-xs text-slate-500">
-                    Belum ada log kehadiran untuk filter kelas yang dipilih.
+                    Belum ada log kehadiran untuk filter kelas
+                    {attLogDateFilter ? ` pada tanggal ${attLogDateFilter}` : ''}{' '}
+                    yang dipilih.
                   </p>
                 ) : (
                   <table className="w-full text-left text-xs">
