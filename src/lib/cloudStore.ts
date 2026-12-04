@@ -1,6 +1,7 @@
 import { signInWithPopup, signOut } from 'firebase/auth';
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -22,6 +23,8 @@ import type {
   AttendanceRecord,
   ExamQuestion,
   ExamSettings,
+  FutsalGenderCategory,
+  FutsalRegistrationRecord,
   GradeRecord,
   LmsModule,
   LmsModuleProgress,
@@ -36,6 +39,11 @@ import type {
   StudentRecord,
   TopStudentOverviewItem,
 } from '../types.ts';
+import {
+  mergeFutsalRegistrationLists,
+  readLocalFutsalRegistrations,
+  saveLocalFutsalRegistrations,
+} from './cloudAdminOperations.ts';
 import {
   DEFAULT_CLASS_KKM,
   DEFAULT_SEED_SCORE,
@@ -2750,6 +2758,163 @@ export async function syncLmsModulesToCloud(
   });
 }
 
+function firestoreTimestampToIso(val: unknown, fallbackIso: string): string {
+  if (val && typeof val === 'object' && 'toDate' in val) {
+    try {
+      const d = (val as { toDate: () => Date }).toDate();
+      if (d instanceof Date && !Number.isNaN(d.getTime())) {
+        return d.toISOString();
+      }
+    } catch {
+      // ignore conversion errors
+    }
+  }
+  if (typeof val === 'string' && val.trim()) {
+    return val;
+  }
+  return fallbackIso;
+}
+
+export async function submitFutsalRegistrationToCloud(
+  record: FutsalRegistrationRecord
+): Promise<boolean> {
+  try {
+    const safeId = sanitizeFirestoreId(record.id, 'fut');
+    const ref = doc(db, 'futsal_registrations', safeId);
+    await setDoc(ref, {
+      id: safeId,
+      fullName: String(record.fullName || '').trim().slice(0, 120),
+      className: String(record.className || '').trim().slice(0, 32),
+      category: record.category === 'Putri' ? 'Putri' : 'Putra',
+      source: 'public_form',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return true;
+  } catch (err) {
+    console.warn('Cloud futsal submission skipped:', err);
+    return false;
+  }
+}
+
+export async function fetchFutsalRegistrationsFromCloud(): Promise<
+  FutsalRegistrationRecord[]
+> {
+  const user = auth.currentUser;
+  if (!user || !isFirebaseAdminReady()) {
+    return [];
+  }
+  const snap = await getDocs(
+    query(
+      collection(db, 'futsal_registrations'),
+      where('source', 'in', ['public_form', 'admin'])
+    )
+  ).catch((err) =>
+    handleFirestoreError(err, OperationType.LIST, 'futsal_registrations')
+  );
+  const nowIso = new Date().toISOString();
+  return snap.docs
+    .map((docSnap) => {
+      const data = docSnap.data();
+      const cat: FutsalGenderCategory =
+        data.category === 'Putri' ? 'Putri' : 'Putra';
+      const src: 'public_form' | 'admin' =
+        data.source === 'admin' ? 'admin' : 'public_form';
+      return {
+        id: String(data.id ?? docSnap.id),
+        fullName: String(data.fullName ?? ''),
+        className: String(data.className ?? ''),
+        category: cat,
+        source: src,
+        createdAt: firestoreTimestampToIso(data.createdAt, nowIso),
+        updatedAt: firestoreTimestampToIso(data.updatedAt, nowIso),
+      };
+    })
+    .filter((item) => item.fullName.length >= 2 && item.className.length >= 1)
+    .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+}
+
+async function upsertFutsalRegistrationsBatchToCloud(params: {
+  ownerUid: string;
+  registrations: FutsalRegistrationRecord[];
+  pruneMissing?: boolean;
+}): Promise<void> {
+  const { ownerUid, registrations, pruneMissing = false } = params;
+  const existingSnap = await getDocs(
+    query(
+      collection(db, 'futsal_registrations'),
+      where('source', 'in', ['public_form', 'admin'])
+    )
+  ).catch((err) =>
+    handleFirestoreError(err, OperationType.LIST, 'futsal_registrations')
+  );
+  const existingMap = new Map(existingSnap.docs.map((d) => [d.id, d.data()]));
+  const targetIds = new Set<string>();
+
+  for (const item of registrations) {
+    const safeId = sanitizeFirestoreId(item.id, 'fut');
+    targetIds.add(safeId);
+    const ref = doc(db, 'futsal_registrations', safeId);
+    const safeName = String(item.fullName || '').trim().slice(0, 120);
+    const safeClass = String(item.className || '').trim().slice(0, 32);
+    const safeCategory: FutsalGenderCategory =
+      item.category === 'Putri' ? 'Putri' : 'Putra';
+    if (safeName.length < 2 || !safeClass) continue;
+
+    const existing = existingMap.get(safeId);
+    if (existing) {
+      const changed =
+        String(existing.fullName ?? '') !== safeName ||
+        String(existing.className ?? '') !== safeClass ||
+        String(existing.category ?? '') !== safeCategory ||
+        String(existing.ownerUid ?? '') !== ownerUid;
+      if (changed) {
+        await updateDoc(ref, {
+          fullName: safeName,
+          className: safeClass,
+          category: safeCategory,
+          ownerUid,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } else {
+      await setDoc(ref, {
+        id: safeId,
+        fullName: safeName,
+        className: safeClass,
+        category: safeCategory,
+        source: item.source === 'public_form' ? 'public_form' : 'admin',
+        ownerUid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  }
+
+  if (pruneMissing) {
+    for (const oldId of existingMap.keys()) {
+      if (!targetIds.has(oldId)) {
+        await deleteDoc(doc(db, 'futsal_registrations', oldId));
+      }
+    }
+  }
+}
+
+export async function syncFutsalRegistrationsToCloud(
+  payload: AdminDashboardPayload
+): Promise<AdminDashboardPayload> {
+  return enqueueCloudSync(async () => {
+    const user = auth.currentUser;
+    if (!user || !isFirebaseAdminReady()) return payload;
+    await upsertFutsalRegistrationsBatchToCloud({
+      ownerUid: user.uid,
+      registrations: payload.futsalRegistrations ?? [],
+      pruneMissing: true,
+    });
+    return payload;
+  });
+}
+
 export async function syncStudentLmsProgressDeltaToCloud(
   payload: AdminDashboardPayload,
   targetStudentIds?: string[]
@@ -3786,6 +3951,19 @@ async function syncFullDatabaseToCloudInternal(
     lmsModules: payload.lmsModules,
   });
 
+  // 10. Sync /futsal_registrations when provided
+  if (Array.isArray(payload.futsalRegistrations)) {
+    try {
+      await upsertFutsalRegistrationsBatchToCloud({
+        ownerUid,
+        registrations: payload.futsalRegistrations,
+        pruneMissing: false,
+      });
+    } catch (futsalErr) {
+      console.warn('Futsal registrations cloud sync skipped:', futsalErr);
+    }
+  }
+
   return {
     ...payload,
     settings: cleanSettings,
@@ -3830,6 +4008,7 @@ export async function loadAdminDashboardFromCloud(
     notifSnap,
     reportsSnap,
     lmsProgressSnap,
+    futsalSnap,
   ] = await Promise.all([
     getDocs(
       query(collection(db, 'students'), where('ownerUid', '==', ownerUid))
@@ -3854,6 +4033,12 @@ export async function loadAdminDashboardFromCloud(
       query(
         collection(db, 'lms_student_progress'),
         where('ownerUid', '==', ownerUid)
+      )
+    ).catch(() => null),
+    getDocs(
+      query(
+        collection(db, 'futsal_registrations'),
+        where('source', 'in', ['public_form', 'admin'])
       )
     ).catch(() => null),
   ]);
@@ -4413,6 +4598,37 @@ export async function loadAdminDashboardFromCloud(
     };
   });
 
+  const nowFutsalIso = new Date().toISOString();
+  const cloudFutsalRegistrations: FutsalRegistrationRecord[] = futsalSnap
+    ? futsalSnap.docs
+        .map((docSnap) => {
+          const data = docSnap.data();
+          return {
+            id: String(data.id ?? docSnap.id),
+            fullName: String(data.fullName ?? ''),
+            className: String(data.className ?? ''),
+            category: (data.category === 'Putri'
+              ? 'Putri'
+              : 'Putra') as FutsalGenderCategory,
+            source: (data.source === 'admin'
+              ? 'admin'
+              : 'public_form') as 'public_form' | 'admin',
+            createdAt: firestoreTimestampToIso(data.createdAt, nowFutsalIso),
+            updatedAt: firestoreTimestampToIso(data.updatedAt, nowFutsalIso),
+          };
+        })
+        .filter((item) => item.fullName.length >= 2 && item.className.length >= 1)
+    : [];
+
+  const mergedFutsalRegistrations = mergeFutsalRegistrationLists(
+    cloudFutsalRegistrations,
+    mergeFutsalRegistrationLists(
+      fallbackPayload?.futsalRegistrations ?? [],
+      readLocalFutsalRegistrations()
+    )
+  );
+  saveLocalFutsalRegistrations(mergedFutsalRegistrations);
+
   const loadedPayload: AdminDashboardPayload = {
     settings,
     students: studentsWithLms,
@@ -4432,6 +4648,7 @@ export async function loadAdminDashboardFromCloud(
       : effectiveExamQuestions,
     lmsModules: finalLmsModules,
     studentLmsProgress,
+    futsalRegistrations: mergedFutsalRegistrations,
     defaultSnapshotInfo: fallbackPayload?.defaultSnapshotInfo,
   };
 

@@ -597,5 +597,44 @@ service cloud.firestore {
         );
       allow delete: if isValidId(shardId) && isAdmin();
     }
+
+    function isValidFutsalRegistration(data) {
+      return data.keys().hasAll(['id', 'fullName', 'className', 'category', 'source', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'fullName', 'className', 'category', 'source', 'ownerUid', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120 &&
+        data.className is string && data.className.size() >= 1 && data.className.size() <= 32 &&
+        data.category in ['Putra', 'Putri'] &&
+        data.source in ['public_form', 'admin'] &&
+        (!('ownerUid' in data) || isValidId(data.ownerUid)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // Collection 14: /futsal_registrations/{registrationId} (Public Futsal registration form submissions; Admin-only read/list/edit/delete)
+    match /futsal_registrations/{registrationId} {
+      allow get: if isValidId(registrationId) && isAdmin();
+      allow list: if isAdmin() && resource.data.source in ['public_form', 'admin'];
+      allow create: if isValidId(registrationId) &&
+        isValidFutsalRegistration(incoming()) &&
+        incoming().id == registrationId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (isAdmin() && 'ownerUid' in incoming() && incoming().ownerUid == request.auth.uid) ||
+          (incoming().source == 'public_form' && !('ownerUid' in incoming()))
+        );
+      allow update: if isValidId(registrationId) &&
+        isAdmin() &&
+        isValidFutsalRegistration(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().source == existing().source &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        'ownerUid' in incoming() &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'className', 'category', 'ownerUid', 'updatedAt']);
+      allow delete: if isValidId(registrationId) && isAdmin();
+    }
   }
 }

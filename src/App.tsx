@@ -12,6 +12,7 @@ import {
   requestExamFullscreen,
 } from './components/ExamPracticeView.tsx';
 import { Footer } from './components/Footer.tsx';
+import { FutsalRegistrationView } from './components/FutsalRegistrationView.tsx';
 import { LoginModal } from './components/LoginModal.tsx';
 import { Navbar } from './components/Navbar.tsx';
 import { PublicDashboard } from './components/PublicDashboard.tsx';
@@ -38,6 +39,7 @@ import {
   syncConfigAndOverviewToCloud,
   syncExamBankToCloud,
   syncFullDatabaseToCloud,
+  syncFutsalRegistrationsToCloud,
   syncGradeDeltaToCloud,
   syncLmsModulesToCloud,
   syncStudentLmsProgressDeltaToCloud,
@@ -133,7 +135,7 @@ export default function App() {
   const [loginOpen, setLoginOpen] = useState(false);
   const [loginTab, setLoginTab] = useState<'student' | 'admin'>('student');
 
-  const [publicView, setPublicView] = useState<'dashboard' | 'exam'>(
+  const [publicView, setPublicView] = useState<'dashboard' | 'exam' | 'futsal'>(
     'dashboard'
   );
   const [examLocked, setExamLocked] = useState(false);
@@ -402,6 +404,8 @@ export default function App() {
                 } else if (effectiveSyncScope === 'lms_progress') {
                   synced =
                     await syncStudentLmsProgressDeltaToCloud(serverPayload);
+                } else if (effectiveSyncScope === 'futsal') {
+                  synced = await syncFutsalRegistrationsToCloud(serverPayload);
                 } else {
                   synced = await syncFullDatabaseToCloud(serverPayload);
                 }
@@ -498,6 +502,9 @@ export default function App() {
             } else if (syncScope === 'lms_progress') {
               loadedCloud =
                 await syncStudentLmsProgressDeltaToCloud(existingPayload);
+            } else if (syncScope === 'futsal') {
+              loadedCloud =
+                await syncFutsalRegistrationsToCloud(existingPayload);
             } else {
               loadedCloud = await syncFullDatabaseToCloud(existingPayload);
             }
@@ -745,6 +752,7 @@ export default function App() {
         | 'exam'
         | 'lms'
         | 'lms_progress'
+        | 'futsal'
         | 'full' = 'full',
       targetStudentIds?: string[]
     ): Promise<{ cloudSynced: boolean; warning?: string }> => {
@@ -774,12 +782,14 @@ export default function App() {
               nextPayload,
               targetStudentIds
             );
+          } else if (scope === 'futsal') {
+            await syncFutsalRegistrationsToCloud(nextPayload);
           } else {
             await syncFullDatabaseToCloud(nextPayload);
           }
           clearPendingCloudSync();
           setAdminCloudWarning(null);
-          if (scope !== 'lms_progress') {
+          if (scope !== 'lms_progress' && scope !== 'futsal') {
             void fetchPublicOverview(selectedClass, selectedSemester);
             void fetchPublicExam();
           }
@@ -891,7 +901,7 @@ export default function App() {
     await fetchPublicExam();
   }
 
-  function handleSelectPublicView(nextView: 'dashboard' | 'exam') {
+  function handleSelectPublicView(nextView: 'dashboard' | 'exam' | 'futsal') {
     if (examLocked && nextView !== 'exam') return;
     if (nextView === 'exam') {
       void requestExamFullscreen();
@@ -982,6 +992,13 @@ export default function App() {
                   window.scrollTo({ top: 0, behavior: 'smooth' });
                 }}
               />
+            ) : publicView === 'futsal' ? (
+              <FutsalRegistrationView
+                schoolName={activeSettings.schoolName}
+                teacherName={activeSettings.teacherName}
+                availableClasses={publicData?.availableClasses ?? []}
+                onBackToDashboard={() => handleSelectPublicView('dashboard')}
+              />
             ) : (
               <PublicDashboard
                 data={publicData}
@@ -995,6 +1012,7 @@ export default function App() {
                   setLoginOpen(true);
                 }}
                 onOpenExam={() => handleSelectPublicView('exam')}
+                onOpenFutsal={() => handleSelectPublicView('futsal')}
                 examSummary={{
                   title: publicExam.settings.title,
                   questionCount: publicExam.settings.questionCount,

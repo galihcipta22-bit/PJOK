@@ -6,6 +6,8 @@ import type {
   AttendanceStatus,
   ExamQuestion,
   ExamSettings,
+  FutsalGenderCategory,
+  FutsalRegistrationRecord,
   GradeRecord,
   LmsModule,
   LmsModuleProgress,
@@ -2472,5 +2474,201 @@ export function applyResetStudentLmsModuleCloudLocal(
     },
   };
 }
+
+const LOCAL_FUTSAL_STORAGE_KEY = 'pjok_futsal_registrations_v1';
+
+export function readLocalFutsalRegistrations(): FutsalRegistrationRecord[] {
+  try {
+    const raw = localStorage.getItem(LOCAL_FUTSAL_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is FutsalRegistrationRecord =>
+        Boolean(item) &&
+        typeof item === 'object' &&
+        typeof (item as FutsalRegistrationRecord).id === 'string' &&
+        typeof (item as FutsalRegistrationRecord).fullName === 'string' &&
+        typeof (item as FutsalRegistrationRecord).className === 'string' &&
+        ((item as FutsalRegistrationRecord).category === 'Putra' ||
+          (item as FutsalRegistrationRecord).category === 'Putri')
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function saveLocalFutsalRegistrations(
+  list: FutsalRegistrationRecord[]
+): void {
+  try {
+    localStorage.setItem(LOCAL_FUTSAL_STORAGE_KEY, JSON.stringify(list));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function mergeFutsalRegistrationLists(
+  primary: FutsalRegistrationRecord[] = [],
+  secondary: FutsalRegistrationRecord[] = []
+): FutsalRegistrationRecord[] {
+  const map = new Map<string, FutsalRegistrationRecord>();
+  const parseTs = (iso?: string) => (iso ? Date.parse(iso) || 0 : 0);
+
+  for (const item of secondary) {
+    if (item && item.id) {
+      map.set(item.id, item);
+    }
+  }
+  for (const item of primary) {
+    if (!item || !item.id) continue;
+    const prev = map.get(item.id);
+    if (!prev || parseTs(item.updatedAt) >= parseTs(prev.updatedAt)) {
+      map.set(item.id, item);
+    }
+  }
+  return Array.from(map.values()).sort((a, b) =>
+    (b.createdAt || '').localeCompare(a.createdAt || '')
+  );
+}
+
+export function upsertLocalFutsalRegistration(
+  record: FutsalRegistrationRecord
+): FutsalRegistrationRecord[] {
+  const existing = readLocalFutsalRegistrations();
+  const merged = mergeFutsalRegistrationLists([record], existing);
+  saveLocalFutsalRegistrations(merged);
+  return merged;
+}
+
+export function removeLocalFutsalRegistration(
+  id: string
+): FutsalRegistrationRecord[] {
+  const next = readLocalFutsalRegistrations().filter((item) => item.id !== id);
+  saveLocalFutsalRegistrations(next);
+  return next;
+}
+
+export function applySaveFutsalRegistrationCloudLocal(
+  payload: AdminDashboardPayload,
+  input: {
+    id?: string;
+    fullName: string;
+    className: string;
+    category: FutsalGenderCategory;
+    source?: 'public_form' | 'admin';
+  }
+):
+  | {
+      ok: true;
+      record: FutsalRegistrationRecord;
+      nextPayload: AdminDashboardPayload;
+    }
+  | { ok: false; error: string } {
+  const cleanName = String(input.fullName ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 120);
+  const cleanClass = String(input.className ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 32);
+  const category: FutsalGenderCategory | null =
+    input.category === 'Putra' || input.category === 'Putri'
+      ? input.category
+      : null;
+
+  if (cleanName.length < 2) {
+    return { ok: false, error: 'Nama Lengkap wajib diisi minimal 2 huruf.' };
+  }
+  if (!cleanClass) {
+    return { ok: false, error: 'Kelas wajib dipilih atau diisi.' };
+  }
+  if (!category) {
+    return { ok: false, error: 'Pilih kategori Putra atau Putri.' };
+  }
+
+  const currentList = [...(payload.futsalRegistrations ?? [])];
+  const existingIdx = input.id
+    ? currentList.findIndex((item) => item.id === input.id)
+    : -1;
+
+  const duplicate = currentList.find(
+    (item, idx) =>
+      idx !== existingIdx &&
+      item.fullName.toLowerCase() === cleanName.toLowerCase() &&
+      item.className.toLowerCase() === cleanClass.toLowerCase()
+  );
+  if (duplicate) {
+    return {
+      ok: false,
+      error: `${cleanName} (${cleanClass}) sudah terdaftar pada Ekstrakurikuler Futsal (${duplicate.category}).`,
+    };
+  }
+
+  const nowIso = new Date().toISOString();
+  let savedRecord: FutsalRegistrationRecord;
+  if (existingIdx >= 0) {
+    savedRecord = {
+      ...currentList[existingIdx],
+      fullName: cleanName,
+      className: cleanClass,
+      category,
+      updatedAt: nowIso,
+    };
+    currentList[existingIdx] = savedRecord;
+  } else {
+    savedRecord = {
+      id:
+        input.id?.trim() ||
+        `fut_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      fullName: cleanName,
+      className: cleanClass,
+      category,
+      source: input.source ?? 'admin',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    currentList.unshift(savedRecord);
+  }
+
+  saveLocalFutsalRegistrations(currentList);
+  return {
+    ok: true,
+    record: savedRecord,
+    nextPayload: {
+      ...payload,
+      futsalRegistrations: currentList,
+    },
+  };
+}
+
+export function applyDeleteFutsalRegistrationCloudLocal(
+  payload: AdminDashboardPayload,
+  registrationId: string
+):
+  | {
+      ok: true;
+      removedName: string;
+      nextPayload: AdminDashboardPayload;
+    }
+  | { ok: false; error: string } {
+  const currentList = payload.futsalRegistrations ?? [];
+  const target = currentList.find((item) => item.id === registrationId);
+  if (!target) {
+    return { ok: false, error: 'Data pendaftar Futsal tidak ditemukan.' };
+  }
+  const nextList = currentList.filter((item) => item.id !== registrationId);
+  saveLocalFutsalRegistrations(nextList);
+  return {
+    ok: true,
+    removedName: target.fullName,
+    nextPayload: {
+      ...payload,
+      futsalRegistrations: nextList,
+    },
+  };
+}
+
 
 

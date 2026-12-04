@@ -2,6 +2,8 @@ import * as XLSX from 'xlsx';
 import type {
   AdminStudentSummary,
   ExamQuestion,
+  FutsalGenderCategory,
+  FutsalRegistrationRecord,
   GradeRecord,
   LmsModule,
   LmsModuleProgress,
@@ -1111,4 +1113,96 @@ export function exportLmsResultsToExcel({
     { bookType: 'xlsx' }
   );
 }
+
+export interface FutsalExportRow {
+  No: number | string;
+  Nama_Lengkap: string;
+  Kelas: string;
+  Putra_Putri: string;
+  Tanggal_Daftar: string;
+  Sumber_Data: string;
+}
+
+export function exportFutsalRegistrationsToFile(params: {
+  registrations: FutsalRegistrationRecord[];
+  classFilter?: string;
+  categoryFilter?: 'ALL' | FutsalGenderCategory;
+  format?: 'xlsx' | 'csv';
+}) {
+  const {
+    registrations,
+    classFilter = 'Semua Kelas',
+    categoryFilter = 'ALL',
+    format = 'xlsx',
+  } = params;
+
+  const filtered = registrations
+    .filter((item) => {
+      if (classFilter !== 'Semua Kelas' && item.className !== classFilter) {
+        return false;
+      }
+      if (categoryFilter !== 'ALL' && item.category !== categoryFilter) {
+        return false;
+      }
+      return true;
+    })
+    .sort((a, b) =>
+      a.className === b.className
+        ? a.fullName.localeCompare(b.fullName)
+        : a.className.localeCompare(b.className)
+    );
+
+  const rows: FutsalExportRow[] =
+    filtered.length > 0
+      ? filtered.map((item, idx) => ({
+          No: idx + 1,
+          Nama_Lengkap: item.fullName,
+          Kelas: item.className,
+          Putra_Putri: item.category,
+          Tanggal_Daftar: item.createdAt
+            ? item.createdAt.slice(0, 19).replace('T', ' ')
+            : '-',
+          Sumber_Data:
+            item.source === 'admin' ? 'Input Admin' : 'Formulir Publik',
+        }))
+      : [
+          {
+            No: '',
+            Nama_Lengkap: 'Belum ada peserta terdaftar',
+            Kelas: '',
+            Putra_Putri: '',
+            Tanggal_Daftar: '',
+            Sumber_Data: '',
+          },
+        ];
+
+  const worksheet = XLSX.utils.json_to_sheet(rows);
+  worksheet['!cols'] = [
+    { wch: 6 },
+    { wch: 32 },
+    { wch: 12 },
+    { wch: 14 },
+    { wch: 22 },
+    { wch: 18 },
+  ];
+
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, worksheet, 'Pendataan Ekskul Futsal');
+
+  const safeClass = (classFilter || 'Semua_Kelas').replace(
+    /[^A-Za-z0-9_-]+/g,
+    '_'
+  );
+  const safeCat =
+    categoryFilter === 'ALL' ? 'Putra_Putri' : String(categoryFilter);
+  const today = new Date().toISOString().slice(0, 10);
+  const filename = `Pendataan_Ekskul_Futsal_SMPN2Ciamis_${safeClass}_${safeCat}_${today}.${format}`;
+
+  if (format === 'csv') {
+    XLSX.writeFile(workbook, filename, { bookType: 'csv' });
+  } else {
+    XLSX.writeFile(workbook, filename, { bookType: 'xlsx' });
+  }
+}
+
 

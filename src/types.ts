@@ -287,6 +287,18 @@ export interface AdminStudentSummary extends StudentRecord {
   lmsCompletedLk2?: number;
 }
 
+export type FutsalGenderCategory = 'Putra' | 'Putri';
+
+export interface FutsalRegistrationRecord {
+  id: string;
+  fullName: string;
+  className: string;
+  category: FutsalGenderCategory;
+  source?: 'public_form' | 'admin';
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface AdminDashboardPayload {
   settings: SchoolSettings;
   students: AdminStudentSummary[];
@@ -304,5 +316,7 @@ export interface AdminDashboardPayload {
   lmsModules?: LmsModule[];
   studentLmsProgress?: Record<string, Record<string, LmsModuleProgress>>;
   attendanceUpdatedAtByStudent?: Record<string, string>;
+  futsalRegistrations?: FutsalRegistrationRecord[];
 }
+
 

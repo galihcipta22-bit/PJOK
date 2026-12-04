@@ -7,9 +7,9 @@ interface NavbarProps {
   schoolName: string;
   role: 'public' | 'student' | 'admin';
   userName?: string;
-  publicView?: 'dashboard' | 'exam';
+  publicView?: 'dashboard' | 'exam' | 'futsal';
   showExamMenu?: boolean;
-  onSelectPublicView?: (view: 'dashboard' | 'exam') => void;
+  onSelectPublicView?: (view: 'dashboard' | 'exam' | 'futsal') => void;
   onOpenLogin: () => void;
   onLogout: () => void;
   onNavigateSection: (sectionId: string) => void;
@@ -65,7 +65,7 @@ export function Navbar({
         {role === 'public' ? (
           <nav
             aria-label="Navigasi Utama"
-            className="hidden items-center gap-6 text-sm font-medium text-slate-600 md:flex"
+            className="hidden items-center gap-4 text-sm font-medium text-slate-600 md:flex lg:gap-5"
           >
             <button
               type="button"
@@ -95,6 +95,22 @@ export function Navbar({
             >
               Portal NISN
             </button>
+            {onSelectPublicView && (
+              <button
+                type="button"
+                onClick={() => {
+                  onSelectPublicView('futsal');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                className={`whitespace-nowrap shrink-0 rounded-lg px-3 py-1.5 text-sm font-semibold transition-colors ${
+                  publicView === 'futsal'
+                    ? 'bg-slate-900 text-white'
+                    : 'bg-slate-100 text-slate-800 hover:bg-slate-200'
+                }`}
+              >
+                Ekskul Futsal
+              </button>
+            )}
             {showExamMenu && onSelectPublicView && (
               <button
                 type="button"

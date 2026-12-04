@@ -36,6 +36,7 @@ import {
   Search,
   Settings,
   Trash2,
+  Trophy,
   Upload,
   UserPlus,
   Users,
@@ -58,6 +59,7 @@ import {
   applyAttendanceScanCloudLocal,
   applyBatchGradesCloudLocal,
   applyDeleteExamQuestionCloudLocal,
+  applyDeleteFutsalRegistrationCloudLocal,
   applyDeleteLmsModuleCloudLocal,
   applyDeleteMaterialCloudLocal,
   applyDeleteSemesterCloudLocal,
@@ -74,6 +76,7 @@ import {
   applySaveClassKkmCloudLocal,
   applySaveExamQuestionCloudLocal,
   applySaveExamSettingsCloudLocal,
+  applySaveFutsalRegistrationCloudLocal,
   applySaveLmsModuleCloudLocal,
   applySaveMaterialCloudLocal,
   applySaveSemesterCloudLocal,
@@ -81,9 +84,13 @@ import {
   applySaveStudentCloudLocal,
   applySingleGradeCloudLocal,
   applySyncAllGradesCloudLocal,
+  mergeFutsalRegistrationLists,
+  readLocalFutsalRegistrations,
+  saveLocalFutsalRegistrations,
   tryJsonApiFetchWithRetry,
 } from '../lib/cloudAdminOperations.ts';
 import {
+  fetchFutsalRegistrationsFromCloud,
   fetchLmsRecapShardsFromCloud,
   isCloudAdminToken,
   isFirebaseAdminReady,
@@ -101,6 +108,8 @@ import type {
   DefaultSnapshotInfo,
   ExamQuestion,
   ExamSettings,
+  FutsalGenderCategory,
+  FutsalRegistrationRecord,
   GradeRecord,
   LmsModule,
   LmsModuleProgress,
@@ -159,6 +168,7 @@ import {
   unlockAttendanceAudio,
 } from '../utils/attendanceVoice.ts';
 import { generateMonthlyPdfReport } from '../utils/pdfExport.ts';
+import { AdminFutsalTab } from './AdminFutsalTab.tsx';
 import { CloudImage, useResolvedMediaUrl } from './CloudImage.tsx';
 import { FutAthleteCard } from './FutAthleteCard.tsx';
 import { StudentIdCardModal } from './StudentIdCardModal.tsx';
@@ -181,6 +191,7 @@ export type AdminRefreshScope =
   | 'exam'
   | 'lms'
   | 'lms_progress'
+  | 'futsal'
   | 'pull'
   | 'sync';
 
@@ -200,6 +211,7 @@ interface AdminDashboardProps {
       | 'exam'
       | 'lms'
       | 'lms_progress'
+      | 'futsal'
       | 'full',
     targetStudentIds?: string[]
   ) => Promise<{ cloudSynced: boolean; warning?: string }>;
@@ -221,6 +233,7 @@ type AdminTab =
   | 'students'
   | 'exam'
   | 'lms'
+  | 'futsal'
   | 'settings';
 
 type ImportMode = 'merge' | 'replace';
@@ -808,6 +821,14 @@ export function AdminDashboard({
     string | null
   >(null);
   const [syncingAllGrades, setSyncingAllGrades] = useState(false);
+
+  // Futsal Extracurricular Database State
+  const [refreshingFutsal, setRefreshingFutsal] = useState(false);
+  const [savingFutsal, setSavingFutsal] = useState(false);
+  const futsalRegistrations = useMemo(
+    () => payload.futsalRegistrations ?? [],
+    [payload.futsalRegistrations]
+  );
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -5020,6 +5041,192 @@ export function AdminDashboard({
     }
   }
 
+  async function handleRefreshFutsalRegistrations() {
+    setRefreshingFutsal(true);
+    setFeedbackBanner(null);
+    try {
+      const [apiRes, cloudList] = await Promise.all([
+        tryJsonApiFetchWithRetry<{ registrations?: FutsalRegistrationRecord[] }>(
+          '/api/admin/futsal-registrations',
+          { headers: { Authorization: `Bearer ${token}` } },
+          isCloudAdminToken(token)
+        ),
+        isFirebaseAdminReady()
+          ? fetchFutsalRegistrationsFromCloud().catch(() => [])
+          : Promise.resolve([] as FutsalRegistrationRecord[]),
+      ]);
+
+      const serverList =
+        apiRes.reachable && apiRes.ok && Array.isArray(apiRes.data?.registrations)
+          ? apiRes.data.registrations
+          : [];
+      const localList = readLocalFutsalRegistrations();
+
+      const merged = mergeFutsalRegistrationLists(
+        cloudList,
+        mergeFutsalRegistrationLists(serverList, localList)
+      );
+      saveLocalFutsalRegistrations(merged);
+
+      const nextPayload: AdminDashboardPayload = {
+        ...payload,
+        futsalRegistrations: merged,
+      };
+      if (onCommitCloudPayload) {
+        await onCommitCloudPayload(nextPayload, 'futsal');
+      }
+      setFeedbackBanner({
+        type: 'success',
+        text: `Data pendaftar ekstrakurikuler Futsal diperbarui (${merged.length} peserta).`,
+      });
+    } catch {
+      setFeedbackBanner({
+        type: 'error',
+        text: 'Gagal menyegarkan data ekstrakurikuler Futsal.',
+      });
+    } finally {
+      setRefreshingFutsal(false);
+    }
+  }
+
+  async function handleSaveFutsalRegistration(input: {
+    id?: string;
+    fullName: string;
+    className: string;
+    category: FutsalGenderCategory;
+  }): Promise<{ ok: boolean; error?: string }> {
+    setSavingFutsal(true);
+    setFeedbackBanner(null);
+    try {
+      const apiRes = await tryJsonApiFetchWithRetry<{
+        ok?: boolean;
+        error?: string;
+        registration?: FutsalRegistrationRecord;
+        registrations?: FutsalRegistrationRecord[];
+      }>(
+        input.id
+          ? `/api/admin/futsal-registrations/${encodeURIComponent(input.id)}`
+          : '/api/admin/futsal-registrations',
+        {
+          method: input.id ? 'PUT' : 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            fullName: input.fullName,
+            className: input.className,
+            category: input.category,
+          }),
+        },
+        isCloudAdminToken(token)
+      );
+
+      let nextPayload: AdminDashboardPayload;
+      if (apiRes.reachable) {
+        if (!apiRes.ok || !Array.isArray(apiRes.data?.registrations)) {
+          return {
+            ok: false,
+            error:
+              apiRes.data?.error || 'Gagal menyimpan data peserta Futsal.',
+          };
+        }
+        saveLocalFutsalRegistrations(apiRes.data.registrations);
+        nextPayload = {
+          ...payload,
+          futsalRegistrations: apiRes.data.registrations,
+        };
+      } else {
+        const localRes = applySaveFutsalRegistrationCloudLocal(payload, {
+          id: input.id,
+          fullName: input.fullName,
+          className: input.className,
+          category: input.category,
+          source: 'admin',
+        });
+        if (!localRes.ok) {
+          return { ok: false, error: localRes.error };
+        }
+        nextPayload = localRes.nextPayload;
+      }
+
+      if (onCommitCloudPayload) {
+        const cloudRes = await onCommitCloudPayload(nextPayload, 'futsal');
+        setFeedbackBanner({
+          type: cloudRes.cloudSynced ? 'success' : 'warning',
+          text: input.id
+            ? `Data ${input.fullName} berhasil diperbarui.`
+            : `Peserta ${input.fullName} berhasil ditambahkan ke database Futsal.`,
+        });
+      }
+      return { ok: true };
+    } catch {
+      return {
+        ok: false,
+        error: 'Terjadi kesalahan saat menyimpan data peserta Futsal.',
+      };
+    } finally {
+      setSavingFutsal(false);
+    }
+  }
+
+  async function handleDeleteFutsalRegistration(id: string) {
+    setSavingFutsal(true);
+    setFeedbackBanner(null);
+    try {
+      const apiRes = await tryJsonApiFetchWithRetry<{
+        ok?: boolean;
+        error?: string;
+        registrations?: FutsalRegistrationRecord[];
+      }>(
+        `/api/admin/futsal-registrations/${encodeURIComponent(id)}`,
+        {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${token}` },
+        },
+        isCloudAdminToken(token)
+      );
+
+      let nextPayload: AdminDashboardPayload;
+      if (apiRes.reachable) {
+        if (!apiRes.ok || !Array.isArray(apiRes.data?.registrations)) {
+          setFeedbackBanner({
+            type: 'error',
+            text: apiRes.data?.error || 'Gagal menghapus data peserta Futsal.',
+          });
+          return;
+        }
+        saveLocalFutsalRegistrations(apiRes.data.registrations);
+        nextPayload = {
+          ...payload,
+          futsalRegistrations: apiRes.data.registrations,
+        };
+      } else {
+        const localRes = applyDeleteFutsalRegistrationCloudLocal(payload, id);
+        if (!localRes.ok) {
+          setFeedbackBanner({ type: 'error', text: localRes.error });
+          return;
+        }
+        nextPayload = localRes.nextPayload;
+      }
+
+      if (onCommitCloudPayload) {
+        await onCommitCloudPayload(nextPayload, 'futsal');
+      }
+      setFeedbackBanner({
+        type: 'success',
+        text: 'Data pendaftar ekstrakurikuler Futsal berhasil dihapus.',
+      });
+    } catch {
+      setFeedbackBanner({
+        type: 'error',
+        text: 'Gagal menghapus data pendaftar Futsal.',
+      });
+    } finally {
+      setSavingFutsal(false);
+    }
+  }
+
   async function handleImportExamSpreadsheet(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -5564,7 +5771,7 @@ export function AdminDashboard({
       <div
         role="navigation"
         aria-label="Menu Utama Dashboard Admin"
-        className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-8 items-center gap-1 border-t border-slate-200/90 bg-white/95 px-2 py-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))] shadow-[0_-6px_24px_-6px_rgba(15,23,42,0.12)] backdrop-blur-md md:static md:z-auto md:mt-6 md:flex md:flex-wrap md:items-center md:gap-1 md:rounded-xl md:border md:border-slate-200 md:bg-white md:p-1.5 md:shadow-none md:backdrop-blur-none"
+        className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-9 items-center gap-0.5 border-t border-slate-200/90 bg-white/95 px-1.5 py-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))] shadow-[0_-6px_24px_-6px_rgba(15,23,42,0.12)] backdrop-blur-md md:static md:z-auto md:mt-6 md:flex md:flex-wrap md:items-center md:gap-1 md:rounded-xl md:border md:border-slate-200 md:bg-white md:p-1.5 md:shadow-none md:backdrop-blur-none"
       >
         {(
           [
@@ -5575,6 +5782,7 @@ export function AdminDashboard({
             { id: 'students', label: 'Data Siswa & Foto', icon: Users },
             { id: 'exam', label: 'Bank Soal Ujian', icon: ClipboardList },
             { id: 'lms', label: 'LMS & LK Materi', icon: GraduationCap },
+            { id: 'futsal', label: 'Ekskul Futsal', icon: Trophy },
             { id: 'settings', label: 'Pengaturan & Logo', icon: Settings },
           ] as const
         ).map((item) => {
@@ -12559,6 +12767,19 @@ export function AdminDashboard({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Tab 8: Database Pendataan Ekstrakurikuler Futsal */}
+      {activeTab === 'futsal' && (
+        <AdminFutsalTab
+          registrations={futsalRegistrations}
+          availableClasses={activeClasses}
+          refreshing={refreshingFutsal}
+          saving={savingFutsal}
+          onRefresh={handleRefreshFutsalRegistrations}
+          onSaveRegistration={handleSaveFutsalRegistration}
+          onDeleteRegistration={handleDeleteFutsalRegistration}
+        />
       )}
 
       {/* FUT Card Preview Modal */}

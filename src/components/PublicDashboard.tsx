@@ -8,6 +8,7 @@ import {
   ShieldCheck,
   TrendingDown,
   TrendingUp,
+  Trophy,
   Users,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
@@ -42,6 +43,7 @@ interface PublicDashboardProps {
   onChangeSemester: (sem: string) => void;
   onOpenLogin: (initialTab?: 'student' | 'admin') => void;
   onOpenExam: () => void;
+  onOpenFutsal: () => void;
   examSummary?: {
     title: string;
     questionCount: number;
@@ -60,6 +62,7 @@ export function PublicDashboard({
   onChangeSemester,
   onOpenLogin,
   onOpenExam,
+  onOpenFutsal,
   examSummary,
 }: PublicDashboardProps) {
   const [heroImgError, setHeroImgError] = useState(false);
@@ -172,6 +175,14 @@ export function PublicDashboard({
             )}
             <button
               type="button"
+              onClick={onOpenFutsal}
+              className="inline-flex items-center gap-2 rounded-lg border border-emerald-600 bg-emerald-50 px-5 py-2.5 text-sm font-semibold text-emerald-800 transition-colors hover:bg-emerald-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 whitespace-nowrap shrink-0"
+            >
+              <Trophy className="h-4 w-4 text-emerald-700" />
+              <span>Daftar Ekskul Futsal</span>
+            </button>
+            <button
+              type="button"
               onClick={() => onOpenLogin('admin')}
               className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-5 py-2.5 text-sm font-semibold text-slate-800 transition-colors hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 whitespace-nowrap shrink-0"
             >
@@ -271,6 +282,37 @@ export function PublicDashboard({
           </div>
         </section>
       )}
+
+      {/* Formulir Pendataan Ekstrakurikuler Futsal */}
+      <section
+        id="ekskul-futsal"
+        className="mt-6 flex flex-col items-start justify-between gap-5 rounded-2xl border border-slate-200 bg-white p-6 sm:flex-row sm:items-center"
+      >
+        <div className="max-w-2xl">
+          <div className="flex items-center gap-2 text-xs font-semibold text-emerald-700">
+            <Trophy className="h-4 w-4" />
+            <span>Pendataan Terbuka · Tim Putra &amp; Tim Putri</span>
+          </div>
+          <h2 className="mt-1.5 font-display text-xl font-bold text-slate-900">
+            Formulir Pendataan Ekstrakurikuler Futsal {settings.schoolName}
+          </h2>
+          <p className="mt-1 text-xs leading-relaxed text-slate-600">
+            Siswa kelas VII, VIII, dan IX yang berminat mengikuti ekstrakurikuler
+            Futsal Putra atau Putri dapat langsung mengisi formulir pendataan
+            (Nama Lengkap, Kelas, Putra/Putri) tanpa perlu login.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={onOpenFutsal}
+          className="inline-flex shrink-0 items-center gap-2 rounded-xl bg-slate-900 px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 whitespace-nowrap"
+        >
+          <Trophy className="h-4 w-4 text-emerald-400" />
+          <span>Isi Formulir Futsal</span>
+          <ArrowUpRight className="h-4 w-4" />
+        </button>
+      </section>
 
       {/* Filter Bar per Kelas & Semester */}
       <section className="mt-8 flex flex-col gap-4 rounded-2xl border border-slate-200 bg-white p-5 sm:flex-row sm:items-center sm:justify-between">

@@ -15,6 +15,7 @@ import {
   getDefaultSnapshotInfo,
   getExamQuestions,
   getExamSettings,
+  getFutsalRegistrations,
   getLmsModules,
   getSemesterKkmMap,
   getStudentLmsProgressMap,
@@ -33,6 +34,8 @@ import type {
   AttendanceStatus,
   ExamQuestion,
   ExamSettings,
+  FutsalGenderCategory,
+  FutsalRegistrationRecord,
   GradeRecord,
   LmsModule,
   LmsModuleProgress,
@@ -504,6 +507,79 @@ async function startServer() {
     });
   });
 
+  // 1c. Public Futsal Extracurricular Registration Form (No Login Required)
+  app.post('/api/public/futsal-registrations', (req, res) => {
+    const body = req.body as Partial<{
+      id: string;
+      fullName: string;
+      className: string;
+      category: string;
+    }>;
+
+    const cleanName = String(body.fullName ?? '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 120);
+    const cleanClass = String(body.className ?? '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 32);
+    const rawCat = String(body.category ?? '').trim();
+    const category: FutsalGenderCategory | null =
+      rawCat === 'Putra' || rawCat === 'Putri' ? rawCat : null;
+
+    if (cleanName.length < 2) {
+      res.status(400).json({ error: 'Nama Lengkap wajib diisi minimal 2 huruf.' });
+      return;
+    }
+    if (!cleanClass) {
+      res.status(400).json({ error: 'Kelas wajib dipilih atau diisi.' });
+      return;
+    }
+    if (!category) {
+      res.status(400).json({ error: 'Kategori Putra atau Putri wajib dipilih.' });
+      return;
+    }
+
+    const db = getDb();
+    const list = Array.isArray(db.futsalRegistrations)
+      ? [...db.futsalRegistrations]
+      : [];
+    const duplicate = list.find(
+      (item) =>
+        item.fullName.toLowerCase() === cleanName.toLowerCase() &&
+        item.className.toLowerCase() === cleanClass.toLowerCase()
+    );
+    if (duplicate) {
+      res.status(409).json({
+        error: `${cleanName} (${cleanClass}) sudah terdaftar pada Ekstrakurikuler Futsal (${duplicate.category}).`,
+      });
+      return;
+    }
+
+    const rawId = String(body.id ?? '')
+      .replace(/[^a-zA-Z0-9_-]/g, '_')
+      .slice(0, 120);
+    const id =
+      rawId ||
+      `fut_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const nowIso = new Date().toISOString();
+
+    const record: FutsalRegistrationRecord = {
+      id,
+      fullName: cleanName,
+      className: cleanClass,
+      category,
+      source: 'public_form',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    db.futsalRegistrations = [record, ...list];
+    saveDb(db);
+    res.status(201).json({ ok: true, registration: record });
+  });
+
   // 2. Authentication: Student Login via NIS only
   app.post('/api/auth/student', (req, res) => {
     const { nis } = req.body as { nis?: string };
@@ -845,6 +921,7 @@ async function startServer() {
       examQuestions: getExamQuestions(db),
       lmsModules,
       studentLmsProgress: allStudentLmsProgress,
+      futsalRegistrations: getFutsalRegistrations(db),
       ...(db.attendanceUpdatedAtByStudent
         ? { attendanceUpdatedAtByStudent: db.attendanceUpdatedAtByStudent }
         : {}),
@@ -3080,6 +3157,175 @@ async function startServer() {
     });
   });
 
+  // 13b. Admin: Futsal Extracurricular Registration Database CRUD
+  app.get('/api/admin/futsal-registrations', requireAuth('admin'), (_req, res) => {
+    const db = getDb();
+    res.json({ registrations: getFutsalRegistrations(db) });
+  });
+
+  app.post('/api/admin/futsal-registrations', requireAuth('admin'), (req, res) => {
+    const body = req.body as Partial<{
+      id: string;
+      fullName: string;
+      className: string;
+      category: string;
+    }>;
+    const cleanName = String(body.fullName ?? '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 120);
+    const cleanClass = String(body.className ?? '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 32);
+    const rawCat = String(body.category ?? '').trim();
+    const category: FutsalGenderCategory | null =
+      rawCat === 'Putra' || rawCat === 'Putri' ? rawCat : null;
+
+    if (cleanName.length < 2) {
+      res.status(400).json({ error: 'Nama Lengkap wajib diisi minimal 2 huruf.' });
+      return;
+    }
+    if (!cleanClass) {
+      res.status(400).json({ error: 'Kelas wajib diisi.' });
+      return;
+    }
+    if (!category) {
+      res.status(400).json({ error: 'Pilih kategori Putra atau Putri.' });
+      return;
+    }
+
+    const db = getDb();
+    const list = Array.isArray(db.futsalRegistrations)
+      ? [...db.futsalRegistrations]
+      : [];
+    const duplicate = list.find(
+      (item) =>
+        item.fullName.toLowerCase() === cleanName.toLowerCase() &&
+        item.className.toLowerCase() === cleanClass.toLowerCase()
+    );
+    if (duplicate) {
+      res.status(409).json({
+        error: `${cleanName} (${cleanClass}) sudah ada di database Futsal.`,
+      });
+      return;
+    }
+
+    const rawId = String(body.id ?? '')
+      .replace(/[^a-zA-Z0-9_-]/g, '_')
+      .slice(0, 120);
+    const id =
+      rawId ||
+      `fut_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const nowIso = new Date().toISOString();
+    const created: FutsalRegistrationRecord = {
+      id,
+      fullName: cleanName,
+      className: cleanClass,
+      category,
+      source: 'admin',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    db.futsalRegistrations = [created, ...list];
+    saveDb(db);
+    res.status(201).json({
+      ok: true,
+      registration: created,
+      registrations: getFutsalRegistrations(db),
+    });
+  });
+
+  app.put('/api/admin/futsal-registrations/:id', requireAuth('admin'), (req, res) => {
+    const { id } = req.params;
+    const body = req.body as Partial<{
+      fullName: string;
+      className: string;
+      category: string;
+    }>;
+    const cleanName = String(body.fullName ?? '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 120);
+    const cleanClass = String(body.className ?? '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 32);
+    const rawCat = String(body.category ?? '').trim();
+    const category: FutsalGenderCategory | null =
+      rawCat === 'Putra' || rawCat === 'Putri' ? rawCat : null;
+
+    if (cleanName.length < 2) {
+      res.status(400).json({ error: 'Nama Lengkap wajib diisi minimal 2 huruf.' });
+      return;
+    }
+    if (!cleanClass) {
+      res.status(400).json({ error: 'Kelas wajib diisi.' });
+      return;
+    }
+    if (!category) {
+      res.status(400).json({ error: 'Pilih kategori Putra atau Putri.' });
+      return;
+    }
+
+    const db = getDb();
+    const list = Array.isArray(db.futsalRegistrations)
+      ? [...db.futsalRegistrations]
+      : [];
+    const targetIdx = list.findIndex((item) => item.id === id);
+    if (targetIdx === -1) {
+      res.status(404).json({ error: 'Data pendaftar Futsal tidak ditemukan.' });
+      return;
+    }
+
+    const duplicate = list.find(
+      (item, idx) =>
+        idx !== targetIdx &&
+        item.fullName.toLowerCase() === cleanName.toLowerCase() &&
+        item.className.toLowerCase() === cleanClass.toLowerCase()
+    );
+    if (duplicate) {
+      res.status(409).json({
+        error: `${cleanName} (${cleanClass}) sudah terdaftar pada entri lain.`,
+      });
+      return;
+    }
+
+    const updated: FutsalRegistrationRecord = {
+      ...list[targetIdx],
+      fullName: cleanName,
+      className: cleanClass,
+      category,
+      updatedAt: new Date().toISOString(),
+    };
+    list[targetIdx] = updated;
+    db.futsalRegistrations = list;
+    saveDb(db);
+
+    res.json({
+      ok: true,
+      registration: updated,
+      registrations: getFutsalRegistrations(db),
+    });
+  });
+
+  app.delete('/api/admin/futsal-registrations/:id', requireAuth('admin'), (req, res) => {
+    const { id } = req.params;
+    const db = getDb();
+    const list = Array.isArray(db.futsalRegistrations)
+      ? [...db.futsalRegistrations]
+      : [];
+    const filtered = list.filter((item) => item.id !== id);
+    if (filtered.length === list.length) {
+      res.status(404).json({ error: 'Data pendaftar Futsal tidak ditemukan.' });
+      return;
+    }
+    db.futsalRegistrations = filtered;
+    saveDb(db);
+    res.json({ ok: true, registrations: getFutsalRegistrations(db) });
+  });
+
   // 14. Admin: Hydrate server cache from Cloud Firestore snapshot (keeps multi-instance & local cache aligned)
   app.post('/api/admin/hydrate', requireAuth('admin'), (req, res) => {
     const body = req.body as Partial<{
@@ -3097,6 +3343,7 @@ async function startServer() {
       lmsModules: LmsModule[];
       studentLmsProgress: Record<string, Record<string, LmsModuleProgress>>;
       attendanceUpdatedAtByStudent: Record<string, string>;
+      futsalRegistrations: FutsalRegistrationRecord[];
       forceOverwrite: boolean;
     }>;
 
@@ -3254,6 +3501,27 @@ async function startServer() {
     }
     if (Array.isArray(body.notifications)) {
       db.notifications = body.notifications;
+    }
+    if (Array.isArray(body.futsalRegistrations)) {
+      if (body.forceOverwrite) {
+        db.futsalRegistrations = body.futsalRegistrations;
+      } else {
+        const mergedFutsal = new Map<string, FutsalRegistrationRecord>();
+        const parseTs = (iso?: string) => (iso ? Date.parse(iso) || 0 : 0);
+        (db.futsalRegistrations ?? []).forEach((item) => {
+          mergedFutsal.set(item.id, item);
+        });
+        body.futsalRegistrations.forEach((incomingItem) => {
+          const prev = mergedFutsal.get(incomingItem.id);
+          if (
+            !prev ||
+            parseTs(incomingItem.updatedAt) >= parseTs(prev.updatedAt)
+          ) {
+            mergedFutsal.set(incomingItem.id, incomingItem);
+          }
+        });
+        db.futsalRegistrations = Array.from(mergedFutsal.values());
+      }
     }
 
     const hydratedReconciled = reconcileAllGradesConsistency({

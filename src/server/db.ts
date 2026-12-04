@@ -8,6 +8,7 @@ import type {
   DefaultSnapshotInfo,
   ExamQuestion,
   ExamSettings,
+  FutsalRegistrationRecord,
   GradeRecord,
   LmsModule,
   LmsModuleProgress,
@@ -71,6 +72,7 @@ export interface DatabaseState {
   lmsModules?: LmsModule[];
   studentLmsProgress?: Record<string, Record<string, LmsModuleProgress>>;
   attendanceUpdatedAtByStudent?: Record<string, string>;
+  futsalRegistrations?: FutsalRegistrationRecord[];
 }
 
 export const DEFAULT_KKM = 78;
@@ -300,6 +302,10 @@ function applyDbMigrations(dbState: DatabaseState): boolean {
   }
   if (!dbState.studentLmsProgress || typeof dbState.studentLmsProgress !== 'object') {
     dbState.studentLmsProgress = {};
+    needsMigration = true;
+  }
+  if (!Array.isArray(dbState.futsalRegistrations)) {
+    dbState.futsalRegistrations = [];
     needsMigration = true;
   }
   return needsMigration;
@@ -796,6 +802,7 @@ function createSeedDatabase(): DatabaseState {
     })),
     lmsModules: DEFAULT_LMS_MODULES.map((m) => ({ ...m })),
     studentLmsProgress: {},
+    futsalRegistrations: [],
   };
 }
 
@@ -1069,6 +1076,17 @@ export function getAllStudentLmsProgress(
   db: DatabaseState
 ): Record<string, Record<string, LmsModuleProgress>> {
   return db.studentLmsProgress ? { ...db.studentLmsProgress } : {};
+}
+
+export function getFutsalRegistrations(
+  db: DatabaseState
+): FutsalRegistrationRecord[] {
+  const list = Array.isArray(db.futsalRegistrations)
+    ? db.futsalRegistrations
+    : [];
+  return [...list].sort((a, b) =>
+    (b.createdAt || '').localeCompare(a.createdAt || '')
+  );
 }
 
 export async function dispatchWhatsappGateway(

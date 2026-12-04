@@ -424,6 +424,22 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "entries", "createdAt", "updatedAt"]
+    },
+    "FutsalRegistration": {
+      "title": "FutsalRegistration",
+      "description": "Pendaftaran peserta ekstrakurikuler Futsal SMPN 2 Ciamis",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "fullName": { "type": "string" },
+        "className": { "type": "string" },
+        "category": { "type": "string", "enum": ["Putra", "Putri"] },
+        "source": { "type": "string", "enum": ["public_form", "admin"] },
+        "ownerUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "fullName", "className", "category", "source", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -478,6 +494,10 @@
     "/lms_recap_shards/{shardId}": {
       "schema": { "$ref": "#/entities/LmsRecapShard" },
       "description": "Sharded non-PII LMS recap index keyed by hashed reportId for zero-auth-barrier live admin sync"
+    },
+    "/futsal_registrations/{registrationId}": {
+      "schema": { "$ref": "#/entities/FutsalRegistration" },
+      "description": "Futsal extracurricular registration submissions (public create, admin read/edit/delete)"
     }
   }
 }

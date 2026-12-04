@@ -58,6 +58,7 @@ import {
 } from '../utils/lmsDefaults.ts';
 import { resolveCloudMediaUrl } from './CloudImage.tsx';
 import { FutAthleteCard } from './FutAthleteCard.tsx';
+import { FutsalRegistrationView } from './FutsalRegistrationView.tsx';
 import { StudentLmsWorkspace } from './StudentLmsWorkspace.tsx';
 
 interface StudentPortalProps {
@@ -81,7 +82,7 @@ export function StudentPortal({
     availableSemesters,
   } = payload;
 
-  const [activePortalTab, setActivePortalTab] = useState<'rapor' | 'lms'>(
+  const [activePortalTab, setActivePortalTab] = useState<'rapor' | 'lms' | 'futsal'>(
     'rapor'
   );
   const [selectedSemester, setSelectedSemester] = useState<string>(
@@ -697,6 +698,18 @@ export function StudentPortal({
               {lmsSummary.totalPoints} Poin
             </span>
           </button>
+          <button
+            type="button"
+            onClick={() => setActivePortalTab('futsal')}
+            className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition-colors ${
+              activePortalTab === 'futsal'
+                ? 'bg-slate-900 text-white'
+                : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
+            }`}
+          >
+            <Sparkles className="h-4 w-4 text-emerald-500" />
+            <span>Daftar Ekskul Futsal</span>
+          </button>
         </div>
 
         {activePortalTab === 'rapor' && (
@@ -711,7 +724,20 @@ export function StudentPortal({
         )}
       </div>
 
-      {activePortalTab === 'lms' ? (
+      {activePortalTab === 'futsal' ? (
+        <div className="mt-4">
+          <FutsalRegistrationView
+            schoolName={settings.schoolName}
+            teacherName={settings.teacherName}
+            availableClasses={[student.className]}
+            initialName={student.name}
+            initialClass={student.className}
+            initialCategory={student.gender === 'P' ? 'Putri' : 'Putra'}
+            backLabel="Kembali ke Rapor Nilai"
+            onBackToDashboard={() => setActivePortalTab('rapor')}
+          />
+        </div>
+      ) : activePortalTab === 'lms' ? (
         <StudentLmsWorkspace
           token={token}
           student={student}
