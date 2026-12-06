@@ -805,7 +805,7 @@ export function AdminDashboard({
   const [confirmDeleteLmsQuestionId, setConfirmDeleteLmsQuestionId] = useState<
     string | null
   >(null);
-  const lmsEditorRef = useRef<HTMLDivElement | null>(null);
+  const lmsEditorRef = useRef<HTMLFormElement | null>(null);
   const lmsQuestionsSectionRef = useRef<HTMLDivElement | null>(null);
 
   // Import Mode & Confirmation Modal State
@@ -11221,13 +11221,11 @@ export function AdminDashboard({
 
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
             {/* Left Column: Create / Edit LMS Module + Inline Question Editor */}
-            <div
-              ref={lmsEditorRef}
-              className="space-y-6 lg:col-span-5 lg:self-start"
-            >
+            <div className="contents lg:block lg:space-y-6 lg:col-span-5 lg:self-start">
               <form
+                ref={lmsEditorRef}
                 onSubmit={handleSaveLmsModule}
-                className="space-y-4 rounded-2xl border border-slate-200 bg-white p-6"
+                className="order-2 space-y-4 rounded-2xl border border-slate-200 bg-white p-6 lg:order-none"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="font-display text-base font-bold text-slate-900">
@@ -11621,7 +11619,7 @@ export function AdminDashboard({
               return (
                 <div
                   ref={lmsQuestionsSectionRef}
-                  className="space-y-4 rounded-2xl border border-slate-200 bg-white p-6"
+                  className="order-3 space-y-4 rounded-2xl border border-slate-200 bg-white p-6 lg:order-none"
                 >
                   <div className="flex flex-wrap items-start justify-between gap-2 border-b border-slate-100 pb-3">
                     <div>
@@ -11976,8 +11974,8 @@ export function AdminDashboard({
             </div>
 
             {/* Right Panel: Module Directory & Student LMS Points Recap */}
-            <div className="space-y-6 lg:col-span-7">
-              <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-6">
+            <div className="contents lg:block lg:space-y-6 lg:col-span-7">
+              <div className="order-4 rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 lg:order-none">
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3 sm:border-b-0 sm:pb-0">
                   <div className="min-w-0">
                     <h3 className="font-display text-base font-bold text-slate-900">
@@ -12375,7 +12373,7 @@ export function AdminDashboard({
                 );
 
                 return (
-                  <div className="flex flex-col rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 lg:min-h-[960px]">
+                  <div className="order-1 flex flex-col rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 lg:order-none lg:min-h-[960px]">
                     <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
                       <div>
                         <div className="flex flex-wrap items-center gap-2">
