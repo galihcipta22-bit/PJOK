@@ -197,6 +197,10 @@ function applyDbMigrations(dbState: DatabaseState): boolean {
     dbState.settings.lmsMenuEnabled = true;
     needsMigration = true;
   }
+  if (dbState.settings && typeof dbState.settings.futsalMenuEnabled !== 'boolean') {
+    dbState.settings.futsalMenuEnabled = true;
+    needsMigration = true;
+  }
   if (!Array.isArray(dbState.semesters) || dbState.semesters.length === 0) {
     const semSet = new Set<string>(DEFAULT_SEMESTERS);
     dbState.grades.forEach((g) => {
@@ -357,6 +361,7 @@ function createSeedDatabase(): DatabaseState {
       tiktok: 'https://tiktok.com/@smpn2ciamis',
     },
     lmsMenuEnabled: true,
+    futsalMenuEnabled: true,
   };
 
   const rawStudents: Array<

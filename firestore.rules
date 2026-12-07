@@ -71,7 +71,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'id', 'schoolName', 'teacherName', 'teacherNip', 'schoolAddress',
           'activeSemester', 'logoUrl', 'heroImageUrl', 'whatsappGatewayUrl', 'whatsappGatewayToken',
-          'socialLinks', 'materials', 'semesters', 'semesterKkm', 'classKkm', 'lmsMenuEnabled',
+          'socialLinks', 'materials', 'semesters', 'semesterKkm', 'classKkm', 'lmsMenuEnabled', 'futsalMenuEnabled',
           'ownerUid', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.id) &&
@@ -90,6 +90,7 @@ service cloud.firestore {
         (!('semesterKkm' in data) || data.semesterKkm is map) &&
         (!('classKkm' in data) || data.classKkm is map) &&
         (!('lmsMenuEnabled' in data) || data.lmsMenuEnabled is bool) &&
+        (!('futsalMenuEnabled' in data) || data.futsalMenuEnabled is bool) &&
         isValidId(data.ownerUid) &&
         data.ownerUid == request.auth.uid &&
         data.createdAt is timestamp &&
@@ -321,7 +322,7 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly([
           'schoolName', 'teacherName', 'teacherNip', 'schoolAddress',
           'activeSemester', 'logoUrl', 'heroImageUrl', 'whatsappGatewayUrl', 'whatsappGatewayToken',
-          'socialLinks', 'materials', 'semesters', 'semesterKkm', 'classKkm', 'lmsMenuEnabled', 'updatedAt'
+          'socialLinks', 'materials', 'semesters', 'semesterKkm', 'classKkm', 'lmsMenuEnabled', 'futsalMenuEnabled', 'updatedAt'
         ]);
       allow delete: if isValidId(configId) && isAdmin();
     }

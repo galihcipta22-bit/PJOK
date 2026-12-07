@@ -528,6 +528,7 @@ function buildPublicSettings(
       tiktok: settings.socialLinks?.tiktok || '',
     },
     lmsMenuEnabled: settings.lmsMenuEnabled !== false,
+    futsalMenuEnabled: settings.futsalMenuEnabled !== false,
   };
   if (includeHero) {
     base.heroImageUrl = settings.heroImageUrl?.trim() || DEFAULT_HERO_IMAGE_URL;
@@ -2664,6 +2665,7 @@ export async function syncConfigAndOverviewToCloud(
       semesterKkm: payload.semesterKkm,
       classKkm,
       lmsMenuEnabled: cleanSettings.lmsMenuEnabled !== false,
+      futsalMenuEnabled: cleanSettings.futsalMenuEnabled !== false,
     };
 
     const existingCfg = configSnap.data();
@@ -2691,7 +2693,8 @@ export async function syncConfigAndOverviewToCloud(
       !stableEqual(existingCfg.materials, configFields.materials) ||
       !stableEqual(existingCfg.semesters, configFields.semesters) ||
       !stableEqual(existingCfg.semesterKkm, configFields.semesterKkm) ||
-      !stableEqual(existingCfg.classKkm, configFields.classKkm);
+      !stableEqual(existingCfg.classKkm, configFields.classKkm) ||
+      !stableEqual(existingCfg.futsalMenuEnabled, configFields.futsalMenuEnabled);
 
     if (studentVisibleConfigChanged) {
       await syncStudentReportsSubset({
@@ -3622,6 +3625,7 @@ async function syncFullDatabaseToCloudInternal(
     semesterKkm: payload.semesterKkm,
     classKkm,
     lmsMenuEnabled: cleanSettings.lmsMenuEnabled !== false,
+    futsalMenuEnabled: cleanSettings.futsalMenuEnabled !== false,
   };
   try {
     if (configSnap.exists()) {
@@ -4130,6 +4134,8 @@ export async function loadAdminDashboardFromCloud(
     },
     lmsMenuEnabled:
       typeof cfg.lmsMenuEnabled === 'boolean' ? cfg.lmsMenuEnabled : true,
+    futsalMenuEnabled:
+      typeof cfg.futsalMenuEnabled === 'boolean' ? cfg.futsalMenuEnabled : true,
   };
 
   const rawMaterials: MaterialDefinition[] = Array.isArray(cfg.materials)
@@ -4779,7 +4785,10 @@ export async function loadAdminDashboardFromCloud(
             | {
                 totalStudents?: number;
                 summary?: { totalStudents?: number };
-                settings?: { activeSemester?: string };
+                settings?: {
+                  activeSemester?: string;
+                  futsalMenuEnabled?: boolean;
+                };
               }
             | undefined;
           const ovTotalStudents =
@@ -4787,7 +4796,9 @@ export async function loadAdminDashboardFromCloud(
           if (
             !ov ||
             ovTotalStudents !== students.length ||
-            ov.settings?.activeSemester !== activeSem
+            ov.settings?.activeSemester !== activeSem ||
+            (ov.settings?.futsalMenuEnabled ?? true) !==
+              (settings.futsalMenuEnabled !== false)
           ) {
             needsSnapshotHeal = true;
             break;

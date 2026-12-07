@@ -542,6 +542,13 @@ async function startServer() {
     }
 
     const db = getDb();
+    if (db.settings.futsalMenuEnabled === false) {
+      res.status(403).json({
+        error:
+          'Pendataan Ekstrakurikuler Futsal saat ini sedang disembunyikan oleh guru PJOK.',
+      });
+      return;
+    }
     const list = Array.isArray(db.futsalRegistrations)
       ? [...db.futsalRegistrations]
       : [];
@@ -2450,6 +2457,10 @@ async function startServer() {
         body.lmsMenuEnabled !== undefined
           ? Boolean(body.lmsMenuEnabled)
           : db.settings.lmsMenuEnabled ?? true,
+      futsalMenuEnabled:
+        body.futsalMenuEnabled !== undefined
+          ? Boolean(body.futsalMenuEnabled)
+          : db.settings.futsalMenuEnabled ?? true,
       socialLinks: {
         ...db.settings.socialLinks,
         ...(body.socialLinks || {}),
@@ -3357,6 +3368,21 @@ async function startServer() {
     res.json({ ok: true, registrations: getFutsalRegistrations(db) });
   });
 
+  app.put('/api/admin/futsal/visibility', requireAuth('admin'), (req, res) => {
+    const { futsalMenuEnabled } = req.body as { futsalMenuEnabled?: boolean };
+    const nextEnabled = futsalMenuEnabled !== false;
+    const db = getDb();
+    db.settings = {
+      ...db.settings,
+      futsalMenuEnabled: nextEnabled,
+    };
+    saveDb(db);
+    res.json({
+      futsalMenuEnabled: nextEnabled,
+      settings: db.settings,
+    });
+  });
+
   // 14. Admin: Hydrate server cache from Cloud Firestore snapshot (keeps multi-instance & local cache aligned)
   app.post('/api/admin/hydrate', requireAuth('admin'), (req, res) => {
     const body = req.body as Partial<{
@@ -3404,6 +3430,10 @@ async function startServer() {
           body.settings.lmsMenuEnabled !== undefined
             ? Boolean(body.settings.lmsMenuEnabled)
             : db.settings.lmsMenuEnabled ?? true,
+        futsalMenuEnabled:
+          body.settings.futsalMenuEnabled !== undefined
+            ? Boolean(body.settings.futsalMenuEnabled)
+            : db.settings.futsalMenuEnabled ?? true,
         whatsappGatewayToken:
           body.settings.whatsappGatewayToken === 'CONFIGURED'
             ? db.settings.whatsappGatewayToken

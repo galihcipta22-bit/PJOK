@@ -1,4 +1,6 @@
 import {
+  Eye,
+  EyeOff,
   FileSpreadsheet,
   Pencil,
   Plus,
@@ -22,6 +24,9 @@ interface AdminFutsalTabProps {
   availableClasses: string[];
   refreshing: boolean;
   saving: boolean;
+  futsalMenuEnabled: boolean;
+  savingVisibility?: boolean;
+  onToggleVisibility: (nextVisible: boolean) => Promise<void>;
   onRefresh: () => Promise<void>;
   onSaveRegistration: (input: {
     id?: string;
@@ -52,6 +57,9 @@ export function AdminFutsalTab({
   availableClasses,
   refreshing,
   saving,
+  futsalMenuEnabled,
+  savingVisibility = false,
+  onToggleVisibility,
   onRefresh,
   onSaveRegistration,
   onDeleteRegistration,
@@ -230,6 +238,86 @@ export function AdminFutsalTab({
               <FileSpreadsheet className="h-3.5 w-3.5" />
               <span>Export Excel (.xlsx)</span>
             </button>
+          </div>
+        </div>
+
+        {/* Quick Visibility Bar */}
+        <div
+          className={`mt-5 flex flex-col justify-between gap-3 rounded-xl border p-3.5 sm:flex-row sm:items-center ${
+            futsalMenuEnabled
+              ? 'border-emerald-200 bg-emerald-50/70'
+              : 'border-amber-300 bg-amber-50/80'
+          }`}
+        >
+          <div className="flex items-start gap-3">
+            <div
+              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${
+                futsalMenuEnabled
+                  ? 'bg-emerald-600 text-white'
+                  : 'bg-amber-500 text-slate-950'
+              }`}
+            >
+              {futsalMenuEnabled ? (
+                <Eye className="h-4 w-4" />
+              ) : (
+                <EyeOff className="h-4 w-4" />
+              )}
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="text-xs font-bold text-slate-900">
+                  {futsalMenuEnabled
+                    ? 'Halaman Ekskul Futsal Sedang TAMPIL di Portal & Akun Siswa'
+                    : 'Halaman Ekskul Futsal Sedang DISEMBUNYIKAN (Hide)'}
+                </p>
+                <span
+                  className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide ${
+                    futsalMenuEnabled
+                      ? 'border border-emerald-300 bg-emerald-100 text-emerald-800'
+                      : 'border border-amber-300 bg-amber-100 text-amber-800'
+                  }`}
+                >
+                  {futsalMenuEnabled ? 'Aktif' : 'Mode Hide'}
+                </span>
+              </div>
+              <p className="mt-0.5 text-[11px] leading-relaxed text-slate-600">
+                {futsalMenuEnabled
+                  ? 'Menu navigasi, formulir pendaftaran publik, dan tab Daftar Ekskul Futsal di Portal Siswa dapat diakses.'
+                  : 'Menu navigasi, kartu pendaftaran publik, dan tab Daftar Ekskul Futsal di Portal Siswa disembunyikan sementara.'}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex shrink-0 items-center">
+            {futsalMenuEnabled ? (
+              <button
+                type="button"
+                disabled={savingVisibility}
+                onClick={() => void onToggleVisibility(false)}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-amber-300 bg-amber-100 px-3.5 py-2 text-xs font-semibold text-amber-900 transition-colors hover:bg-amber-200 disabled:opacity-60 sm:w-auto whitespace-nowrap"
+              >
+                <EyeOff className="h-3.5 w-3.5" />
+                <span>
+                  {savingVisibility
+                    ? 'Menyimpan...'
+                    : 'Sembunyikan (Hide) Halaman Futsal'}
+                </span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={savingVisibility}
+                onClick={() => void onToggleVisibility(true)}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white transition-colors hover:bg-emerald-700 disabled:opacity-60 sm:w-auto whitespace-nowrap"
+              >
+                <Eye className="h-3.5 w-3.5" />
+                <span>
+                  {savingVisibility
+                    ? 'Menyimpan...'
+                    : 'Tampilkan Kembali Halaman Futsal'}
+                </span>
+              </button>
+            )}
           </div>
         </div>
 

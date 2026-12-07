@@ -57,6 +57,7 @@
         "semesterKkm": { "type": "object" },
         "classKkm": { "type": "object" },
         "lmsMenuEnabled": { "type": "boolean" },
+        "futsalMenuEnabled": { "type": "boolean" },
         "ownerUid": {
           "type": "string",
           "maxLength": 128,

@@ -116,6 +116,7 @@ const FALLBACK_SETTINGS: SchoolSettings = {
     tiktok: 'https://tiktok.com/@smpn2ciamis',
   },
   lmsMenuEnabled: true,
+  futsalMenuEnabled: true,
 };
 
 export default function App() {
@@ -902,8 +903,23 @@ export default function App() {
     await fetchPublicExam();
   }
 
+  const activeSettings =
+    (role === 'admin' && adminData?.settings) ||
+    (role === 'student' && studentData?.settings) ||
+    publicData?.settings ||
+    FALLBACK_SETTINGS;
+
+  const showFutsalMenu = activeSettings.futsalMenuEnabled !== false;
+
+  useEffect(() => {
+    if (role === 'public' && publicView === 'futsal' && !showFutsalMenu) {
+      setPublicView('dashboard');
+    }
+  }, [role, publicView, showFutsalMenu]);
+
   function handleSelectPublicView(nextView: 'dashboard' | 'exam' | 'futsal') {
     if (examLocked && nextView !== 'exam') return;
+    if (nextView === 'futsal' && !showFutsalMenu) return;
     if (nextView === 'exam') {
       void requestExamFullscreen();
     } else {
@@ -935,12 +951,6 @@ export default function App() {
     scrollTarget();
   }
 
-  const activeSettings =
-    (role === 'admin' && adminData?.settings) ||
-    (role === 'student' && studentData?.settings) ||
-    publicData?.settings ||
-    FALLBACK_SETTINGS;
-
   const activeUserName =
     role === 'admin'
       ? activeSettings.teacherName
@@ -967,6 +977,7 @@ export default function App() {
             userName={activeUserName}
             publicView={publicView}
             showExamMenu={!publicExamLoading && publicExam.settings.isPublished}
+            showFutsalMenu={showFutsalMenu}
             onSelectPublicView={handleSelectPublicView}
             onOpenLogin={() => {
               setLoginTab('student');
@@ -993,7 +1004,7 @@ export default function App() {
                   window.scrollTo({ top: 0, behavior: 'smooth' });
                 }}
               />
-            ) : publicView === 'futsal' ? (
+            ) : publicView === 'futsal' && showFutsalMenu ? (
               <FutsalRegistrationView
                 schoolName={activeSettings.schoolName}
                 teacherName={activeSettings.teacherName}
@@ -1014,6 +1025,7 @@ export default function App() {
                 }}
                 onOpenExam={() => handleSelectPublicView('exam')}
                 onOpenFutsal={() => handleSelectPublicView('futsal')}
+                showFutsalMenu={showFutsalMenu}
                 examSummary={{
                   title: publicExam.settings.title,
                   questionCount: publicExam.settings.questionCount,

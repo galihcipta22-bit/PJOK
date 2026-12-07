@@ -28,6 +28,7 @@ export interface SchoolSettings {
     tiktok: string;
   };
   lmsMenuEnabled?: boolean;
+  futsalMenuEnabled?: boolean;
 }
 
 export interface StudentRecord {

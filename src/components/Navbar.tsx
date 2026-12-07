@@ -9,6 +9,7 @@ interface NavbarProps {
   userName?: string;
   publicView?: 'dashboard' | 'exam' | 'futsal';
   showExamMenu?: boolean;
+  showFutsalMenu?: boolean;
   onSelectPublicView?: (view: 'dashboard' | 'exam' | 'futsal') => void;
   onOpenLogin: () => void;
   onLogout: () => void;
@@ -22,6 +23,7 @@ export function Navbar({
   userName,
   publicView = 'dashboard',
   showExamMenu = true,
+  showFutsalMenu = true,
   onSelectPublicView,
   onOpenLogin,
   onLogout,
@@ -95,7 +97,7 @@ export function Navbar({
             >
               Portal NISN
             </button>
-            {onSelectPublicView && (
+            {showFutsalMenu && onSelectPublicView && (
               <button
                 type="button"
                 onClick={() => {

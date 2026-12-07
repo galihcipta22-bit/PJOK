@@ -1690,6 +1690,10 @@ export function applySaveSettingsCloudLocal(
       nextSettings.lmsMenuEnabled !== undefined
         ? Boolean(nextSettings.lmsMenuEnabled)
         : payload.settings.lmsMenuEnabled ?? true,
+    futsalMenuEnabled:
+      nextSettings.futsalMenuEnabled !== undefined
+        ? Boolean(nextSettings.futsalMenuEnabled)
+        : payload.settings.futsalMenuEnabled ?? true,
     socialLinks: {
       ...payload.settings.socialLinks,
       ...(nextSettings.socialLinks || {}),
@@ -2317,6 +2321,19 @@ export function applySetLmsMenuVisibilityCloudLocal(
     settings: {
       ...payload.settings,
       lmsMenuEnabled: Boolean(studentMenuEnabled),
+    },
+  };
+}
+
+export function applySetFutsalMenuVisibilityCloudLocal(
+  payload: AdminDashboardPayload,
+  futsalMenuEnabled: boolean
+): AdminDashboardPayload {
+  return {
+    ...payload,
+    settings: {
+      ...payload.settings,
+      futsalMenuEnabled: Boolean(futsalMenuEnabled),
     },
   };
 }

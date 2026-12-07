@@ -310,12 +310,20 @@ export function StudentPortal({
     return cloudLmsStudentMenuEnabled ?? true;
   }, [token, cloudLmsStudentMenuEnabled, settings.lmsMenuEnabled]);
 
+  const isFutsalMenuVisible = settings.futsalMenuEnabled !== false;
+
   useEffect(() => {
     if (!isLmsMenuVisible && activePortalTab === 'lms') {
       setActivePortalTab('rapor');
       onLockChange?.(false);
     }
   }, [isLmsMenuVisible, activePortalTab, onLockChange]);
+
+  useEffect(() => {
+    if (!isFutsalMenuVisible && activePortalTab === 'futsal') {
+      setActivePortalTab('rapor');
+    }
+  }, [isFutsalMenuVisible, activePortalTab]);
 
   function handleLmsProgressUpdated(
     nextProgress: Record<string, LmsModuleProgress>
@@ -739,18 +747,20 @@ export function StudentPortal({
               </span>
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => setActivePortalTab('futsal')}
-            className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition-colors ${
-              activePortalTab === 'futsal'
-                ? 'bg-slate-900 text-white'
-                : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
-            }`}
-          >
-            <Sparkles className="h-4 w-4 text-emerald-500" />
-            <span>Daftar Ekskul Futsal</span>
-          </button>
+          {isFutsalMenuVisible && (
+            <button
+              type="button"
+              onClick={() => setActivePortalTab('futsal')}
+              className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition-colors ${
+                activePortalTab === 'futsal'
+                  ? 'bg-slate-900 text-white'
+                  : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
+              }`}
+            >
+              <Sparkles className="h-4 w-4 text-emerald-500" />
+              <span>Daftar Ekskul Futsal</span>
+            </button>
+          )}
         </div>
 
         {activePortalTab === 'rapor' && isLmsMenuVisible && (
@@ -765,7 +775,7 @@ export function StudentPortal({
         )}
       </div>
 
-      {activePortalTab === 'futsal' ? (
+      {activePortalTab === 'futsal' && isFutsalMenuVisible ? (
         <div className="mt-4">
           <FutsalRegistrationView
             schoolName={settings.schoolName}

@@ -82,6 +82,7 @@ import {
   applySaveSemesterCloudLocal,
   applySaveSettingsCloudLocal,
   applySaveStudentCloudLocal,
+  applySetFutsalMenuVisibilityCloudLocal,
   applySetLmsMenuVisibilityCloudLocal,
   applySingleGradeCloudLocal,
   applySyncAllGradesCloudLocal,
@@ -827,6 +828,7 @@ export function AdminDashboard({
   // Futsal Extracurricular Database State
   const [refreshingFutsal, setRefreshingFutsal] = useState(false);
   const [savingFutsal, setSavingFutsal] = useState(false);
+  const [savingFutsalVisibility, setSavingFutsalVisibility] = useState(false);
   const futsalRegistrations = useMemo(
     () => payload.futsalRegistrations ?? [],
     [payload.futsalRegistrations]
@@ -5284,6 +5286,64 @@ export function AdminDashboard({
       });
     } finally {
       setSavingFutsal(false);
+    }
+  }
+
+  async function handleToggleFutsalVisibility(nextVisible: boolean) {
+    setSavingFutsalVisibility(true);
+    setFeedbackBanner(null);
+    setDraftSettings((prev) => ({
+      ...prev,
+      futsalMenuEnabled: nextVisible,
+    }));
+    try {
+      const apiRes = await tryJsonApiFetchWithRetry<{ error?: string }>(
+        '/api/admin/futsal/visibility',
+        {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ futsalMenuEnabled: nextVisible }),
+        },
+        isCloudAdminToken(token)
+      );
+
+      if (apiRes.reachable) {
+        if (!apiRes.ok) {
+          setFeedbackBanner({
+            type: 'error',
+            text:
+              apiRes.data.error ||
+              'Gagal mengubah visibilitas halaman Ekskul Futsal.',
+          });
+          return;
+        }
+        await onRefresh('config');
+      } else {
+        const nextPayload = applySetFutsalMenuVisibilityCloudLocal(
+          payload,
+          nextVisible
+        );
+        if (onCommitCloudPayload) {
+          await onCommitCloudPayload(nextPayload, 'config');
+        }
+      }
+
+      setFeedbackBanner({
+        type: 'success',
+        text: nextVisible
+          ? `Halaman Ekskul Futsal sekarang DITAMPILKAN di portal publik & akun siswa${isFirebaseAdminReady() ? ' & disinkronkan ke Cloud' : ''}.`
+          : `Halaman Ekskul Futsal sekarang DISEMBUNYIKAN (Hide) dari portal publik & akun siswa${isFirebaseAdminReady() ? ' & disinkronkan ke Cloud' : ''}.`,
+      });
+    } catch {
+      setFeedbackBanner({
+        type: 'error',
+        text: 'Gagal mengubah visibilitas halaman Ekskul Futsal.',
+      });
+    } finally {
+      setSavingFutsalVisibility(false);
     }
   }
 
@@ -12923,6 +12983,9 @@ export function AdminDashboard({
           availableClasses={activeClasses}
           refreshing={refreshingFutsal}
           saving={savingFutsal}
+          futsalMenuEnabled={payload.settings.futsalMenuEnabled !== false}
+          savingVisibility={savingFutsalVisibility}
+          onToggleVisibility={handleToggleFutsalVisibility}
           onRefresh={handleRefreshFutsalRegistrations}
           onSaveRegistration={handleSaveFutsalRegistration}
           onDeleteRegistration={handleDeleteFutsalRegistration}
