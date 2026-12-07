@@ -1686,6 +1686,10 @@ export function applySaveSettingsCloudLocal(
     ...payload.settings,
     ...nextSettings,
     heroImageUrl: String(nextSettings.heroImageUrl ?? '').trim() || defaultHeroUrl,
+    lmsMenuEnabled:
+      nextSettings.lmsMenuEnabled !== undefined
+        ? Boolean(nextSettings.lmsMenuEnabled)
+        : payload.settings.lmsMenuEnabled ?? true,
     socialLinks: {
       ...payload.settings.socialLinks,
       ...(nextSettings.socialLinks || {}),
@@ -2300,6 +2304,19 @@ export function applyImportExamQuestionsCloudLocal(
     nextPayload: {
       ...payload,
       examQuestions: working,
+    },
+  };
+}
+
+export function applySetLmsMenuVisibilityCloudLocal(
+  payload: AdminDashboardPayload,
+  studentMenuEnabled: boolean
+): AdminDashboardPayload {
+  return {
+    ...payload,
+    settings: {
+      ...payload.settings,
+      lmsMenuEnabled: Boolean(studentMenuEnabled),
     },
   };
 }

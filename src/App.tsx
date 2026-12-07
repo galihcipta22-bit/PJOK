@@ -115,6 +115,7 @@ const FALLBACK_SETTINGS: SchoolSettings = {
     facebook: 'https://facebook.com/smpn2ciamis',
     tiktok: 'https://tiktok.com/@smpn2ciamis',
   },
+  lmsMenuEnabled: true,
 };
 
 export default function App() {

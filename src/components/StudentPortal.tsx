@@ -104,6 +104,9 @@ export function StudentPortal({
   const [cloudLmsModules, setCloudLmsModules] = useState<LmsModule[] | null>(
     () => (payload.lmsModules ? normalizeLmsModuleList(payload.lmsModules) : null)
   );
+  const [cloudLmsStudentMenuEnabled, setCloudLmsStudentMenuEnabled] = useState<
+    boolean | null
+  >(null);
   const [cloudExamBank, setCloudExamBank] = useState<ExamQuestion[] | null>(
     () =>
       payload.lmsQuestions && payload.lmsQuestions.length > 0
@@ -144,13 +147,23 @@ export function StudentPortal({
       }
     );
     void getPublicLmsFromCloud().then((pub) => {
-      if (mounted && pub?.modules) {
-        setCloudLmsModules(normalizeLmsModuleList(pub.modules));
+      if (mounted && pub) {
+        if (pub.modules) {
+          setCloudLmsModules(normalizeLmsModuleList(pub.modules));
+        }
+        if (typeof pub.studentMenuEnabled === 'boolean') {
+          setCloudLmsStudentMenuEnabled(pub.studentMenuEnabled);
+        }
       }
     });
     const unsubLms = subscribePublicLmsFromCloud((pub) => {
-      if (mounted && pub?.modules) {
-        setCloudLmsModules(normalizeLmsModuleList(pub.modules));
+      if (mounted) {
+        if (pub.modules) {
+          setCloudLmsModules(normalizeLmsModuleList(pub.modules));
+        }
+        if (typeof pub.studentMenuEnabled === 'boolean') {
+          setCloudLmsStudentMenuEnabled(pub.studentMenuEnabled);
+        }
       }
     });
     void getPublicExamFromCloud().then((exam) => {
@@ -283,6 +296,26 @@ export function StudentPortal({
     () => computeStudentLmsSummary(effectiveLmsModules, mergedLmsProgress),
     [effectiveLmsModules, mergedLmsProgress]
   );
+
+  const isLmsMenuVisible = useMemo(() => {
+    if (token.startsWith('cloud-student:')) {
+      if (typeof cloudLmsStudentMenuEnabled === 'boolean') {
+        return cloudLmsStudentMenuEnabled;
+      }
+      return settings.lmsMenuEnabled !== false;
+    }
+    if (typeof settings.lmsMenuEnabled === 'boolean') {
+      return settings.lmsMenuEnabled;
+    }
+    return cloudLmsStudentMenuEnabled ?? true;
+  }, [token, cloudLmsStudentMenuEnabled, settings.lmsMenuEnabled]);
+
+  useEffect(() => {
+    if (!isLmsMenuVisible && activePortalTab === 'lms') {
+      setActivePortalTab('rapor');
+      onLockChange?.(false);
+    }
+  }, [isLmsMenuVisible, activePortalTab, onLockChange]);
 
   function handleLmsProgressUpdated(
     nextProgress: Record<string, LmsModuleProgress>
@@ -596,7 +629,11 @@ export function StudentPortal({
         </div>
 
         {/* Detail Identitas & Ringkasan Akun Peserta + Poin LMS */}
-        <div className="mt-5 grid grid-cols-2 gap-4 border-t border-slate-100 pt-4 text-xs sm:grid-cols-3 lg:grid-cols-6">
+        <div
+          className={`mt-5 grid grid-cols-2 gap-4 border-t border-slate-100 pt-4 text-xs sm:grid-cols-3 ${
+            isLmsMenuVisible ? 'lg:grid-cols-6' : 'lg:grid-cols-5'
+          }`}
+        >
           <div>
             <p className="text-[11px] text-slate-500">Jenis Kelamin</p>
             <p className="mt-0.5 font-semibold text-slate-900">
@@ -643,21 +680,23 @@ export function StudentPortal({
               </span>
             </p>
           </div>
-          <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2">
-            <p className="text-[11px] font-semibold text-amber-800">
-              Total Poin LMS Anda
-            </p>
-            <p className="mt-0.5 font-mono text-base font-bold text-amber-900 tabular-nums">
-              {lmsSummary.totalPoints}{' '}
-              <span className="text-[11px] font-normal text-amber-700">
-                / {lmsSummary.maxPoints} Poin
-              </span>
-            </p>
-            <p className="font-mono text-[10px] text-amber-700 tabular-nums">
-              LK1: {lmsSummary.completedLk1Count}/{lmsSummary.totalModules} · LK2:{' '}
-              {lmsSummary.completedLk2Count}/{lmsSummary.totalModules}
-            </p>
-          </div>
+          {isLmsMenuVisible && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2">
+              <p className="text-[11px] font-semibold text-amber-800">
+                Total Poin LMS Anda
+              </p>
+              <p className="mt-0.5 font-mono text-base font-bold text-amber-900 tabular-nums">
+                {lmsSummary.totalPoints}{' '}
+                <span className="text-[11px] font-normal text-amber-700">
+                  / {lmsSummary.maxPoints} Poin
+                </span>
+              </p>
+              <p className="font-mono text-[10px] text-amber-700 tabular-nums">
+                LK1: {lmsSummary.completedLk1Count}/{lmsSummary.totalModules} · LK2:{' '}
+                {lmsSummary.completedLk2Count}/{lmsSummary.totalModules}
+              </p>
+            </div>
+          )}
         </div>
       </section>
 
@@ -677,27 +716,29 @@ export function StudentPortal({
             <span>Rapor Nilai & Analitik Bakat</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => setActivePortalTab('lms')}
-            className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition-colors ${
-              activePortalTab === 'lms'
-                ? 'bg-emerald-600 text-white'
-                : 'text-slate-700 hover:bg-emerald-50 hover:text-emerald-800'
-            }`}
-          >
-            <BookOpen className="h-4 w-4" />
-            <span>LMS · LK 1 Materi & LK 2 Latihan</span>
-            <span
-              className={`rounded-md px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums ${
+          {isLmsMenuVisible && (
+            <button
+              type="button"
+              onClick={() => setActivePortalTab('lms')}
+              className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition-colors ${
                 activePortalTab === 'lms'
-                  ? 'bg-emerald-800 text-amber-300'
-                  : 'bg-amber-100 text-amber-900'
+                  ? 'bg-emerald-600 text-white'
+                  : 'text-slate-700 hover:bg-emerald-50 hover:text-emerald-800'
               }`}
             >
-              {lmsSummary.totalPoints} Poin
-            </span>
-          </button>
+              <BookOpen className="h-4 w-4" />
+              <span>LMS · LK 1 Materi & LK 2 Latihan</span>
+              <span
+                className={`rounded-md px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums ${
+                  activePortalTab === 'lms'
+                    ? 'bg-emerald-800 text-amber-300'
+                    : 'bg-amber-100 text-amber-900'
+                }`}
+              >
+                {lmsSummary.totalPoints} Poin
+              </span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setActivePortalTab('futsal')}
@@ -712,7 +753,7 @@ export function StudentPortal({
           </button>
         </div>
 
-        {activePortalTab === 'rapor' && (
+        {activePortalTab === 'rapor' && isLmsMenuVisible && (
           <button
             type="button"
             onClick={() => setActivePortalTab('lms')}
@@ -737,7 +778,7 @@ export function StudentPortal({
             onBackToDashboard={() => setActivePortalTab('rapor')}
           />
         </div>
-      ) : activePortalTab === 'lms' ? (
+      ) : activePortalTab === 'lms' && isLmsMenuVisible ? (
         <StudentLmsWorkspace
           token={token}
           student={student}

@@ -82,6 +82,7 @@ import {
   applySaveSemesterCloudLocal,
   applySaveSettingsCloudLocal,
   applySaveStudentCloudLocal,
+  applySetLmsMenuVisibilityCloudLocal,
   applySingleGradeCloudLocal,
   applySyncAllGradesCloudLocal,
   mergeFutsalRegistrationLists,
@@ -762,6 +763,7 @@ export function AdminDashboard({
     createEmptyLmsDraft(lmsModules.length + 1)
   );
   const [savingLmsModule, setSavingLmsModule] = useState(false);
+  const [savingLmsVisibility, setSavingLmsVisibility] = useState(false);
   const [confirmDeleteLmsId, setConfirmDeleteLmsId] = useState<string | null>(
     null
   );
@@ -4786,6 +4788,64 @@ export function AdminDashboard({
       });
     } finally {
       setSavingLmsModule(false);
+    }
+  }
+
+  async function handleToggleLmsStudentMenuVisibility(nextVisible: boolean) {
+    setSavingLmsVisibility(true);
+    setFeedbackBanner(null);
+    setDraftSettings((prev) => ({
+      ...prev,
+      lmsMenuEnabled: nextVisible,
+    }));
+    try {
+      const apiRes = await tryJsonApiFetchWithRetry<{ error?: string }>(
+        '/api/admin/lms/visibility',
+        {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ studentMenuEnabled: nextVisible }),
+        },
+        isCloudAdminToken(token)
+      );
+
+      if (apiRes.reachable) {
+        if (!apiRes.ok) {
+          setFeedbackBanner({
+            type: 'error',
+            text:
+              apiRes.data.error ||
+              'Gagal mengubah visibilitas menu LMS untuk akun siswa.',
+          });
+          return;
+        }
+        await onRefresh('lms');
+      } else {
+        const nextPayload = applySetLmsMenuVisibilityCloudLocal(
+          payload,
+          nextVisible
+        );
+        if (onCommitCloudPayload) {
+          await onCommitCloudPayload(nextPayload, 'lms');
+        }
+      }
+
+      setFeedbackBanner({
+        type: 'success',
+        text: nextVisible
+          ? `Menu LMS sekarang DITAMPILKAN di portal akun siswa${isFirebaseAdminReady() ? ' & disinkronkan ke Cloud' : ''}.`
+          : `Menu LMS sekarang DISEMBUNYIKAN (Hide) dari portal akun siswa${isFirebaseAdminReady() ? ' & disinkronkan ke Cloud' : ''}.`,
+      });
+    } catch {
+      setFeedbackBanner({
+        type: 'error',
+        text: 'Gagal mengubah visibilitas menu LMS untuk akun siswa.',
+      });
+    } finally {
+      setSavingLmsVisibility(false);
     }
   }
 
@@ -11217,6 +11277,95 @@ export function AdminDashboard({
                 </div>
               </div>
             </div>
+
+            {(() => {
+              const isLmsStudentMenuEnabled =
+                payload.settings.lmsMenuEnabled !== false;
+              return (
+                <div
+                  className={`mt-4 flex flex-col justify-between gap-3 rounded-xl border p-3.5 sm:flex-row sm:items-center ${
+                    isLmsStudentMenuEnabled
+                      ? 'border-emerald-500/30 bg-emerald-950/40'
+                      : 'border-amber-400/40 bg-amber-950/40'
+                  }`}
+                >
+                  <div className="flex items-start gap-3">
+                    <div
+                      className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${
+                        isLmsStudentMenuEnabled
+                          ? 'bg-emerald-500 text-slate-950'
+                          : 'bg-amber-500 text-slate-950'
+                      }`}
+                    >
+                      {isLmsStudentMenuEnabled ? (
+                        <Eye className="h-4 w-4" />
+                      ) : (
+                        <EyeOff className="h-4 w-4" />
+                      )}
+                    </div>
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="text-xs font-bold text-white">
+                          {isLmsStudentMenuEnabled
+                            ? 'Menu LMS Sedang TAMPIL di Akun Siswa'
+                            : 'Menu LMS Sedang DISEMBUNYIKAN (Hide) dari Akun Siswa'}
+                        </p>
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide ${
+                            isLmsStudentMenuEnabled
+                              ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                              : 'bg-amber-500/20 text-amber-200 border border-amber-400/40'
+                          }`}
+                        >
+                          {isLmsStudentMenuEnabled ? 'Aktif' : 'Mode Hide'}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 text-[11px] leading-relaxed text-slate-300">
+                        {isLmsStudentMenuEnabled
+                          ? 'Tab Menu LMS, tombol pintasan, dan ringkasan poin LMS terlihat saat siswa login ke Portal Siswa.'
+                          : 'Tab Menu LMS, tombol pintasan, dan ringkasan poin LMS disembunyikan sementara dari seluruh akun siswa.'}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex shrink-0 items-center">
+                    {isLmsStudentMenuEnabled ? (
+                      <button
+                        type="button"
+                        disabled={savingLmsVisibility}
+                        onClick={() =>
+                          void handleToggleLmsStudentMenuVisibility(false)
+                        }
+                        className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-amber-400/50 bg-amber-500/15 px-3.5 py-2 text-xs font-semibold text-amber-200 transition-colors hover:bg-amber-500/25 disabled:opacity-60 sm:w-auto whitespace-nowrap"
+                      >
+                        <EyeOff className="h-3.5 w-3.5" />
+                        <span>
+                          {savingLmsVisibility
+                            ? 'Menyimpan...'
+                            : 'Sembunyikan (Hide) untuk Siswa'}
+                        </span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={savingLmsVisibility}
+                        onClick={() =>
+                          void handleToggleLmsStudentMenuVisibility(true)
+                        }
+                        className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-bold text-slate-950 transition-colors hover:bg-emerald-400 disabled:opacity-60 sm:w-auto whitespace-nowrap"
+                      >
+                        <Eye className="h-3.5 w-3.5" />
+                        <span>
+                          {savingLmsVisibility
+                            ? 'Menyimpan...'
+                            : 'Tampilkan di Akun Siswa'}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
           </div>
 
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">

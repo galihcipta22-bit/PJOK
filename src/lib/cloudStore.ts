@@ -527,6 +527,7 @@ function buildPublicSettings(
       facebook: settings.socialLinks?.facebook || '',
       tiktok: settings.socialLinks?.tiktok || '',
     },
+    lmsMenuEnabled: settings.lmsMenuEnabled !== false,
   };
   if (includeHero) {
     base.heroImageUrl = settings.heroImageUrl?.trim() || DEFAULT_HERO_IMAGE_URL;
@@ -1241,6 +1242,10 @@ export async function getPublicLmsFromCloud(): Promise<PublicLmsPayload | null> 
       modules: normalizeLmsModuleList(
         data.modules as LmsModule[] | undefined
       ),
+      studentMenuEnabled:
+        typeof data.studentMenuEnabled === 'boolean'
+          ? data.studentMenuEnabled
+          : true,
     };
   } catch (err) {
     console.warn('Cloud public LMS fallback:', err);
@@ -1260,6 +1265,10 @@ export function subscribePublicLmsFromCloud(
         modules: normalizeLmsModuleList(
           data.modules as LmsModule[] | undefined
         ),
+        studentMenuEnabled:
+          typeof data.studentMenuEnabled === 'boolean'
+            ? data.studentMenuEnabled
+            : true,
       });
     },
     (error) => {
@@ -1287,17 +1296,27 @@ function sanitizeLmsModulesForCloud(
 async function upsertPublicLmsDoc(params: {
   ownerUid: string;
   lmsModules?: LmsModule[];
+  studentMenuEnabled?: boolean;
 }): Promise<LmsModule[]> {
-  const { ownerUid, lmsModules } = params;
+  const { ownerUid, lmsModules, studentMenuEnabled } = params;
   const cleanModules = sanitizeLmsModulesForCloud(lmsModules);
+  const cleanStudentMenuEnabled = studentMenuEnabled !== false;
   const lmsRef = doc(db, 'public_lms', 'main');
   try {
     const existingSnap = await getDoc(lmsRef);
     if (existingSnap.exists()) {
       const existingData = existingSnap.data();
-      if (!stableEqual(existingData.modules, cleanModules)) {
+      const existingVisible =
+        typeof existingData.studentMenuEnabled === 'boolean'
+          ? existingData.studentMenuEnabled
+          : true;
+      if (
+        !stableEqual(existingData.modules, cleanModules) ||
+        existingVisible !== cleanStudentMenuEnabled
+      ) {
         await updateDoc(lmsRef, {
           modules: cleanModules,
+          studentMenuEnabled: cleanStudentMenuEnabled,
           updatedAt: serverTimestamp(),
         });
       }
@@ -1305,6 +1324,7 @@ async function upsertPublicLmsDoc(params: {
       await setDoc(lmsRef, {
         id: 'main',
         modules: cleanModules,
+        studentMenuEnabled: cleanStudentMenuEnabled,
         ownerUid,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -2643,6 +2663,7 @@ export async function syncConfigAndOverviewToCloud(
       semesters: payload.availableSemesters,
       semesterKkm: payload.semesterKkm,
       classKkm,
+      lmsMenuEnabled: cleanSettings.lmsMenuEnabled !== false,
     };
 
     const existingCfg = configSnap.data();
@@ -2709,6 +2730,7 @@ export async function syncConfigAndOverviewToCloud(
     const syncedLms = await upsertPublicLmsDoc({
       ownerUid,
       lmsModules: payload.lmsModules,
+      studentMenuEnabled: cleanSettings.lmsMenuEnabled !== false,
     });
 
     return {
@@ -2747,12 +2769,37 @@ export async function syncLmsModulesToCloud(
   return enqueueCloudSync(async () => {
     const user = auth.currentUser;
     if (!user || !isFirebaseAdminReady()) return payload;
+    const studentMenuEnabled = payload.settings.lmsMenuEnabled !== false;
     const syncedModules = await upsertPublicLmsDoc({
       ownerUid: user.uid,
       lmsModules: payload.lmsModules,
+      studentMenuEnabled,
     });
+    try {
+      const configRef = doc(db, 'app_config', 'main');
+      const cfgSnap = await getDoc(configRef);
+      if (cfgSnap.exists()) {
+        const currentCfg = cfgSnap.data();
+        const prevVisible =
+          typeof currentCfg.lmsMenuEnabled === 'boolean'
+            ? currentCfg.lmsMenuEnabled
+            : true;
+        if (prevVisible !== studentMenuEnabled) {
+          await updateDoc(configRef, {
+            lmsMenuEnabled: studentMenuEnabled,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+    } catch (err) {
+      console.warn('Sync app_config lmsMenuEnabled skipped:', err);
+    }
     return {
       ...payload,
+      settings: {
+        ...payload.settings,
+        lmsMenuEnabled: studentMenuEnabled,
+      },
       lmsModules: syncedModules,
     };
   });
@@ -3574,6 +3621,7 @@ async function syncFullDatabaseToCloudInternal(
     semesters: payload.availableSemesters,
     semesterKkm: payload.semesterKkm,
     classKkm,
+    lmsMenuEnabled: cleanSettings.lmsMenuEnabled !== false,
   };
   try {
     if (configSnap.exists()) {
@@ -3949,6 +3997,7 @@ async function syncFullDatabaseToCloudInternal(
   const syncedLms = await upsertPublicLmsDoc({
     ownerUid,
     lmsModules: payload.lmsModules,
+    studentMenuEnabled: cleanSettings.lmsMenuEnabled !== false,
   });
 
   // 10. Sync /futsal_registrations when provided
@@ -4079,6 +4128,8 @@ export async function loadAdminDashboardFromCloud(
       facebook: '',
       tiktok: '',
     },
+    lmsMenuEnabled:
+      typeof cfg.lmsMenuEnabled === 'boolean' ? cfg.lmsMenuEnabled : true,
   };
 
   const rawMaterials: MaterialDefinition[] = Array.isArray(cfg.materials)
@@ -4503,6 +4554,12 @@ export async function loadAdminDashboardFromCloud(
 
   const loadedLmsModules = await getPublicLmsFromCloud().catch(() => null);
   const cloudLmsDocMissing = !loadedLmsModules;
+  if (
+    typeof cfg.lmsMenuEnabled !== 'boolean' &&
+    typeof loadedLmsModules?.studentMenuEnabled === 'boolean'
+  ) {
+    settings.lmsMenuEnabled = loadedLmsModules.studentMenuEnabled;
+  }
   const effectiveLmsModules = normalizeLmsModuleList(
     loadedLmsModules?.modules ??
       fallbackPayload?.lmsModules ??
@@ -4512,10 +4569,13 @@ export async function loadAdminDashboardFromCloud(
     Boolean(options?.forcePushAfterMerge && fallbackPayload?.lmsModules) &&
     Boolean(
       loadedLmsModules &&
-        !stableEqual(
+        (!stableEqual(
           loadedLmsModules.modules,
           normalizeLmsModuleList(fallbackPayload!.lmsModules)
-        )
+        ) ||
+          (typeof loadedLmsModules.studentMenuEnabled === 'boolean' &&
+            loadedLmsModules.studentMenuEnabled !==
+              (fallbackPayload!.settings?.lmsMenuEnabled !== false)))
     );
   const finalLmsModules = localLmsDiffers
     ? normalizeLmsModuleList(fallbackPayload?.lmsModules)

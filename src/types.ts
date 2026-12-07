@@ -27,6 +27,7 @@ export interface SchoolSettings {
     facebook: string;
     tiktok: string;
   };
+  lmsMenuEnabled?: boolean;
 }
 
 export interface StudentRecord {
@@ -256,6 +257,7 @@ export interface StudentLmsSummary {
 
 export interface PublicLmsPayload {
   modules: LmsModule[];
+  studentMenuEnabled?: boolean;
   updatedAt?: string;
 }
 

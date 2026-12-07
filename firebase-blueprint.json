@@ -56,6 +56,7 @@
         "semesters": { "type": "array" },
         "semesterKkm": { "type": "object" },
         "classKkm": { "type": "object" },
+        "lmsMenuEnabled": { "type": "boolean" },
         "ownerUid": {
           "type": "string",
           "maxLength": 128,
@@ -373,6 +374,7 @@
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
         "modules": { "type": "array" },
+        "studentMenuEnabled": { "type": "boolean" },
         "ownerUid": {
           "type": "string",
           "maxLength": 128,

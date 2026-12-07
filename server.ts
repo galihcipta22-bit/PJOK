@@ -736,6 +736,12 @@ async function startServer() {
         return;
       }
       const db = getDb();
+      if (db.settings.lmsMenuEnabled === false) {
+        res.status(403).json({
+          error: 'Menu LMS saat ini sedang disembunyikan oleh guru PJOK.',
+        });
+        return;
+      }
       const lmsModules = getLmsModules(db);
       const targetMod = lmsModules.find((m) => m.id === moduleId && m.isPublished);
       if (!targetMod) {
@@ -794,6 +800,12 @@ async function startServer() {
         return;
       }
       const db = getDb();
+      if (db.settings.lmsMenuEnabled === false) {
+        res.status(403).json({
+          error: 'Menu LMS saat ini sedang disembunyikan oleh guru PJOK.',
+        });
+        return;
+      }
       const lmsModules = getLmsModules(db);
       const targetMod = lmsModules.find((m) => m.id === moduleId && m.isPublished);
       if (!targetMod) {
@@ -2434,6 +2446,10 @@ async function startServer() {
       ...db.settings,
       ...body,
       heroImageUrl: nextHeroUrl,
+      lmsMenuEnabled:
+        body.lmsMenuEnabled !== undefined
+          ? Boolean(body.lmsMenuEnabled)
+          : db.settings.lmsMenuEnabled ?? true,
       socialLinks: {
         ...db.settings.socialLinks,
         ...(body.socialLinks || {}),
@@ -3057,6 +3073,21 @@ async function startServer() {
     res.json({ ok: true, modules: filtered });
   });
 
+  app.put('/api/admin/lms/visibility', requireAuth('admin'), (req, res) => {
+    const { studentMenuEnabled } = req.body as { studentMenuEnabled?: boolean };
+    const nextEnabled = studentMenuEnabled !== false;
+    const db = getDb();
+    db.settings = {
+      ...db.settings,
+      lmsMenuEnabled: nextEnabled,
+    };
+    saveDb(db);
+    res.json({
+      studentMenuEnabled: nextEnabled,
+      settings: db.settings,
+    });
+  });
+
   app.get('/api/admin/lms/recap', requireAuth('admin'), (_req, res) => {
     const db = getDb();
     res.json({
@@ -3369,6 +3400,10 @@ async function startServer() {
       db.settings = {
         ...db.settings,
         ...body.settings,
+        lmsMenuEnabled:
+          body.settings.lmsMenuEnabled !== undefined
+            ? Boolean(body.settings.lmsMenuEnabled)
+            : db.settings.lmsMenuEnabled ?? true,
         whatsappGatewayToken:
           body.settings.whatsappGatewayToken === 'CONFIGURED'
             ? db.settings.whatsappGatewayToken

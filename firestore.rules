@@ -71,7 +71,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'id', 'schoolName', 'teacherName', 'teacherNip', 'schoolAddress',
           'activeSemester', 'logoUrl', 'heroImageUrl', 'whatsappGatewayUrl', 'whatsappGatewayToken',
-          'socialLinks', 'materials', 'semesters', 'semesterKkm', 'classKkm',
+          'socialLinks', 'materials', 'semesters', 'semesterKkm', 'classKkm', 'lmsMenuEnabled',
           'ownerUid', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.id) &&
@@ -89,6 +89,7 @@ service cloud.firestore {
         (!('semesters' in data) || (data.semesters is list && data.semesters.size() <= 30 && (data.semesters.size() == 0 || data.semesters[0] is string))) &&
         (!('semesterKkm' in data) || data.semesterKkm is map) &&
         (!('classKkm' in data) || data.classKkm is map) &&
+        (!('lmsMenuEnabled' in data) || data.lmsMenuEnabled is bool) &&
         isValidId(data.ownerUid) &&
         data.ownerUid == request.auth.uid &&
         data.createdAt is timestamp &&
@@ -246,9 +247,10 @@ service cloud.firestore {
 
     function isValidPublicLmsDoc(data) {
       return data.keys().hasAll(['id', 'modules', 'ownerUid', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'modules', 'ownerUid', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'modules', 'studentMenuEnabled', 'ownerUid', 'createdAt', 'updatedAt']) &&
         isValidId(data.id) &&
         data.modules is list && data.modules.size() <= 100 &&
+        (!('studentMenuEnabled' in data) || data.studentMenuEnabled is bool) &&
         isValidId(data.ownerUid) &&
         data.ownerUid == request.auth.uid &&
         data.createdAt is timestamp &&
@@ -319,7 +321,7 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly([
           'schoolName', 'teacherName', 'teacherNip', 'schoolAddress',
           'activeSemester', 'logoUrl', 'heroImageUrl', 'whatsappGatewayUrl', 'whatsappGatewayToken',
-          'socialLinks', 'materials', 'semesters', 'semesterKkm', 'classKkm', 'updatedAt'
+          'socialLinks', 'materials', 'semesters', 'semesterKkm', 'classKkm', 'lmsMenuEnabled', 'updatedAt'
         ]);
       allow delete: if isValidId(configId) && isAdmin();
     }
@@ -526,7 +528,7 @@ service cloud.firestore {
         incoming().ownerUid == existing().ownerUid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['modules', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['modules', 'studentMenuEnabled', 'updatedAt']);
       allow delete: if isValidId(docId) && isAdmin();
     }
 
