@@ -1477,7 +1477,8 @@ async function upsertLmsShardEntry(
 }
 
 async function upsertLmsShardsBatchAsAdmin(
-  entriesByReportId: Map<string, Record<string, LmsModuleProgress>>
+  entriesByReportId: Map<string, Record<string, LmsModuleProgress>>,
+  overwrite = false
 ): Promise<void> {
   if (entriesByReportId.size === 0) return;
   const byShard = new Map<
@@ -1486,7 +1487,7 @@ async function upsertLmsShardsBatchAsAdmin(
   >();
   entriesByReportId.forEach((progMap, reportId) => {
     const clean = sanitizeStudentLmsProgressMapForCloud(progMap);
-    if (Object.keys(clean).length === 0) return;
+    if (!overwrite && Object.keys(clean).length === 0) return;
     const shardId = getLmsShardIdFromReportId(reportId);
     const list = byShard.get(shardId) ?? [];
     list.push([reportId, clean]);
@@ -1504,8 +1505,11 @@ async function upsertLmsShardsBatchAsAdmin(
               const entries: Record<string, Record<string, LmsModuleProgress>> =
                 {};
               items.forEach(([rId, prog]) => {
-                entries[rId] = prog;
+                if (Object.keys(prog).length > 0) {
+                  entries[rId] = prog;
+                }
               });
+              if (Object.keys(entries).length === 0) return;
               tx.set(shardRef, {
                 id: shardId,
                 entries,
@@ -1527,6 +1531,18 @@ async function upsertLmsShardsBatchAsAdmin(
               const existingOne = existingEntries[rId]
                 ? sanitizeStudentLmsProgressMapForCloud(existingEntries[rId])
                 : undefined;
+              if (overwrite) {
+                if (Object.keys(prog).length === 0) {
+                  if (existingOne) {
+                    delete mergedEntries[rId];
+                    changed = true;
+                  }
+                } else if (!existingOne || !stableEqual(existingOne, prog)) {
+                  mergedEntries[rId] = prog;
+                  changed = true;
+                }
+                return;
+              }
               const mergedOne = sanitizeStudentLmsProgressMapForCloud(
                 mergeStudentLmsProgressMaps(prog, existingOne)
               );
@@ -2462,6 +2478,7 @@ async function syncStudentReportsSubset(params: {
   studentLmsProgress?: Record<string, Record<string, LmsModuleProgress>>;
   attendanceUpdatedAtByStudent?: Record<string, string>;
   pruneOrphans?: boolean;
+  authoritativeLmsProgress?: boolean;
 }): Promise<void> {
   const {
     ownerUid,
@@ -2479,6 +2496,7 @@ async function syncStudentReportsSubset(params: {
     studentLmsProgress,
     attendanceUpdatedAtByStudent,
     pruneOrphans = false,
+    authoritativeLmsProgress = false,
   } = params;
 
   if (students.length === 0 && !pruneOrphans) return;
@@ -2541,10 +2559,11 @@ async function syncStudentReportsSubset(params: {
       | StudentPortalPayload
       | undefined;
     const existingLmsProg = existingPayloadObj?.lmsProgress;
-    const mergedStuLmsProg = mergeStudentLmsProgressMaps(
-      studentLmsProgress?.[rawId] ?? studentLmsProgress?.[stu.id],
-      existingLmsProg
-    );
+    const directStuLmsProg =
+      studentLmsProgress?.[rawId] ?? studentLmsProgress?.[stu.id];
+    const mergedStuLmsProg = authoritativeLmsProgress
+      ? (directStuLmsProg ?? {})
+      : mergeStudentLmsProgressMaps(directStuLmsProg, existingLmsProg);
     const attTsCandidates = [
       attendanceUpdatedAtByStudent?.ALL,
       attendanceUpdatedAtByStudent?.[rawId],
@@ -2967,7 +2986,8 @@ export async function syncFutsalRegistrationsToCloud(
 
 export async function syncStudentLmsProgressDeltaToCloud(
   payload: AdminDashboardPayload,
-  targetStudentIds?: string[]
+  targetStudentIds?: string[],
+  overwrite = false
 ): Promise<AdminDashboardPayload> {
   return enqueueCloudSync(async () => {
     const user = auth.currentUser;
@@ -2999,6 +3019,7 @@ export async function syncStudentLmsProgressDeltaToCloud(
         materials: payload.availableMaterials,
         lmsModules: payload.lmsModules,
         studentLmsProgress: payload.studentLmsProgress,
+        authoritativeLmsProgress: overwrite,
       });
 
       const shardEntriesMap = new Map<
@@ -3021,14 +3042,16 @@ export async function syncStudentLmsProgressDeltaToCloud(
           const existingSnap = await getDoc(progRef).catch(() => null);
           if (existingSnap?.exists()) {
             const existingData = existingSnap.data();
-            const merged = sanitizeStudentLmsProgressMapForCloud(
-              mergeStudentLmsProgressMaps(
-                stuProg,
-                existingData.progress as
-                  | Record<string, LmsModuleProgress>
-                  | undefined
-              )
-            );
+            const merged = overwrite
+              ? stuProg
+              : sanitizeStudentLmsProgressMapForCloud(
+                  mergeStudentLmsProgressMaps(
+                    stuProg,
+                    existingData.progress as
+                      | Record<string, LmsModuleProgress>
+                      | undefined
+                  )
+                );
             shardEntriesMap.set(reportId, merged);
             await updateDoc(progRef, {
               progress: merged,
@@ -3057,11 +3080,13 @@ export async function syncStudentLmsProgressDeltaToCloud(
                 `lms_student_progress/${reportId}`
               )
             );
+          } else if (overwrite) {
+            shardEntriesMap.set(reportId, {});
           }
         })
       );
 
-      await upsertLmsShardsBatchAsAdmin(shardEntriesMap);
+      await upsertLmsShardsBatchAsAdmin(shardEntriesMap, overwrite);
     }
 
     return payload;

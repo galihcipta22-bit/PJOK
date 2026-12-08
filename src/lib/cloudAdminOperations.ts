@@ -26,10 +26,13 @@ import {
 import {
   DEFAULT_LMS_MODULES,
   MIN_LMS_LK2_QUESTIONS,
+  buildLmsProgressEntryFromImportRow,
   computeStudentLmsSummary,
   createResetLmsModuleProgress,
   normalizeLmsModule,
   normalizeLmsModuleList,
+  resolveLmsModuleForImport,
+  type LmsProgressImportRowInput,
 } from '../utils/lmsDefaults.ts';
 import {
   DEFAULT_CLASS_KKM,
@@ -2505,6 +2508,183 @@ export function applyResetStudentLmsModuleCloudLocal(
       ...payload,
       students: nextStudents,
       studentLmsProgress: allProgress,
+    },
+  };
+}
+
+export interface LmsProgressImportCloudRow extends LmsProgressImportRowInput {
+  nis: string;
+  name: string;
+  className?: string;
+}
+
+export function applyImportLmsProgressCloudLocal(
+  payload: AdminDashboardPayload,
+  rows: LmsProgressImportCloudRow[],
+  mode: 'merge' | 'replace' = 'merge'
+):
+  | {
+      ok: true;
+      mode: 'merge' | 'replace';
+      updatedEntriesCount: number;
+      updatedStudentsCount: number;
+      skippedCount: number;
+      unmatchedCount: number;
+      affectedStudentIds: string[];
+      nextPayload: AdminDashboardPayload;
+    }
+  | { ok: false; error: string } {
+  if (!Array.isArray(rows) || rows.length === 0) {
+    return { ok: false, error: 'Tidak ada baris nilai LMS untuk diimpor.' };
+  }
+
+  const modules = normalizeLmsModuleList(
+    payload.lmsModules ?? DEFAULT_LMS_MODULES
+  );
+  if (modules.length === 0) {
+    return { ok: false, error: 'Belum ada modul LMS yang tersedia.' };
+  }
+
+  const byNis = new Map<string, AdminStudentSummary>();
+  const byNameClass = new Map<string, AdminStudentSummary>();
+  const byName = new Map<string, AdminStudentSummary>();
+
+  payload.students.forEach((stu) => {
+    const cleanNis = stu.nis.trim();
+    const normName = stu.name.trim().toLowerCase().replace(/\s+/g, ' ');
+    const normClass = stu.className.trim().toLowerCase().replace(/\s+/g, ' ');
+    if (cleanNis) byNis.set(cleanNis, stu);
+    if (normName && normClass) {
+      byNameClass.set(`${normName}::${normClass}`, stu);
+    }
+    if (normName && !byName.has(normName)) {
+      byName.set(normName, stu);
+    }
+  });
+
+  const nowIso = new Date().toISOString();
+  const prevAllProgress = payload.studentLmsProgress ?? {};
+  const nextAllProgress: Record<string, Record<string, LmsModuleProgress>> = {};
+
+  if (mode === 'replace') {
+    payload.students.forEach((stu) => {
+      const prevStuMap = prevAllProgress[stu.id];
+      if (!prevStuMap) return;
+      const resetMap: Record<string, LmsModuleProgress> = {};
+      Object.keys(prevStuMap).forEach((mId) => {
+        resetMap[mId] = createResetLmsModuleProgress(mId, nowIso);
+      });
+      if (Object.keys(resetMap).length > 0) {
+        nextAllProgress[stu.id] = resetMap;
+      }
+    });
+  } else {
+    Object.entries(prevAllProgress).forEach(([stuId, modMap]) => {
+      nextAllProgress[stuId] = { ...modMap };
+    });
+  }
+
+  let updatedEntriesCount = 0;
+  let skippedCount = 0;
+  let unmatchedCount = 0;
+  const updatedStudentIds = new Set<string>();
+  const affectedStudentIds = new Set<string>();
+
+  if (mode === 'replace') {
+    payload.students.forEach((stu) => {
+      affectedStudentIds.add(stu.id);
+    });
+  }
+
+  rows.forEach((row) => {
+    const cleanNis = String(row.nis ?? '').trim();
+    const normName = String(row.name ?? '')
+      .trim()
+      .toLowerCase()
+      .replace(/\s+/g, ' ');
+    const normClass = String(row.className ?? '')
+      .trim()
+      .toLowerCase()
+      .replace(/\s+/g, ' ');
+
+    const matchedStu =
+      (cleanNis ? byNis.get(cleanNis) : undefined) ||
+      (normName && normClass
+        ? byNameClass.get(`${normName}::${normClass}`)
+        : undefined) ||
+      (normName ? byName.get(normName) : undefined);
+
+    const matchedMod = resolveLmsModuleForImport(
+      modules,
+      row.moduleRef,
+      row.topic
+    );
+
+    if (!matchedStu || !matchedMod) {
+      unmatchedCount += 1;
+      return;
+    }
+
+    const existingEntry =
+      mode === 'merge'
+        ? nextAllProgress[matchedStu.id]?.[matchedMod.id]
+        : undefined;
+    const { entry, hasAnyPositiveValue } = buildLmsProgressEntryFromImportRow(
+      matchedMod,
+      row,
+      existingEntry,
+      nowIso
+    );
+
+    if (mode === 'merge' && !hasAnyPositiveValue) {
+      skippedCount += 1;
+      return;
+    }
+
+    if (!nextAllProgress[matchedStu.id]) {
+      nextAllProgress[matchedStu.id] = {};
+    }
+    nextAllProgress[matchedStu.id][matchedMod.id] = entry;
+
+    if (hasAnyPositiveValue || mode === 'replace') {
+      updatedEntriesCount += 1;
+      updatedStudentIds.add(matchedStu.id);
+      affectedStudentIds.add(matchedStu.id);
+    }
+  });
+
+  if (mode === 'merge' && updatedEntriesCount === 0) {
+    return {
+      ok: false,
+      error:
+        unmatchedCount > 0 && skippedCount === 0
+          ? 'Siswa atau modul LMS pada file tidak cocok dengan data yang terdaftar.'
+          : 'Tidak ada baris nilai LMS yang terisi (Status Selesai, Skor LK 2, atau Poin > 0) untuk diimpor.',
+    };
+  }
+
+  const nextStudents = payload.students.map((stu) => {
+    const summary = computeStudentLmsSummary(modules, nextAllProgress[stu.id]);
+    return {
+      ...stu,
+      lmsPoints: summary.totalPoints,
+      lmsCompletedLk1: summary.completedLk1Count,
+      lmsCompletedLk2: summary.completedLk2Count,
+    };
+  });
+
+  return {
+    ok: true,
+    mode,
+    updatedEntriesCount,
+    updatedStudentsCount: updatedStudentIds.size,
+    skippedCount,
+    unmatchedCount,
+    affectedStudentIds: Array.from(affectedStudentIds),
+    nextPayload: {
+      ...payload,
+      students: nextStudents,
+      studentLmsProgress: nextAllProgress,
     },
   };
 }

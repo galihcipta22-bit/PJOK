@@ -18,6 +18,7 @@ import type {
 } from '../types.ts';
 import { DEFAULT_CLASSES } from '../utils/athleteAnalytics.ts';
 import { exportFutsalRegistrationsToFile } from '../utils/excelHelper.ts';
+import { matchesTextColumnFilter } from '../utils/tableFilter.ts';
 
 interface AdminFutsalTabProps {
   registrations: FutsalRegistrationRecord[];
@@ -69,6 +70,19 @@ export function AdminFutsalTab({
   const [categoryFilter, setCategoryFilter] = useState<
     'ALL' | FutsalGenderCategory
   >('ALL');
+  const [colFilters, setColFilters] = useState<{
+    fullName: string;
+    className: string;
+    category: 'ALL' | FutsalGenderCategory;
+    createdAt: string;
+    source: 'ALL' | 'admin' | 'public';
+  }>({
+    fullName: '',
+    className: 'ALL',
+    category: 'ALL',
+    createdAt: '',
+    source: 'ALL',
+  });
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | undefined>(undefined);
@@ -106,9 +120,50 @@ export function AdminFutsalTab({
         const matchCat = item.category.toLowerCase().includes(q);
         if (!matchName && !matchClass && !matchCat) return false;
       }
+      if (!matchesTextColumnFilter(item.fullName, colFilters.fullName)) {
+        return false;
+      }
+      if (
+        colFilters.className !== 'ALL' &&
+        item.className !== colFilters.className
+      ) {
+        return false;
+      }
+      if (
+        colFilters.category !== 'ALL' &&
+        item.category !== colFilters.category
+      ) {
+        return false;
+      }
+      if (
+        !matchesTextColumnFilter(
+          formatRegistrationDate(item.createdAt),
+          colFilters.createdAt
+        )
+      ) {
+        return false;
+      }
+      if (colFilters.source !== 'ALL') {
+        const isAdminSource = item.source === 'admin';
+        if (colFilters.source === 'admin' && !isAdminSource) return false;
+        if (colFilters.source === 'public' && isAdminSource) return false;
+      }
       return true;
     });
-  }, [registrations, classFilter, categoryFilter, searchQuery]);
+  }, [registrations, classFilter, categoryFilter, searchQuery, colFilters]);
+
+  const registrationClasses = useMemo(() => {
+    return Array.from(new Set(registrations.map((r) => r.className))).sort(
+      (a, b) => a.localeCompare(b, 'id', { numeric: true })
+    );
+  }, [registrations]);
+
+  const hasColFilters =
+    colFilters.fullName.trim() !== '' ||
+    colFilters.className !== 'ALL' ||
+    colFilters.category !== 'ALL' ||
+    colFilters.createdAt.trim() !== '' ||
+    colFilters.source !== 'ALL';
 
   const summaryCounts = useMemo(() => {
     const putra = filteredRegistrations.filter(
@@ -407,7 +462,7 @@ export function AdminFutsalTab({
 
         {/* Data List: Mobile Cards + Desktop Table */}
         <div className="mt-5">
-          {filteredRegistrations.length === 0 ? (
+          {registrations.length === 0 ? (
             <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 px-4 py-12 text-center">
               <p className="text-sm font-semibold text-slate-700">
                 Belum ada data pendataan ekstrakurikuler Futsal
@@ -421,7 +476,12 @@ export function AdminFutsalTab({
             <>
               {/* Mobile Vertical Cards */}
               <div className="space-y-3 md:hidden">
-                {filteredRegistrations.map((item, idx) => (
+                {filteredRegistrations.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 px-4 py-10 text-center text-xs text-slate-500">
+                    Tidak ada peserta Futsal yang sesuai dengan filter saat ini.
+                  </div>
+                ) : (
+                  filteredRegistrations.map((item, idx) => (
                   <div
                     key={item.id}
                     className="rounded-xl border border-slate-200 bg-white p-4 shadow-2xs"
@@ -499,7 +559,8 @@ export function AdminFutsalTab({
                       )}
                     </div>
                   </div>
-                ))}
+                ))
+                )}
               </div>
 
               {/* Desktop Table */}
@@ -515,9 +576,130 @@ export function AdminFutsalTab({
                       <th className="px-4 py-3">Sumber</th>
                       <th className="px-4 py-3 text-right">Aksi</th>
                     </tr>
+                    <tr className="border-b border-slate-200 bg-slate-100/80">
+                      <th className="px-4 py-1.5" />
+                      <th className="px-4 py-1.5">
+                        <input
+                          type="text"
+                          value={colFilters.fullName}
+                          onChange={(e) =>
+                            setColFilters((p) => ({
+                              ...p,
+                              fullName: e.target.value,
+                            }))
+                          }
+                          placeholder="Filter nama..."
+                          aria-label="Filter kolom nama peserta futsal"
+                          className="w-full min-w-[120px] rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-normal text-slate-800 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
+                        />
+                      </th>
+                      <th className="px-4 py-1.5">
+                        <select
+                          value={colFilters.className}
+                          onChange={(e) =>
+                            setColFilters((p) => ({
+                              ...p,
+                              className: e.target.value,
+                            }))
+                          }
+                          aria-label="Filter kolom kelas peserta futsal"
+                          className="w-full min-w-[78px] rounded border border-slate-300 bg-white px-1.5 py-1 text-[11px] font-normal text-slate-800 focus:border-emerald-600 focus:outline-none"
+                        >
+                          <option value="ALL">Semua</option>
+                          {registrationClasses.map((cls) => (
+                            <option key={cls} value={cls}>
+                              {cls}
+                            </option>
+                          ))}
+                        </select>
+                      </th>
+                      <th className="px-4 py-1.5">
+                        <select
+                          value={colFilters.category}
+                          onChange={(e) =>
+                            setColFilters((p) => ({
+                              ...p,
+                              category: e.target.value as
+                                | 'ALL'
+                                | FutsalGenderCategory,
+                            }))
+                          }
+                          aria-label="Filter kolom kategori putra putri futsal"
+                          className="w-full min-w-[80px] rounded border border-slate-300 bg-white px-1.5 py-1 text-[11px] font-normal text-slate-800 focus:border-emerald-600 focus:outline-none"
+                        >
+                          <option value="ALL">Semua</option>
+                          <option value="Putra">Putra</option>
+                          <option value="Putri">Putri</option>
+                        </select>
+                      </th>
+                      <th className="px-4 py-1.5">
+                        <input
+                          type="text"
+                          value={colFilters.createdAt}
+                          onChange={(e) =>
+                            setColFilters((p) => ({
+                              ...p,
+                              createdAt: e.target.value,
+                            }))
+                          }
+                          placeholder="Tgl / bulan..."
+                          aria-label="Filter kolom tanggal daftar futsal"
+                          className="w-full min-w-[95px] rounded border border-slate-300 bg-white px-2 py-1 font-mono text-[11px] font-normal text-slate-800 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
+                        />
+                      </th>
+                      <th className="px-4 py-1.5">
+                        <select
+                          value={colFilters.source}
+                          onChange={(e) =>
+                            setColFilters((p) => ({
+                              ...p,
+                              source: e.target.value as
+                                | 'ALL'
+                                | 'admin'
+                                | 'public',
+                            }))
+                          }
+                          aria-label="Filter kolom sumber pendaftaran futsal"
+                          className="w-full min-w-[100px] rounded border border-slate-300 bg-white px-1.5 py-1 text-[11px] font-normal text-slate-800 focus:border-emerald-600 focus:outline-none"
+                        >
+                          <option value="ALL">Semua</option>
+                          <option value="public">Formulir Publik</option>
+                          <option value="admin">Input Admin</option>
+                        </select>
+                      </th>
+                      <th className="px-4 py-1.5 text-right">
+                        {hasColFilters && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setColFilters({
+                                fullName: '',
+                                className: 'ALL',
+                                category: 'ALL',
+                                createdAt: '',
+                                source: 'ALL',
+                              })
+                            }
+                            className="rounded border border-slate-300 bg-white px-2 py-1 text-[10px] font-semibold text-slate-600 hover:bg-slate-100"
+                          >
+                            Reset
+                          </button>
+                        )}
+                      </th>
+                    </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 bg-white">
-                    {filteredRegistrations.map((item, idx) => (
+                    {filteredRegistrations.length === 0 ? (
+                      <tr>
+                        <td
+                          colSpan={7}
+                          className="px-4 py-8 text-center text-xs text-slate-500"
+                        >
+                          Tidak ada peserta Futsal yang sesuai dengan filter kolom saat ini.
+                        </td>
+                      </tr>
+                    ) : (
+                      filteredRegistrations.map((item, idx) => (
                       <tr key={item.id} className="hover:bg-slate-50/80">
                         <td className="px-4 py-3 font-mono text-slate-500 tabular-nums">
                           {idx + 1}
@@ -593,7 +775,8 @@ export function AdminFutsalTab({
                           </div>
                         </td>
                       </tr>
-                    ))}
+                    ))
+                    )}
                   </tbody>
                 </table>
               </div>

@@ -754,6 +754,7 @@ export default function App() {
         | 'exam'
         | 'lms'
         | 'lms_progress'
+        | 'lms_progress_overwrite'
         | 'futsal'
         | 'full' = 'full',
       targetStudentIds?: string[]
@@ -779,10 +780,14 @@ export default function App() {
             await syncExamBankToCloud(nextPayload);
           } else if (scope === 'lms') {
             await syncLmsModulesToCloud(nextPayload);
-          } else if (scope === 'lms_progress') {
+          } else if (
+            scope === 'lms_progress' ||
+            scope === 'lms_progress_overwrite'
+          ) {
             await syncStudentLmsProgressDeltaToCloud(
               nextPayload,
-              targetStudentIds
+              targetStudentIds,
+              scope === 'lms_progress_overwrite'
             );
           } else if (scope === 'futsal') {
             await syncFutsalRegistrationsToCloud(nextPayload);
@@ -791,7 +796,11 @@ export default function App() {
           }
           clearPendingCloudSync();
           setAdminCloudWarning(null);
-          if (scope !== 'lms_progress' && scope !== 'futsal') {
+          if (
+            scope !== 'lms_progress' &&
+            scope !== 'lms_progress_overwrite' &&
+            scope !== 'futsal'
+          ) {
             void fetchPublicOverview(selectedClass, selectedSemester);
             void fetchPublicExam();
           }

@@ -601,3 +601,206 @@ export function mergeStudentLmsProgressMaps(
 
   return merged;
 }
+
+export interface LmsProgressImportRowInput {
+  moduleRef: string;
+  topic?: string;
+  lk1Status: 'selesai' | 'belum' | 'auto';
+  lk1Points: number | null;
+  lk2Status: 'selesai' | 'belum' | 'auto';
+  lk2Score: number | null;
+  lk2CorrectCount: number | null;
+  lk2TotalQuestions: number | null;
+  lk2Points: number | null;
+}
+
+function normMatchText(value?: string): string {
+  return String(value ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+}
+
+export function resolveLmsModuleForImport(
+  modules: LmsModule[],
+  moduleRef: string,
+  topic?: string
+): LmsModule | null {
+  const rawRef = String(moduleRef ?? '').trim();
+  const normRef = normMatchText(rawRef);
+  const normTopic = normMatchText(topic);
+
+  if (rawRef) {
+    const byId = modules.find((m) => m.id === rawRef);
+    if (byId) return byId;
+
+    const byFullLabel = modules.find(
+      (m) => normMatchText(`Modul ${m.order} - ${m.title}`) === normRef
+    );
+    if (byFullLabel) return byFullLabel;
+
+    const byTitle = modules.find((m) => normMatchText(m.title) === normRef);
+    if (byTitle) return byTitle;
+
+    const orderMatch = normRef.match(/^(?:modul\s*)?(\d+)$/i);
+    if (orderMatch) {
+      const orderNum = Number(orderMatch[1]);
+      const byOrder = modules.find((m) => m.order === orderNum);
+      if (byOrder) return byOrder;
+    }
+
+    const prefixOrderMatch = normRef.match(/^modul\s*(\d+)\s*[-:–]/i);
+    if (prefixOrderMatch) {
+      const orderNum = Number(prefixOrderMatch[1]);
+      const byOrder = modules.find((m) => m.order === orderNum);
+      if (byOrder) return byOrder;
+    }
+
+    const byPartialTitle = modules.find(
+      (m) =>
+        normMatchText(m.title).includes(normRef) ||
+        normRef.includes(normMatchText(m.title))
+    );
+    if (byPartialTitle) return byPartialTitle;
+  }
+
+  if (normTopic) {
+    const byExactTopic = modules.find(
+      (m) => normMatchText(m.topic) === normTopic
+    );
+    if (byExactTopic) return byExactTopic;
+
+    const byPartialTopic = modules.find(
+      (m) =>
+        normMatchText(m.topic).includes(normTopic) ||
+        normTopic.includes(normMatchText(m.topic))
+    );
+    if (byPartialTopic) return byPartialTopic;
+  }
+
+  return null;
+}
+
+export function buildLmsProgressEntryFromImportRow(
+  mod: LmsModule,
+  row: LmsProgressImportRowInput,
+  existing?: LmsModuleProgress,
+  nowIso = new Date().toISOString()
+): {
+  entry: LmsModuleProgress;
+  hasAnyPositiveValue: boolean;
+} {
+  const hasLk1Positive =
+    row.lk1Status === 'selesai' ||
+    (row.lk1Points !== null && row.lk1Points > 0);
+  const hasLk2Positive =
+    row.lk2Status === 'selesai' ||
+    (row.lk2Score !== null && row.lk2Score > 0) ||
+    (row.lk2Points !== null && row.lk2Points > 0);
+
+  const hasAnyPositiveValue = hasLk1Positive || hasLk2Positive;
+
+  let lk1Completed = false;
+  let lk1PointsEarned = 0;
+  let lk1CompletedAt: string | undefined = undefined;
+
+  if (hasLk1Positive) {
+    lk1Completed = true;
+    lk1PointsEarned =
+      row.lk1Points !== null
+        ? Math.max(0, Math.round(row.lk1Points))
+        : Math.max(0, Math.round(mod.lk1Points || 0));
+    lk1CompletedAt = existing?.lk1CompletedAt || nowIso;
+  } else if (
+    row.lk1Status === 'auto' &&
+    row.lk1Points === null &&
+    existing?.lk1Completed &&
+    hasLk2Positive
+  ) {
+    lk1Completed = true;
+    lk1PointsEarned = Math.max(0, Math.round(existing.lk1PointsEarned || 0));
+    lk1CompletedAt = existing.lk1CompletedAt || nowIso;
+  }
+
+  let lk2Completed = false;
+  let lk2Score = 0;
+  let lk2CorrectCount = 0;
+  let lk2TotalQuestions = 0;
+  let lk2PointsEarned = 0;
+  let lk2CompletedAt: string | undefined = undefined;
+
+  if (hasLk2Positive) {
+    lk2Completed = true;
+    lk2TotalQuestions =
+      row.lk2TotalQuestions && row.lk2TotalQuestions > 0
+        ? Math.round(row.lk2TotalQuestions)
+        : Math.max(1, Math.round(mod.lk2QuestionCount || MIN_LMS_LK2_QUESTIONS));
+
+    if (row.lk2Score !== null) {
+      lk2Score = Math.max(0, Math.min(100, Math.round(row.lk2Score)));
+    } else if (row.lk2CorrectCount !== null) {
+      lk2Score = Math.max(
+        0,
+        Math.min(
+          100,
+          Math.round((row.lk2CorrectCount / lk2TotalQuestions) * 100)
+        )
+      );
+    } else if (row.lk2Points !== null && (mod.lk2Points || 0) > 0) {
+      lk2Score = Math.max(
+        0,
+        Math.min(100, Math.round((row.lk2Points / mod.lk2Points) * 100))
+      );
+    } else {
+      lk2Score = Math.max(0, Math.min(100, Math.round(mod.lk2MinPassScore ?? 70)));
+    }
+
+    lk2CorrectCount =
+      row.lk2CorrectCount !== null
+        ? Math.max(0, Math.min(lk2TotalQuestions, Math.round(row.lk2CorrectCount)))
+        : Math.round((lk2Score / 100) * lk2TotalQuestions);
+
+    lk2PointsEarned =
+      row.lk2Points !== null
+        ? Math.max(0, Math.round(row.lk2Points))
+        : calculateLk2PointsEarned(mod, lk2Score);
+
+    lk2CompletedAt = existing?.lk2CompletedAt || nowIso;
+  } else if (
+    row.lk2Status === 'auto' &&
+    row.lk2Score === null &&
+    row.lk2Points === null &&
+    existing?.lk2Completed &&
+    hasLk1Positive
+  ) {
+    lk2Completed = true;
+    lk2Score = Math.max(0, Math.min(100, Math.round(existing.lk2Score || 0)));
+    lk2CorrectCount = Math.max(0, Math.round(existing.lk2CorrectCount || 0));
+    lk2TotalQuestions = Math.max(0, Math.round(existing.lk2TotalQuestions || 0));
+    lk2PointsEarned = Math.max(0, Math.round(existing.lk2PointsEarned || 0));
+    lk2CompletedAt = existing.lk2CompletedAt || nowIso;
+  }
+
+  const entry: LmsModuleProgress =
+    lk1Completed || lk2Completed
+      ? {
+          moduleId: mod.id,
+          lk1Completed,
+          ...(lk1CompletedAt ? { lk1CompletedAt } : {}),
+          lk1PointsEarned,
+          lk2Completed,
+          lk2Score,
+          lk2CorrectCount,
+          lk2TotalQuestions,
+          lk2PointsEarned,
+          ...(lk2CompletedAt ? { lk2CompletedAt } : {}),
+          updatedAt: nowIso,
+        }
+      : createResetLmsModuleProgress(mod.id, nowIso);
+
+  return {
+    entry,
+    hasAnyPositiveValue,
+  };
+}
+

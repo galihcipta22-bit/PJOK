@@ -66,6 +66,7 @@ import {
   applyDeleteStudentCloudLocal,
   applyImportExamQuestionsCloudLocal,
   applyImportGradesCloudLocal,
+  applyImportLmsProgressCloudLocal,
   applyImportStudentsCloudLocal,
   applyLinkRfidCloudLocal,
   applyManualAttendanceBatchCloudLocal,
@@ -122,6 +123,7 @@ import type {
 import {
   downloadExamImportTemplate,
   downloadImportTemplate,
+  downloadLmsImportTemplate,
   downloadStudentImportTemplate,
   exportExamQuestionsToFile,
   exportGradesToFile,
@@ -129,9 +131,11 @@ import {
   exportStudentRecapToFile,
   exportStudentsToFile,
   parseExamSpreadsheetFile,
+  parseLmsSpreadsheetFile,
   parseSpreadsheetFile,
   parseStudentSpreadsheetFile,
   type ParsedExamImportRow,
+  type ParsedLmsImportRow,
 } from '../utils/excelHelper.ts';
 import {
   DEFAULT_EXAM_QUESTIONS,
@@ -170,6 +174,11 @@ import {
   unlockAttendanceAudio,
 } from '../utils/attendanceVoice.ts';
 import { generateMonthlyPdfReport } from '../utils/pdfExport.ts';
+import {
+  matchesFractionColumnFilter,
+  matchesNumericColumnFilter,
+  matchesTextColumnFilter,
+} from '../utils/tableFilter.ts';
 import { AdminFutsalTab } from './AdminFutsalTab.tsx';
 import { CloudImage, useResolvedMediaUrl } from './CloudImage.tsx';
 import { FutAthleteCard } from './FutAthleteCard.tsx';
@@ -213,6 +222,7 @@ interface AdminDashboardProps {
       | 'exam'
       | 'lms'
       | 'lms_progress'
+      | 'lms_progress_overwrite'
       | 'futsal'
       | 'full',
     targetStudentIds?: string[]
@@ -259,6 +269,12 @@ type PendingImportState =
       fileName: string;
       mode: ImportMode;
       rows: ParsedExamImportRow[];
+    }
+  | {
+      target: 'lms_progress';
+      fileName: string;
+      mode: ImportMode;
+      rows: ParsedLmsImportRow[];
     };
 
 const MAX_CLOUD_MEDIA_CHARS = 360000;
@@ -469,13 +485,116 @@ export function AdminDashboard({
   // Analytics Recap Table State
   const [recapSearch, setRecapSearch] = useState<string>('');
   const [recapMaterialFilter, setRecapMaterialFilter] = useState<string>('ALL');
+  const [recapScoreFocus, setRecapScoreFocus] = useState<
+    'ALL' | 'KETERAMPILAN' | 'PENGETAHUAN'
+  >('ALL');
   const [recapSort, setRecapSort] = useState<
-    'name' | 'highest' | 'lowest' | 'remedial'
+    | 'name'
+    | 'highest'
+    | 'lowest'
+    | 'remedial'
+    | 'keterampilan_desc'
+    | 'keterampilan_asc'
+    | 'pengetahuan_desc'
+    | 'pengetahuan_asc'
   >('name');
   const [recapStatusFilter, setRecapStatusFilter] = useState<
     'ALL' | 'TUNTAS' | 'BELUM_TUNTAS' | 'BELUM_DINILAI'
   >('ALL');
   const [recapShowMaterials, setRecapShowMaterials] = useState<boolean>(false);
+  const [recapColFilters, setRecapColFilters] = useState<{
+    student: string;
+    className: string;
+    pengetahuan: string;
+    keterampilan: string;
+    akhir: string;
+    status: 'ALL' | 'TUNTAS' | 'BELUM_TUNTAS' | 'BELUM_DINILAI';
+    materials: Record<string, string>;
+  }>({
+    student: '',
+    className: 'ALL',
+    pengetahuan: '',
+    keterampilan: '',
+    akhir: '',
+    status: 'ALL',
+    materials: {},
+  });
+  const [top5ColFilters, setTop5ColFilters] = useState<{
+    student: string;
+    className: string;
+    praktik: string;
+    pengetahuan: string;
+    avg: string;
+  }>({
+    student: '',
+    className: 'ALL',
+    praktik: '',
+    pengetahuan: '',
+    avg: '',
+  });
+  const [gradeTableColFilters, setGradeTableColFilters] = useState<{
+    student: string;
+    material: string;
+    praktik: string;
+    pengetahuan: string;
+    avg: string;
+  }>({
+    student: '',
+    material: '',
+    praktik: '',
+    pengetahuan: '',
+    avg: '',
+  });
+  const [manualAttColFilters, setManualAttColFilters] = useState<{
+    student: string;
+    className: string;
+    savedStatus: 'ALL' | 'Hadir' | 'Izin' | 'Sakit' | 'Alpa' | 'BELUM';
+    selectedStatus: 'ALL' | 'Hadir' | 'Izin' | 'Sakit' | 'Alpa' | 'BELUM';
+  }>({
+    student: '',
+    className: 'ALL',
+    savedStatus: 'ALL',
+    selectedStatus: 'ALL',
+  });
+  const [attLogColFilters, setAttLogColFilters] = useState<{
+    time: string;
+    student: string;
+    method: 'ALL' | 'RFID_TAP' | 'QR_SCAN' | 'MANUAL';
+    status: 'ALL' | 'Hadir' | 'Izin' | 'Sakit' | 'Alpa';
+  }>({
+    time: '',
+    student: '',
+    method: 'ALL',
+    status: 'ALL',
+  });
+  const [lmsColFilters, setLmsColFilters] = useState<{
+    student: string;
+    className: string;
+    lk1: string;
+    lk2: string;
+    points: string;
+  }>({
+    student: '',
+    className: 'ALL',
+    lk1: '',
+    lk2: '',
+    points: '',
+  });
+  const [detailMatColFilters, setDetailMatColFilters] = useState<{
+    material: string;
+    praktik: string;
+    pengetahuan: string;
+    avg: string;
+    status: 'ALL' | 'BELOW_KKM' | 'EMPTY' | 'PARTIAL' | 'TUNTAS';
+    note: string;
+  }>({
+    material: '',
+    praktik: '',
+    pengetahuan: '',
+    avg: '',
+    status: 'ALL',
+    note: '',
+  });
 
   // Attendance State (QR + RFID USB + NFC + Manual Per Kelas)
   const [rfidInput, setRfidInput] = useState('');
@@ -1373,10 +1492,17 @@ export function AdminDashboard({
         classKkm,
       });
 
+      const focusScore =
+        recapScoreFocus === 'KETERAMPILAN'
+          ? avgKeterampilan
+          : recapScoreFocus === 'PENGETAHUAN'
+            ? pengetahuanScore
+            : avgCombined;
+
       const status: 'TUNTAS' | 'BELUM_TUNTAS' | 'BELUM_DINILAI' =
-        avgCombined === null
+        focusScore === null
           ? 'BELUM_DINILAI'
-          : avgCombined >= activeKkm
+          : focusScore >= activeKkm
             ? 'TUNTAS'
             : 'BELUM_TUNTAS';
 
@@ -1400,6 +1526,7 @@ export function AdminDashboard({
             : 0
           : praktikValues.length,
         avgCombined,
+        focusScore,
         activeKkm,
         status,
         statusLabel,
@@ -1415,6 +1542,7 @@ export function AdminDashboard({
     unifiedPengetahuanByStudentSem,
     semesterKkm,
     classKkm,
+    recapScoreFocus,
   ]);
 
   const recapSummaryStats = useMemo(() => {
@@ -1458,6 +1586,61 @@ export function AdminDashboard({
       if (recapStatusFilter !== 'ALL' && row.status !== recapStatusFilter) {
         return false;
       }
+      if (
+        recapColFilters.className !== 'ALL' &&
+        row.className !== recapColFilters.className
+      ) {
+        return false;
+      }
+      if (
+        recapColFilters.status !== 'ALL' &&
+        row.status !== recapColFilters.status
+      ) {
+        return false;
+      }
+      if (
+        recapColFilters.student.trim() &&
+        !matchesTextColumnFilter(
+          `${row.name} ${row.nis}`,
+          recapColFilters.student
+        )
+      ) {
+        return false;
+      }
+      if (
+        !matchesNumericColumnFilter(
+          row.pengetahuanScore,
+          recapColFilters.pengetahuan
+        )
+      ) {
+        return false;
+      }
+      if (
+        !matchesNumericColumnFilter(
+          row.avgKeterampilan,
+          recapColFilters.keterampilan
+        )
+      ) {
+        return false;
+      }
+      if (!matchesNumericColumnFilter(row.avgCombined, recapColFilters.akhir)) {
+        return false;
+      }
+      if (effectiveRecapMaterialFilter === 'ALL' && recapShowMaterials) {
+        for (const [matCode, matQuery] of Object.entries(
+          recapColFilters.materials
+        )) {
+          if (
+            matQuery.trim() &&
+            !matchesNumericColumnFilter(
+              row.perMaterialPraktik[matCode] ?? null,
+              matQuery
+            )
+          ) {
+            return false;
+          }
+        }
+      }
       if (!q) return true;
       return (
         row.name.toLowerCase().includes(q) ||
@@ -1468,20 +1651,36 @@ export function AdminDashboard({
 
     return [...filtered].sort((a, b) => {
       if (recapSort === 'highest') {
-        const av = a.avgCombined ?? -1;
-        const bv = b.avgCombined ?? -1;
+        const av = a.focusScore ?? -1;
+        const bv = b.focusScore ?? -1;
         if (bv !== av) return bv - av;
       } else if (recapSort === 'lowest') {
-        const av = a.avgCombined ?? Number.POSITIVE_INFINITY;
-        const bv = b.avgCombined ?? Number.POSITIVE_INFINITY;
+        const av = a.focusScore ?? Number.POSITIVE_INFINITY;
+        const bv = b.focusScore ?? Number.POSITIVE_INFINITY;
+        if (av !== bv) return av - bv;
+      } else if (recapSort === 'keterampilan_desc') {
+        const av = a.avgKeterampilan ?? -1;
+        const bv = b.avgKeterampilan ?? -1;
+        if (bv !== av) return bv - av;
+      } else if (recapSort === 'keterampilan_asc') {
+        const av = a.avgKeterampilan ?? Number.POSITIVE_INFINITY;
+        const bv = b.avgKeterampilan ?? Number.POSITIVE_INFINITY;
+        if (av !== bv) return av - bv;
+      } else if (recapSort === 'pengetahuan_desc') {
+        const av = a.pengetahuanScore ?? -1;
+        const bv = b.pengetahuanScore ?? -1;
+        if (bv !== av) return bv - av;
+      } else if (recapSort === 'pengetahuan_asc') {
+        const av = a.pengetahuanScore ?? Number.POSITIVE_INFINITY;
+        const bv = b.pengetahuanScore ?? Number.POSITIVE_INFINITY;
         if (av !== bv) return av - bv;
       } else if (recapSort === 'remedial') {
         const rank = (s: typeof a.status) =>
           s === 'BELUM_TUNTAS' ? 0 : s === 'BELUM_DINILAI' ? 1 : 2;
         const rc = rank(a.status) - rank(b.status);
         if (rc !== 0) return rc;
-        const av = a.avgCombined ?? Number.POSITIVE_INFINITY;
-        const bv = b.avgCombined ?? Number.POSITIVE_INFINITY;
+        const av = a.focusScore ?? Number.POSITIVE_INFINITY;
+        const bv = b.focusScore ?? Number.POSITIVE_INFINITY;
         if (av !== bv) return av - bv;
       }
       const clsCmp = a.className.localeCompare(b.className, 'id', {
@@ -1490,7 +1689,15 @@ export function AdminDashboard({
       if (clsCmp !== 0) return clsCmp;
       return a.name.localeCompare(b.name, 'id');
     });
-  }, [allStudentRecapRows, recapSearch, recapStatusFilter, recapSort]);
+  }, [
+    allStudentRecapRows,
+    recapSearch,
+    recapStatusFilter,
+    recapSort,
+    recapColFilters,
+    effectiveRecapMaterialFilter,
+    recapShowMaterials,
+  ]);
 
   const classChartData = useMemo(() => {
     return activeClasses.map((cls) => {
@@ -1926,6 +2133,38 @@ export function AdminDashboard({
     }
   }
 
+  async function handleImportLmsSpreadsheet(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setFeedbackBanner(null);
+    try {
+      const parsedRows = await parseLmsSpreadsheetFile(file);
+      const validRows = parsedRows.filter(
+        (r) => r.nis.trim().length > 0 || r.name.trim().length > 0
+      );
+      if (validRows.length === 0) {
+        setFeedbackBanner({
+          type: 'error',
+          text: 'Tidak ditemukan baris nilai LMS yang valid (wajib memiliki kolom NISN/Nama Siswa dan Modul LMS).',
+        });
+        return;
+      }
+      setPendingImport({
+        target: 'lms_progress',
+        fileName: file.name,
+        mode: 'merge',
+        rows: validRows,
+      });
+    } catch {
+      setFeedbackBanner({
+        type: 'error',
+        text: 'Format file nilai LMS tidak terbaca. Gunakan file hasil Export Excel LMS atau Template Excel (.xlsx/.csv).',
+      });
+    } finally {
+      e.target.value = '';
+    }
+  }
+
   async function executePendingImport() {
     if (!pendingImport) return;
     setExecutingImport(true);
@@ -2111,6 +2350,116 @@ export function AdminDashboard({
             ? `Replace bank soal ke Cloud selesai: ${localRes.removedCount} soal lama diganti dengan ${localRes.createdCount} soal baru (Total bank: ${localRes.questions.length} soal).`
             : `Import bank soal ke Cloud selesai: ${localRes.createdCount} soal baru ditambahkan, ${localRes.updatedCount} soal diperbarui (Total bank: ${localRes.questions.length} soal).`;
         setFeedbackBanner({ type: 'success', text: summaryMsg });
+        return;
+      } else if (pendingImport.target === 'lms_progress') {
+        const apiRes = await tryJsonApiFetchWithRetry<{
+          ok?: boolean;
+          mode?: ImportMode;
+          updatedEntriesCount?: number;
+          updatedStudentsCount?: number;
+          skippedCount?: number;
+          unmatchedCount?: number;
+          affectedStudentIds?: string[];
+          studentLmsProgress?: Record<string, Record<string, LmsModuleProgress>>;
+          error?: string;
+        }>(
+          '/api/admin/lms/progress/import',
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({
+              rows: pendingImport.rows,
+              mode: pendingImport.mode,
+            }),
+          },
+          isCloudAdminToken(token)
+        );
+
+        let nextPayloadToCommit: AdminDashboardPayload;
+        let updatedEntriesCount = 0;
+        let updatedStudentsCount = 0;
+        let unmatchedCount = 0;
+        let affectedStudentIds: string[] = [];
+
+        if (apiRes.reachable) {
+          if (!apiRes.ok) {
+            setFeedbackBanner({
+              type: 'error',
+              text: apiRes.data.error || 'Gagal mengimpor file nilai LMS.',
+            });
+            return;
+          }
+          const serverMap = apiRes.data.studentLmsProgress ?? {};
+          const targetModList = normalizeLmsModuleList(lmsModules);
+          nextPayloadToCommit = {
+            ...payload,
+            studentLmsProgress: serverMap,
+            students: payload.students.map((stu) => {
+              const sum = computeStudentLmsSummary(
+                targetModList,
+                serverMap[stu.id]
+              );
+              return {
+                ...stu,
+                lmsPoints: sum.totalPoints,
+                lmsCompletedLk1: sum.completedLk1Count,
+                lmsCompletedLk2: sum.completedLk2Count,
+              };
+            }),
+          };
+          updatedEntriesCount = apiRes.data.updatedEntriesCount ?? 0;
+          updatedStudentsCount = apiRes.data.updatedStudentsCount ?? 0;
+          unmatchedCount = apiRes.data.unmatchedCount ?? 0;
+          affectedStudentIds = apiRes.data.affectedStudentIds ?? [];
+        } else {
+          const localRes = applyImportLmsProgressCloudLocal(
+            payload,
+            pendingImport.rows,
+            pendingImport.mode
+          );
+          if (!localRes.ok) {
+            setFeedbackBanner({ type: 'error', text: localRes.error });
+            return;
+          }
+          nextPayloadToCommit = localRes.nextPayload;
+          updatedEntriesCount = localRes.updatedEntriesCount;
+          updatedStudentsCount = localRes.updatedStudentsCount;
+          unmatchedCount = localRes.unmatchedCount;
+          affectedStudentIds = localRes.affectedStudentIds;
+        }
+
+        setPendingImport(null);
+        let cloudSynced = false;
+        if (onCommitCloudPayload) {
+          const cloudRes = await onCommitCloudPayload(
+            nextPayloadToCommit,
+            'lms_progress_overwrite',
+            affectedStudentIds
+          );
+          cloudSynced = cloudRes.cloudSynced;
+        } else {
+          await onRefresh('lms');
+        }
+        setLmsRecapLastSyncedAt(new Date());
+
+        const unmatchedSuffix =
+          unmatchedCount > 0
+            ? ` (${unmatchedCount} baris dilewati karena siswa/modul tidak cocok)`
+            : '';
+        const cloudSuffix = cloudSynced
+          ? ' Tersinkron ke Cloud Firestore untuk seluruh akun siswa.'
+          : ' Klik "Hubungkan Cloud Google" agar nilai LMS tersinkron ke perangkat lain.';
+
+        setFeedbackBanner({
+          type: 'success',
+          text:
+            pendingImport.mode === 'replace'
+              ? `Replace nilai LMS selesai: ${updatedEntriesCount} entri modul untuk ${updatedStudentsCount} siswa diterapkan.${unmatchedSuffix}${cloudSuffix}`
+              : `Import nilai LMS selesai: ${updatedEntriesCount} entri modul untuk ${updatedStudentsCount} siswa diperbarui.${unmatchedSuffix}${cloudSuffix}`,
+        });
         return;
       } else {
         const apiRes = await tryJsonApiFetchWithRetry<{
@@ -5564,6 +5913,53 @@ export function AdminDashboard({
       });
   }, [students, manualAttClassFilter, manualAttSearch]);
 
+  const manualAttClasses = useMemo(() => {
+    return Array.from(new Set(manualAttStudents.map((s) => s.className))).sort(
+      (a, b) => a.localeCompare(b, 'id', { numeric: true })
+    );
+  }, [manualAttStudents]);
+
+  const filteredManualAttStudents = useMemo(() => {
+    return manualAttStudents.filter((stu) => {
+      if (
+        !matchesTextColumnFilter(
+          `${stu.name} ${stu.nis}`,
+          manualAttColFilters.student
+        )
+      ) {
+        return false;
+      }
+      if (
+        manualAttColFilters.className !== 'ALL' &&
+        stu.className !== manualAttColFilters.className
+      ) {
+        return false;
+      }
+      const savedRecord = attendanceByStudentOnDate.get(stu.id);
+      if (manualAttColFilters.savedStatus !== 'ALL') {
+        if (manualAttColFilters.savedStatus === 'BELUM') {
+          if (savedRecord) return false;
+        } else if (savedRecord?.status !== manualAttColFilters.savedStatus) {
+          return false;
+        }
+      }
+      const activeStatus = manualAttDrafts[stu.id] ?? savedRecord?.status;
+      if (manualAttColFilters.selectedStatus !== 'ALL') {
+        if (manualAttColFilters.selectedStatus === 'BELUM') {
+          if (activeStatus) return false;
+        } else if (activeStatus !== manualAttColFilters.selectedStatus) {
+          return false;
+        }
+      }
+      return true;
+    });
+  }, [
+    manualAttStudents,
+    manualAttColFilters,
+    attendanceByStudentOnDate,
+    manualAttDrafts,
+  ]);
+
   const filteredAttendanceLogs = useMemo(() => {
     const targetDate = attLogDateFilter.trim();
     return attendance
@@ -5579,13 +5975,50 @@ export function AdminDashboard({
         if (targetDate && att.date !== targetDate) {
           return false;
         }
+        if (
+          !matchesTextColumnFilter(
+            `${att.date} ${att.time}`,
+            attLogColFilters.time
+          )
+        ) {
+          return false;
+        }
+        if (
+          !matchesTextColumnFilter(
+            `${stu.name} ${stu.className} ${stu.parentName}`,
+            attLogColFilters.student
+          )
+        ) {
+          return false;
+        }
+        if (attLogColFilters.method !== 'ALL') {
+          if (attLogColFilters.method === 'MANUAL') {
+            if (att.method === 'RFID_TAP' || att.method === 'QR_SCAN') {
+              return false;
+            }
+          } else if (att.method !== attLogColFilters.method) {
+            return false;
+          }
+        }
+        if (
+          attLogColFilters.status !== 'ALL' &&
+          att.status !== attLogColFilters.status
+        ) {
+          return false;
+        }
         return true;
       })
       .slice()
       .sort((a, b) =>
         `${b.date} ${b.time}`.localeCompare(`${a.date} ${a.time}`)
       );
-  }, [attendance, studentLookup, attLogClassFilter, attLogDateFilter]);
+  }, [
+    attendance,
+    studentLookup,
+    attLogClassFilter,
+    attLogDateFilter,
+    attLogColFilters,
+  ]);
 
   const attCountByStudent = useMemo(() => {
     const map = new Map<string, number>();
@@ -5730,6 +6163,104 @@ export function AdminDashboard({
     grades,
     studentLookup,
     classFilter,
+  ]);
+
+  const filteredQuickGradeRows = useMemo(() => {
+    return quickGradeRows.filter((row) => {
+      const { key, student: stu, materialName, grade: g } = row;
+      const draft = inlineEdits[key];
+      const unifiedRowK =
+        unifiedPengetahuanByStudentSem.get(`${stu.id}::${semesterFilter}`) ??
+        null;
+      const pStr = draft
+        ? draft.praktik
+        : g?.praktikScore !== null && g?.praktikScore !== undefined
+          ? String(g.praktikScore)
+          : '';
+      const kStr = draft
+        ? draft.pengetahuan
+        : g?.pengetahuanScore !== null && g?.pengetahuanScore !== undefined
+          ? String(g.pengetahuanScore)
+          : unifiedRowK !== null
+            ? String(unifiedRowK)
+            : '';
+
+      const p =
+        pStr.trim() !== '' && !Number.isNaN(Number(pStr))
+          ? Math.max(0, Math.min(100, Math.round(Number(pStr))))
+          : null;
+      const k =
+        kStr.trim() !== '' && !Number.isNaN(Number(kStr))
+          ? Math.max(0, Math.min(100, Math.round(Number(kStr))))
+          : null;
+      const avg =
+        p !== null && k !== null ? Math.round((p + k) / 2) : (p ?? k);
+
+      if (
+        !matchesTextColumnFilter(
+          `${stu.name} ${stu.className} ${stu.nis}`,
+          gradeTableColFilters.student
+        )
+      ) {
+        return false;
+      }
+
+      if (gradeTableColFilters.material.trim()) {
+        const activeKkm = resolveEffectiveKkm({
+          className: stu.className,
+          semester: semesterFilter,
+          semesterKkm,
+          classKkm,
+        });
+        const isBelow =
+          (p !== null && p < activeKkm) ||
+          (k !== null && k < activeKkm) ||
+          (avg !== null && avg < activeKkm);
+        const hasEmpty = p === null || k === null;
+        const unifiedK =
+          unifiedPengetahuanByStudentSem.get(`${stu.id}::${semesterFilter}`) ??
+          k;
+        const matSearchable = [
+          materialName,
+          isBelow ? 'Di Bawah KKM' : '',
+          hasEmpty ? 'Belum Lengkap' : '',
+          p !== null ? getPraktikDescription(p, materialName) : '',
+          getPengetahuanDescription(unifiedK),
+          g?.remedialDetail || g?.teacherNote || '',
+        ]
+          .filter(Boolean)
+          .join(' ');
+        if (
+          !matchesTextColumnFilter(matSearchable, gradeTableColFilters.material)
+        ) {
+          return false;
+        }
+      }
+
+      if (!draft) {
+        if (!matchesNumericColumnFilter(p, gradeTableColFilters.praktik)) {
+          return false;
+        }
+        if (
+          !matchesNumericColumnFilter(k, gradeTableColFilters.pengetahuan)
+        ) {
+          return false;
+        }
+        if (!matchesNumericColumnFilter(avg, gradeTableColFilters.avg)) {
+          return false;
+        }
+      }
+
+      return true;
+    });
+  }, [
+    quickGradeRows,
+    gradeTableColFilters,
+    inlineEdits,
+    unifiedPengetahuanByStudentSem,
+    semesterFilter,
+    semesterKkm,
+    classKkm,
   ]);
 
   const dirtyInlineCount = Object.keys(inlineEdits).length;
@@ -6150,117 +6681,292 @@ export function AdminDashboard({
                     </ResponsiveContainer>
                   </div>
 
-                  <div className="mt-4 overflow-x-auto">
-                    <table className="w-full text-left text-xs">
-                      <thead>
-                        <tr className="border-b border-slate-200 font-semibold text-slate-500">
-                          <th className="py-2 pr-2">#</th>
-                          <th className="py-2 pr-3">Siswa</th>
-                          <th className="py-2 px-2">Kelas</th>
-                          <th className="py-2 px-2 text-right">Praktik</th>
-                          <th className="py-2 px-2 text-right">Pengetahuan</th>
-                          <th className="py-2 px-2 text-right">Rata-Rata</th>
-                          <th className="py-2 pl-2 text-right">Aksi</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {top5StudentsMapping.map((item, idx) => {
-                          const activeKkm = resolveEffectiveKkm({
-                            className: item.student.className,
-                            semester: semesterFilter,
-                            semesterKkm,
-                            classKkm,
-                          });
-                          const pBelow =
-                            item.avgPraktik !== null &&
-                            item.avgPraktik < activeKkm;
-                          const kBelow =
-                            item.avgPengetahuan !== null &&
-                            item.avgPengetahuan < activeKkm;
-                          const avgBelow = item.avgCombined < activeKkm;
-                          return (
-                            <tr
-                              key={item.student.id}
-                              className="hover:bg-slate-50"
-                            >
-                              <td className="py-2 pr-2 font-mono font-bold text-slate-500 tabular-nums">
-                                {idx + 1}
-                              </td>
-                              <td className="py-2 pr-3 font-semibold text-slate-900">
-                                {item.student.name}
-                                <div className="text-[10px] font-normal text-slate-400 truncate max-w-[170px]">
-                                  {topMaterialFilter === 'ALL'
-                                    ? `Unggul: ${item.bestMaterialName}`
-                                    : `NISN ${item.student.nis}`}
-                                </div>
-                              </td>
-                              <td className="py-2 px-2 text-slate-700">
-                                {item.student.className}
-                              </td>
-                              <td
-                                className={`py-2 px-2 text-right font-mono font-semibold tabular-nums ${
-                                  item.avgPraktik === null
-                                    ? 'text-slate-400'
-                                    : pBelow
-                                      ? 'text-red-600'
-                                      : 'text-emerald-700'
-                                }`}
-                              >
-                                {item.avgPraktik !== null
-                                  ? item.avgPraktik
-                                  : '-'}
-                              </td>
-                              <td
-                                className={`py-2 px-2 text-right font-mono font-semibold tabular-nums ${
-                                  item.avgPengetahuan === null
-                                    ? 'text-slate-400'
-                                    : kBelow
-                                      ? 'text-red-600'
-                                      : 'text-slate-900'
-                                }`}
-                              >
-                                {item.avgPengetahuan !== null
-                                  ? item.avgPengetahuan
-                                  : '-'}
-                              </td>
-                              <td
-                                className={`py-2 px-2 text-right font-mono font-bold tabular-nums ${
-                                  avgBelow ? 'text-red-600' : 'text-slate-900'
-                                }`}
-                              >
-                                {item.avgCombined}
-                              </td>
-                              <td className="py-2 pl-2 text-right">
-                                <div className="inline-flex items-center gap-1">
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setDetailStudent(item.student);
-                                      setDetailSemester(semesterFilter);
-                                      setInlineMatEditor(null);
-                                    }}
-                                    className="rounded-md bg-slate-900 px-2 py-1 text-[11px] font-semibold text-white hover:bg-slate-800"
-                                  >
-                                    Detail
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setPreviewStudent(item.student);
-                                      setPreviewSemester(semesterFilter);
-                                    }}
-                                    className="rounded-md border border-slate-300 px-2 py-1 text-[11px] font-semibold text-slate-800 hover:bg-slate-100"
-                                  >
-                                    FUT
-                                  </button>
-                                </div>
-                              </td>
+                  {(() => {
+                    const top5Classes = Array.from(
+                      new Set(
+                        top5StudentsMapping.map((item) => item.student.className)
+                      )
+                    ).sort((a, b) => a.localeCompare(b, 'id', { numeric: true }));
+                    const hasTop5Filter = Boolean(
+                      top5ColFilters.student.trim() ||
+                        top5ColFilters.className !== 'ALL' ||
+                        top5ColFilters.praktik.trim() ||
+                        top5ColFilters.pengetahuan.trim() ||
+                        top5ColFilters.avg.trim()
+                    );
+                    const filteredTop5Rows = top5StudentsMapping.filter(
+                      (item) => {
+                        if (
+                          top5ColFilters.className !== 'ALL' &&
+                          item.student.className !== top5ColFilters.className
+                        ) {
+                          return false;
+                        }
+                        if (
+                          !matchesTextColumnFilter(
+                            `${item.student.name} ${item.student.nis} ${item.bestMaterialName}`,
+                            top5ColFilters.student
+                          )
+                        ) {
+                          return false;
+                        }
+                        if (
+                          !matchesNumericColumnFilter(
+                            item.avgPraktik,
+                            top5ColFilters.praktik
+                          )
+                        ) {
+                          return false;
+                        }
+                        if (
+                          !matchesNumericColumnFilter(
+                            item.avgPengetahuan,
+                            top5ColFilters.pengetahuan
+                          )
+                        ) {
+                          return false;
+                        }
+                        if (
+                          !matchesNumericColumnFilter(
+                            item.avgCombined,
+                            top5ColFilters.avg
+                          )
+                        ) {
+                          return false;
+                        }
+                        return true;
+                      }
+                    );
+
+                    return (
+                      <div className="mt-4 overflow-x-auto">
+                        <table className="w-full text-left text-xs">
+                          <thead>
+                            <tr className="border-b border-slate-200 font-semibold text-slate-500">
+                              <th className="py-2 pr-2">#</th>
+                              <th className="py-2 pr-3">Siswa</th>
+                              <th className="py-2 px-2">Kelas</th>
+                              <th className="py-2 px-2 text-right">Praktik</th>
+                              <th className="py-2 px-2 text-right">Pengetahuan</th>
+                              <th className="py-2 px-2 text-right">Rata-Rata</th>
+                              <th className="py-2 pl-2 text-right">Aksi</th>
                             </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
+                            <tr className="border-b border-slate-200 bg-slate-50/90">
+                              <th className="py-1.5 pr-2" />
+                              <th className="py-1.5 pr-3">
+                                <input
+                                  type="text"
+                                  value={top5ColFilters.student}
+                                  onChange={(e) =>
+                                    setTop5ColFilters((p) => ({
+                                      ...p,
+                                      student: e.target.value,
+                                    }))
+                                  }
+                                  placeholder="Filter siswa..."
+                                  aria-label="Filter kolom siswa 5 terbaik"
+                                  className="w-full min-w-[100px] rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-normal text-slate-800 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
+                                />
+                              </th>
+                              <th className="py-1.5 px-2">
+                                <select
+                                  value={top5ColFilters.className}
+                                  onChange={(e) =>
+                                    setTop5ColFilters((p) => ({
+                                      ...p,
+                                      className: e.target.value,
+                                    }))
+                                  }
+                                  aria-label="Filter kolom kelas 5 terbaik"
+                                  className="w-full min-w-[74px] rounded border border-slate-300 bg-white px-1.5 py-1 text-[11px] font-normal text-slate-800 focus:border-emerald-600 focus:outline-none"
+                                >
+                                  <option value="ALL">Semua</option>
+                                  {top5Classes.map((cls) => (
+                                    <option key={cls} value={cls}>
+                                      {cls}
+                                    </option>
+                                  ))}
+                                </select>
+                              </th>
+                              <th className="py-1.5 px-2">
+                                <input
+                                  type="text"
+                                  value={top5ColFilters.praktik}
+                                  onChange={(e) =>
+                                    setTop5ColFilters((p) => ({
+                                      ...p,
+                                      praktik: e.target.value,
+                                    }))
+                                  }
+                                  placeholder=">=80"
+                                  aria-label="Filter kolom nilai praktik 5 terbaik"
+                                  className="w-full min-w-[58px] rounded border border-slate-300 bg-white px-1.5 py-1 text-right font-mono text-[11px] font-normal text-slate-800 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
+                                />
+                              </th>
+                              <th className="py-1.5 px-2">
+                                <input
+                                  type="text"
+                                  value={top5ColFilters.pengetahuan}
+                                  onChange={(e) =>
+                                    setTop5ColFilters((p) => ({
+                                      ...p,
+                                      pengetahuan: e.target.value,
+                                    }))
+                                  }
+                                  placeholder=">=80"
+                                  aria-label="Filter kolom nilai pengetahuan 5 terbaik"
+                                  className="w-full min-w-[58px] rounded border border-slate-300 bg-white px-1.5 py-1 text-right font-mono text-[11px] font-normal text-slate-800 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
+                                />
+                              </th>
+                              <th className="py-1.5 px-2">
+                                <input
+                                  type="text"
+                                  value={top5ColFilters.avg}
+                                  onChange={(e) =>
+                                    setTop5ColFilters((p) => ({
+                                      ...p,
+                                      avg: e.target.value,
+                                    }))
+                                  }
+                                  placeholder=">=80"
+                                  aria-label="Filter kolom rata-rata 5 terbaik"
+                                  className="w-full min-w-[58px] rounded border border-slate-300 bg-white px-1.5 py-1 text-right font-mono text-[11px] font-normal text-slate-800 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
+                                />
+                              </th>
+                              <th className="py-1.5 pl-2 text-right">
+                                {hasTop5Filter && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setTop5ColFilters({
+                                        student: '',
+                                        className: 'ALL',
+                                        praktik: '',
+                                        pengetahuan: '',
+                                        avg: '',
+                                      })
+                                    }
+                                    className="rounded border border-slate-300 bg-white px-1.5 py-1 text-[10px] font-semibold text-slate-600 hover:bg-slate-100"
+                                  >
+                                    Reset
+                                  </button>
+                                )}
+                              </th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {filteredTop5Rows.length === 0 ? (
+                              <tr>
+                                <td
+                                  colSpan={7}
+                                  className="py-6 text-center text-xs text-slate-500"
+                                >
+                                  Tidak ada baris yang cocok dengan filter kolom.
+                                </td>
+                              </tr>
+                            ) : (
+                              filteredTop5Rows.map((item, idx) => {
+                                const activeKkm = resolveEffectiveKkm({
+                                  className: item.student.className,
+                                  semester: semesterFilter,
+                                  semesterKkm,
+                                  classKkm,
+                                });
+                                const pBelow =
+                                  item.avgPraktik !== null &&
+                                  item.avgPraktik < activeKkm;
+                                const kBelow =
+                                  item.avgPengetahuan !== null &&
+                                  item.avgPengetahuan < activeKkm;
+                                const avgBelow = item.avgCombined < activeKkm;
+                                return (
+                                  <tr
+                                    key={item.student.id}
+                                    className="hover:bg-slate-50"
+                                  >
+                                    <td className="py-2 pr-2 font-mono font-bold text-slate-500 tabular-nums">
+                                      {idx + 1}
+                                    </td>
+                                    <td className="py-2 pr-3 font-semibold text-slate-900">
+                                      {item.student.name}
+                                      <div className="text-[10px] font-normal text-slate-400 truncate max-w-[170px]">
+                                        {topMaterialFilter === 'ALL'
+                                          ? `Unggul: ${item.bestMaterialName}`
+                                          : `NISN ${item.student.nis}`}
+                                      </div>
+                                    </td>
+                                    <td className="py-2 px-2 text-slate-700">
+                                      {item.student.className}
+                                    </td>
+                                    <td
+                                      className={`py-2 px-2 text-right font-mono font-semibold tabular-nums ${
+                                        item.avgPraktik === null
+                                          ? 'text-slate-400'
+                                          : pBelow
+                                            ? 'text-red-600'
+                                            : 'text-emerald-700'
+                                      }`}
+                                    >
+                                      {item.avgPraktik !== null
+                                        ? item.avgPraktik
+                                        : '-'}
+                                    </td>
+                                    <td
+                                      className={`py-2 px-2 text-right font-mono font-semibold tabular-nums ${
+                                        item.avgPengetahuan === null
+                                          ? 'text-slate-400'
+                                          : kBelow
+                                            ? 'text-red-600'
+                                            : 'text-slate-900'
+                                      }`}
+                                    >
+                                      {item.avgPengetahuan !== null
+                                        ? item.avgPengetahuan
+                                        : '-'}
+                                    </td>
+                                    <td
+                                      className={`py-2 px-2 text-right font-mono font-bold tabular-nums ${
+                                        avgBelow
+                                          ? 'text-red-600'
+                                          : 'text-slate-900'
+                                      }`}
+                                    >
+                                      {item.avgCombined}
+                                    </td>
+                                    <td className="py-2 pl-2 text-right">
+                                      <div className="inline-flex items-center gap-1">
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setDetailStudent(item.student);
+                                            setDetailSemester(semesterFilter);
+                                            setInlineMatEditor(null);
+                                          }}
+                                          className="rounded-md bg-slate-900 px-2 py-1 text-[11px] font-semibold text-white hover:bg-slate-800"
+                                        >
+                                          Detail
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setPreviewStudent(item.student);
+                                            setPreviewSemester(semesterFilter);
+                                          }}
+                                          className="rounded-md border border-slate-300 px-2 py-1 text-[11px] font-semibold text-slate-800 hover:bg-slate-100"
+                                        >
+                                          FUT
+                                        </button>
+                                      </div>
+                                    </td>
+                                  </tr>
+                                );
+                              })
+                            )}
+                          </tbody>
+                        </table>
+                      </div>
+                    );
+                  })()}
                 </>
               )}
             </div>
@@ -6378,15 +7084,15 @@ export function AdminDashboard({
               </div>
             </div>
 
-            {/* Inline Filter Controls (Search, Class, Material, Status, Sort) */}
+            {/* Inline Filter Controls (Search, Class, Material, Focus Metric, Status, Sort) */}
             <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-12">
-              <div className="relative lg:col-span-3">
+              <div className="relative lg:col-span-2">
                 <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
                 <input
                   type="text"
                   value={recapSearch}
                   onChange={(e) => setRecapSearch(e.target.value)}
-                  placeholder="Cari nama siswa atau NISN..."
+                  placeholder="Cari nama / NISN..."
                   aria-label="Cari siswa pada rekap nilai"
                   className="w-full rounded-lg border border-slate-300 bg-white py-2 pr-3 pl-9 text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
                 />
@@ -6408,7 +7114,7 @@ export function AdminDashboard({
                 </select>
               </div>
 
-              <div className="lg:col-span-3">
+              <div className="lg:col-span-2">
                 <select
                   value={effectiveRecapMaterialFilter}
                   onChange={(e) => setRecapMaterialFilter(e.target.value)}
@@ -6421,6 +7127,27 @@ export function AdminDashboard({
                       Materi: {mat.name}
                     </option>
                   ))}
+                </select>
+              </div>
+
+              <div className="lg:col-span-2">
+                <select
+                  value={recapScoreFocus}
+                  onChange={(e) =>
+                    setRecapScoreFocus(
+                      e.target.value as 'ALL' | 'KETERAMPILAN' | 'PENGETAHUAN'
+                    )
+                  }
+                  aria-label="Filter Rata-Rata Keterampilan atau Pengetahuan"
+                  className="w-full rounded-lg border border-emerald-300 bg-emerald-50/70 px-3 py-2 text-xs font-semibold text-emerald-900 focus:border-emerald-600 focus:outline-none"
+                >
+                  <option value="ALL">Dasar: Gabungan (P &amp; K)</option>
+                  <option value="KETERAMPILAN">
+                    Dasar: Rata2 Keterampilan
+                  </option>
+                  <option value="PENGETAHUAN">
+                    Dasar: Rata2 Pengetahuan
+                  </option>
                 </select>
               </div>
 
@@ -6439,7 +7166,15 @@ export function AdminDashboard({
                   aria-label="Filter Status Ketuntasan"
                   className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 focus:border-emerald-600 focus:outline-none"
                 >
-                  <option value="ALL">Status: Semua</option>
+                  <option value="ALL">
+                    Status (
+                    {recapScoreFocus === 'KETERAMPILAN'
+                      ? 'Keterampilan'
+                      : recapScoreFocus === 'PENGETAHUAN'
+                        ? 'Pengetahuan'
+                        : 'Gabungan'}
+                    ): Semua
+                  </option>
                   <option value="TUNTAS">Tuntas KKM</option>
                   <option value="BELUM_TUNTAS">Belum Tuntas (&lt; KKM)</option>
                   <option value="BELUM_DINILAI">Belum Ada Nilai</option>
@@ -6456,23 +7191,52 @@ export function AdminDashboard({
                         | 'highest'
                         | 'lowest'
                         | 'remedial'
+                        | 'keterampilan_desc'
+                        | 'keterampilan_asc'
+                        | 'pengetahuan_desc'
+                        | 'pengetahuan_asc'
                     )
                   }
                   aria-label="Urutkan Rekap Nilai"
                   className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 focus:border-emerald-600 focus:outline-none"
                 >
                   <option value="name">Urut: Kelas &amp; Nama</option>
-                  <option value="highest">Urut: Nilai Tertinggi</option>
-                  <option value="lowest">Urut: Nilai Terendah</option>
+                  <option value="highest">
+                    Urut:{' '}
+                    {recapScoreFocus === 'KETERAMPILAN'
+                      ? 'Rata2 Keterampilan Tertinggi'
+                      : recapScoreFocus === 'PENGETAHUAN'
+                        ? 'Rata2 Pengetahuan Tertinggi'
+                        : 'Nilai Akhir Tertinggi'}
+                  </option>
+                  <option value="lowest">
+                    Urut:{' '}
+                    {recapScoreFocus === 'KETERAMPILAN'
+                      ? 'Rata2 Keterampilan Terendah'
+                      : recapScoreFocus === 'PENGETAHUAN'
+                        ? 'Rata2 Pengetahuan Terendah'
+                        : 'Nilai Akhir Terendah'}
+                  </option>
+                  <option value="keterampilan_desc">
+                    Rata2 Keterampilan Tertinggi
+                  </option>
+                  <option value="keterampilan_asc">
+                    Rata2 Keterampilan Terendah
+                  </option>
+                  <option value="pengetahuan_desc">
+                    Rata2 Pengetahuan Tertinggi
+                  </option>
+                  <option value="pengetahuan_asc">
+                    Rata2 Pengetahuan Terendah
+                  </option>
                   <option value="remedial">Urut: Prioritas Remedial</option>
                 </select>
               </div>
             </div>
 
-            {filteredStudentRecapRows.length === 0 ? (
+            {allStudentRecapRows.length === 0 ? (
               <div className="mt-5 rounded-xl border border-dashed border-slate-200 bg-slate-50 px-4 py-10 text-center text-xs text-slate-500">
-                Tidak ada data siswa yang cocok dengan filter kelas, materi
-                inti, status, atau pencarian ini.
+                Belum ada data siswa pada filter kelas dan semester ini.
               </div>
             ) : (
               <>
@@ -6668,48 +7432,246 @@ export function AdminDashboard({
 
                 {/* Desktop Table */}
                 <div className="mt-5 hidden overflow-x-auto rounded-xl border border-slate-200 md:block">
-                  <table className="w-full min-w-[760px] text-left text-xs">
-                    <thead className="bg-slate-50">
-                      <tr className="border-b border-slate-200 font-semibold text-slate-600">
-                        <th className="sticky left-0 z-10 bg-slate-50 px-3 py-3 text-center w-11">
-                          No
-                        </th>
-                        <th className="sticky left-11 z-10 bg-slate-50 px-3 py-3 min-w-[190px] border-r border-slate-200">
-                          Nama Siswa &amp; NISN
-                        </th>
-                        <th className="px-3 py-3 whitespace-nowrap">Kelas</th>
-                        <th className="px-3 py-3 text-right whitespace-nowrap">
-                          Pengetahuan
-                        </th>
-                        <th className="px-3 py-3 text-right whitespace-nowrap">
-                          {selectedRecapMaterial
-                            ? `Keterampilan (${selectedRecapMaterial.name})`
-                            : 'Rata-Rata Keterampilan'}
-                        </th>
-                        {effectiveRecapMaterialFilter === 'ALL' &&
-                          recapShowMaterials &&
-                          availableMaterials.map((mat) => (
-                            <th
-                              key={mat.code}
-                              className="px-2.5 py-3 text-right whitespace-nowrap text-[11px] font-semibold text-emerald-800 bg-emerald-50/40"
-                              title={`Nilai Keterampilan / Praktik: ${mat.name}`}
-                            >
-                              {mat.name}
+                  {(() => {
+                    const hasAnyRecapColFilter = Boolean(
+                      recapColFilters.student.trim() ||
+                        recapColFilters.className !== 'ALL' ||
+                        recapColFilters.pengetahuan.trim() ||
+                        recapColFilters.keterampilan.trim() ||
+                        recapColFilters.akhir.trim() ||
+                        recapColFilters.status !== 'ALL' ||
+                        Object.values(recapColFilters.materials).some((v) =>
+                          v.trim()
+                        )
+                    );
+                    const totalRecapCols =
+                      8 +
+                      (effectiveRecapMaterialFilter === 'ALL' &&
+                      recapShowMaterials
+                        ? availableMaterials.length
+                        : 0);
+                    return (
+                      <table className="w-full min-w-[760px] text-left text-xs">
+                        <thead className="bg-slate-50">
+                          <tr className="border-b border-slate-200 font-semibold text-slate-600">
+                            <th className="sticky left-0 z-10 bg-slate-50 px-3 py-3 text-center w-11">
+                              No
                             </th>
-                          ))}
-                        <th className="px-3 py-3 text-right whitespace-nowrap">
-                          Nilai Akhir
-                        </th>
-                        <th className="px-3 py-3 text-center whitespace-nowrap">
-                          Status (KKM)
-                        </th>
-                        <th className="px-3 py-3 text-right whitespace-nowrap">
-                          Aksi
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 bg-white">
-                      {filteredStudentRecapRows.map((row, idx) => {
+                            <th className="sticky left-11 z-10 bg-slate-50 px-3 py-3 min-w-[190px] border-r border-slate-200">
+                              Nama Siswa &amp; NISN
+                            </th>
+                            <th className="px-3 py-3 whitespace-nowrap">
+                              Kelas
+                            </th>
+                            <th
+                              className={`px-3 py-3 text-right whitespace-nowrap ${
+                                recapScoreFocus === 'PENGETAHUAN'
+                                  ? 'text-emerald-800 underline decoration-emerald-500 underline-offset-4'
+                                  : ''
+                              }`}
+                            >
+                              Pengetahuan
+                            </th>
+                            <th
+                              className={`px-3 py-3 text-right whitespace-nowrap ${
+                                recapScoreFocus === 'KETERAMPILAN'
+                                  ? 'text-emerald-800 underline decoration-emerald-500 underline-offset-4'
+                                  : ''
+                              }`}
+                            >
+                              {selectedRecapMaterial
+                                ? `Keterampilan (${selectedRecapMaterial.name})`
+                                : 'Rata-Rata Keterampilan'}
+                            </th>
+                            {effectiveRecapMaterialFilter === 'ALL' &&
+                              recapShowMaterials &&
+                              availableMaterials.map((mat) => (
+                                <th
+                                  key={mat.code}
+                                  className="px-2.5 py-3 text-right whitespace-nowrap text-[11px] font-semibold text-emerald-800 bg-emerald-50/40"
+                                  title={`Nilai Keterampilan / Praktik: ${mat.name}`}
+                                >
+                                  {mat.name}
+                                </th>
+                              ))}
+                            <th className="px-3 py-3 text-right whitespace-nowrap">
+                              Nilai Akhir
+                            </th>
+                            <th className="px-3 py-3 text-center whitespace-nowrap">
+                              Status (KKM)
+                            </th>
+                            <th className="px-3 py-3 text-right whitespace-nowrap">
+                              Aksi
+                            </th>
+                          </tr>
+
+                          {/* Column Filter Row */}
+                          <tr className="border-b border-slate-200 bg-slate-100/75">
+                            <th className="sticky left-0 z-10 bg-slate-100 px-2 py-1.5" />
+                            <th className="sticky left-11 z-10 bg-slate-100 px-2 py-1.5 border-r border-slate-200">
+                              <input
+                                type="text"
+                                value={recapColFilters.student}
+                                onChange={(e) =>
+                                  setRecapColFilters((p) => ({
+                                    ...p,
+                                    student: e.target.value,
+                                  }))
+                                }
+                                placeholder="Filter nama / NISN..."
+                                aria-label="Filter kolom nama atau NISN rekap nilai"
+                                className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-normal text-slate-800 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
+                              />
+                            </th>
+                            <th className="px-2 py-1.5">
+                              <select
+                                value={recapColFilters.className}
+                                onChange={(e) =>
+                                  setRecapColFilters((p) => ({
+                                    ...p,
+                                    className: e.target.value,
+                                  }))
+                                }
+                                aria-label="Filter kolom kelas rekap nilai"
+                                className="w-full min-w-[78px] rounded border border-slate-300 bg-white px-1.5 py-1 text-[11px] font-normal text-slate-800 focus:border-emerald-600 focus:outline-none"
+                              >
+                                <option value="ALL">Semua</option>
+                                {activeClasses.map((cls) => (
+                                  <option key={cls} value={cls}>
+                                    {cls}
+                                  </option>
+                                ))}
+                              </select>
+                            </th>
+                            <th className="px-2 py-1.5">
+                              <input
+                                type="text"
+                                value={recapColFilters.pengetahuan}
+                                onChange={(e) =>
+                                  setRecapColFilters((p) => ({
+                                    ...p,
+                                    pengetahuan: e.target.value,
+                                  }))
+                                }
+                                placeholder=">=80 / <75"
+                                aria-label="Filter kolom nilai pengetahuan"
+                                className="w-full min-w-[76px] rounded border border-slate-300 bg-white px-2 py-1 text-right font-mono text-[11px] font-normal text-slate-800 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
+                              />
+                            </th>
+                            <th className="px-2 py-1.5">
+                              <input
+                                type="text"
+                                value={recapColFilters.keterampilan}
+                                onChange={(e) =>
+                                  setRecapColFilters((p) => ({
+                                    ...p,
+                                    keterampilan: e.target.value,
+                                  }))
+                                }
+                                placeholder=">=80 / <75"
+                                aria-label="Filter kolom rata-rata keterampilan"
+                                className="w-full min-w-[76px] rounded border border-slate-300 bg-white px-2 py-1 text-right font-mono text-[11px] font-normal text-slate-800 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
+                              />
+                            </th>
+                            {effectiveRecapMaterialFilter === 'ALL' &&
+                              recapShowMaterials &&
+                              availableMaterials.map((mat) => (
+                                <th
+                                  key={`flt-${mat.code}`}
+                                  className="px-1.5 py-1.5 bg-emerald-50/40"
+                                >
+                                  <input
+                                    type="text"
+                                    value={
+                                      recapColFilters.materials[mat.code] ?? ''
+                                    }
+                                    onChange={(e) =>
+                                      setRecapColFilters((p) => ({
+                                        ...p,
+                                        materials: {
+                                          ...p.materials,
+                                          [mat.code]: e.target.value,
+                                        },
+                                      }))
+                                    }
+                                    placeholder=">=80"
+                                    aria-label={`Filter kolom nilai ${mat.name}`}
+                                    className="w-full min-w-[56px] rounded border border-emerald-200 bg-white px-1.5 py-1 text-right font-mono text-[11px] font-normal text-slate-800 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
+                                  />
+                                </th>
+                              ))}
+                            <th className="px-2 py-1.5">
+                              <input
+                                type="text"
+                                value={recapColFilters.akhir}
+                                onChange={(e) =>
+                                  setRecapColFilters((p) => ({
+                                    ...p,
+                                    akhir: e.target.value,
+                                  }))
+                                }
+                                placeholder=">=80 / <75"
+                                aria-label="Filter kolom nilai akhir"
+                                className="w-full min-w-[74px] rounded border border-slate-300 bg-white px-2 py-1 text-right font-mono text-[11px] font-normal text-slate-800 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
+                              />
+                            </th>
+                            <th className="px-2 py-1.5">
+                              <select
+                                value={recapColFilters.status}
+                                onChange={(e) =>
+                                  setRecapColFilters((p) => ({
+                                    ...p,
+                                    status: e.target.value as
+                                      | 'ALL'
+                                      | 'TUNTAS'
+                                      | 'BELUM_TUNTAS'
+                                      | 'BELUM_DINILAI',
+                                  }))
+                                }
+                                aria-label="Filter kolom status KKM"
+                                className="w-full min-w-[92px] rounded border border-slate-300 bg-white px-1.5 py-1 text-[11px] font-normal text-slate-800 focus:border-emerald-600 focus:outline-none"
+                              >
+                                <option value="ALL">Semua</option>
+                                <option value="TUNTAS">Tuntas</option>
+                                <option value="BELUM_TUNTAS">Remedial</option>
+                                <option value="BELUM_DINILAI">Belum Dinilai</option>
+                              </select>
+                            </th>
+                            <th className="px-2 py-1.5 text-right">
+                              {hasAnyRecapColFilter && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setRecapColFilters({
+                                      student: '',
+                                      className: 'ALL',
+                                      pengetahuan: '',
+                                      keterampilan: '',
+                                      akhir: '',
+                                      status: 'ALL',
+                                      materials: {},
+                                    })
+                                  }
+                                  className="rounded border border-slate-300 bg-white px-2 py-1 text-[10px] font-semibold text-slate-600 hover:bg-slate-200 whitespace-nowrap"
+                                >
+                                  Reset
+                                </button>
+                              )}
+                            </th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 bg-white">
+                          {filteredStudentRecapRows.length === 0 ? (
+                            <tr>
+                              <td
+                                colSpan={totalRecapCols}
+                                className="px-4 py-8 text-center text-xs text-slate-500"
+                              >
+                                Tidak ada data siswa yang cocok dengan filter kolom, fokus nilai, atau pencarian saat ini.
+                              </td>
+                            </tr>
+                          ) : (
+                            filteredStudentRecapRows.map((row, idx) => {
                         const kBelow =
                           row.pengetahuanScore !== null &&
                           row.pengetahuanScore < row.activeKkm;
@@ -6850,9 +7812,12 @@ export function AdminDashboard({
                             </td>
                           </tr>
                         );
-                      })}
+                      })
+                    )}
                     </tbody>
                   </table>
+                    );
+                  })()}
                 </div>
               </>
             )}
@@ -7319,15 +8284,15 @@ export function AdminDashboard({
             {/* Mobile Vertical Card Layout */}
             <div className="mt-4 max-h-[600px] space-y-3 overflow-y-auto pr-0.5 md:hidden">
               <div className="flex items-center justify-between px-0.5 text-[11px] font-semibold text-slate-500">
-                <span>Daftar Siswa ({quickGradeRows.length})</span>
+                <span>Daftar Siswa ({filteredQuickGradeRows.length})</span>
                 <span>Tata Letak Vertikal</span>
               </div>
-              {quickGradeRows.length === 0 ? (
+              {filteredQuickGradeRows.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 px-4 py-8 text-center text-xs text-slate-500">
                   Belum ada data siswa atau nilai untuk filter yang dipilih.
                 </div>
               ) : (
-                quickGradeRows.map((row) => {
+                filteredQuickGradeRows.map((row) => {
                   const {
                     key,
                     student: stu,
@@ -7641,23 +8606,145 @@ export function AdminDashboard({
 
             {/* Desktop Table Layout */}
             <div className="mt-3 hidden max-h-[540px] overflow-y-auto md:block">
-              <table className="w-full text-left text-xs">
-                <thead className="sticky top-0 z-10 bg-white">
-                  <tr className="border-b border-slate-200 font-semibold text-slate-500">
-                    <th className="py-2.5 pr-3">
-                      Siswa ({quickGradeRows.length})
-                    </th>
-                    <th className="py-2.5 px-2">Materi & Deskripsi Otomatis</th>
-                    <th className="py-2.5 px-2 text-right">Praktik</th>
-                    <th className="py-2.5 px-2 text-right">Pengetahuan</th>
-                    <th className="py-2.5 px-2 text-right">Rata2</th>
-                    <th className="py-2.5 pl-2 text-right">Aksi</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {quickGradeRows.map((row) => {
-                    const { key, student: stu, materialCode, materialName, grade: g } =
-                      row;
+              {(() => {
+                const hasGradeTableColFilter =
+                  gradeTableColFilters.student.trim() !== '' ||
+                  gradeTableColFilters.material.trim() !== '' ||
+                  gradeTableColFilters.praktik.trim() !== '' ||
+                  gradeTableColFilters.pengetahuan.trim() !== '' ||
+                  gradeTableColFilters.avg.trim() !== '';
+
+                return (
+                  <table className="w-full text-left text-xs">
+                    <thead className="sticky top-0 z-10 bg-white">
+                      <tr className="border-b border-slate-200 font-semibold text-slate-500">
+                        <th className="py-2.5 pr-3">
+                          Siswa ({filteredQuickGradeRows.length})
+                        </th>
+                        <th className="py-2.5 px-2">
+                          Materi & Deskripsi Otomatis
+                        </th>
+                        <th className="py-2.5 px-2 text-right">Praktik</th>
+                        <th className="py-2.5 px-2 text-right">Pengetahuan</th>
+                        <th className="py-2.5 px-2 text-right">Rata2</th>
+                        <th className="py-2.5 pl-2 text-right">Aksi</th>
+                      </tr>
+                      <tr className="border-b border-slate-200 bg-slate-50/90">
+                        <th className="py-1.5 pr-3">
+                          <input
+                            type="text"
+                            value={gradeTableColFilters.student}
+                            onChange={(e) =>
+                              setGradeTableColFilters((p) => ({
+                                ...p,
+                                student: e.target.value,
+                              }))
+                            }
+                            placeholder="Nama / kelas / NISN..."
+                            aria-label="Filter kolom siswa input nilai"
+                            className="w-full min-w-[120px] rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-normal text-slate-800 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
+                          />
+                        </th>
+                        <th className="py-1.5 px-2">
+                          <input
+                            type="text"
+                            value={gradeTableColFilters.material}
+                            onChange={(e) =>
+                              setGradeTableColFilters((p) => ({
+                                ...p,
+                                material: e.target.value,
+                              }))
+                            }
+                            placeholder="Materi / status KKM..."
+                            aria-label="Filter kolom materi & deskripsi"
+                            className="w-full min-w-[150px] rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-normal text-slate-800 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
+                          />
+                        </th>
+                        <th className="py-1.5 px-1.5">
+                          <input
+                            type="text"
+                            value={gradeTableColFilters.praktik}
+                            onChange={(e) =>
+                              setGradeTableColFilters((p) => ({
+                                ...p,
+                                praktik: e.target.value,
+                              }))
+                            }
+                            placeholder="<75 / kosong"
+                            aria-label="Filter kolom nilai praktik"
+                            className="w-20 rounded border border-slate-300 bg-white px-1.5 py-1 text-right font-mono text-[11px] font-normal text-slate-800 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
+                          />
+                        </th>
+                        <th className="py-1.5 px-1.5">
+                          <input
+                            type="text"
+                            value={gradeTableColFilters.pengetahuan}
+                            onChange={(e) =>
+                              setGradeTableColFilters((p) => ({
+                                ...p,
+                                pengetahuan: e.target.value,
+                              }))
+                            }
+                            placeholder="<75 / kosong"
+                            aria-label="Filter kolom nilai pengetahuan"
+                            className="w-20 rounded border border-slate-300 bg-white px-1.5 py-1 text-right font-mono text-[11px] font-normal text-slate-800 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
+                          />
+                        </th>
+                        <th className="py-1.5 px-2">
+                          <input
+                            type="text"
+                            value={gradeTableColFilters.avg}
+                            onChange={(e) =>
+                              setGradeTableColFilters((p) => ({
+                                ...p,
+                                avg: e.target.value,
+                              }))
+                            }
+                            placeholder=">=80"
+                            aria-label="Filter kolom rata-rata nilai"
+                            className="w-16 rounded border border-slate-300 bg-white px-1.5 py-1 text-right font-mono text-[11px] font-normal text-slate-800 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
+                          />
+                        </th>
+                        <th className="py-1.5 pl-2 text-right">
+                          {hasGradeTableColFilter && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setGradeTableColFilters({
+                                  student: '',
+                                  material: '',
+                                  praktik: '',
+                                  pengetahuan: '',
+                                  avg: '',
+                                })
+                              }
+                              className="rounded border border-slate-300 bg-white px-2 py-1 text-[10px] font-semibold text-slate-600 hover:bg-slate-100"
+                            >
+                              Reset
+                            </button>
+                          )}
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {filteredQuickGradeRows.length === 0 ? (
+                        <tr>
+                          <td
+                            colSpan={6}
+                            className="py-8 text-center text-xs text-slate-500"
+                          >
+                            Tidak ada baris nilai yang sesuai dengan filter kolom saat ini.
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredQuickGradeRows.map((row) => {
+                          const {
+                            key,
+                            student: stu,
+                            materialCode,
+                            materialName,
+                            grade: g,
+                          } = row;
                     const draft = inlineEdits[key];
                     const isDirty = Boolean(draft);
                     const unifiedRowK =
@@ -7904,9 +8991,12 @@ export function AdminDashboard({
                         </td>
                       </tr>
                     );
-                  })}
-                </tbody>
-              </table>
+                  })
+                )}
+              </tbody>
+            </table>
+                );
+              })()}
             </div>
 
             {/* Perlu Tindak Lanjut: Materi Kosong & Di Bawah KKM */}
@@ -8558,7 +9648,12 @@ export function AdminDashboard({
                 <>
                   {/* Mobile Checklist View */}
                   <div className="divide-y divide-slate-100 md:hidden">
-                    {manualAttStudents.map((stu, idx) => {
+                    {filteredManualAttStudents.length === 0 ? (
+                      <div className="p-8 text-center text-xs text-slate-500">
+                        Tidak ada siswa yang sesuai dengan filter kolom saat ini.
+                      </div>
+                    ) : (
+                      filteredManualAttStudents.map((stu, idx) => {
                       const savedRecord = attendanceByStudentOnDate.get(stu.id);
                       const draftStatus = manualAttDrafts[stu.id];
                       const activeStatus = draftStatus ?? savedRecord?.status;
@@ -8656,24 +9751,153 @@ export function AdminDashboard({
                           </div>
                         </div>
                       );
-                    })}
+                    })
+                    )}
                   </div>
 
                   {/* Desktop Checklist Table */}
-                  <table className="hidden w-full text-left text-xs md:table">
-                    <thead className="sticky top-0 z-10 bg-slate-50">
-                      <tr className="border-b border-slate-200 font-semibold text-slate-600">
-                        <th className="py-2.5 pl-4 pr-2 w-10">No</th>
-                        <th className="py-2.5 px-2">Siswa</th>
-                        <th className="py-2.5 px-2">Kelas</th>
-                        <th className="py-2.5 px-2">Status Tanggal Ini</th>
-                        <th className="py-2.5 px-4 text-center">
-                          Centang Keterangan Kehadiran
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 bg-white">
-                      {manualAttStudents.map((stu, idx) => {
+                  {(() => {
+                    const hasManualAttColFilter =
+                      manualAttColFilters.student.trim() !== '' ||
+                      manualAttColFilters.className !== 'ALL' ||
+                      manualAttColFilters.savedStatus !== 'ALL' ||
+                      manualAttColFilters.selectedStatus !== 'ALL';
+
+                    return (
+                      <table className="hidden w-full text-left text-xs md:table">
+                        <thead className="sticky top-0 z-10 bg-slate-50">
+                          <tr className="border-b border-slate-200 font-semibold text-slate-600">
+                            <th className="py-2.5 pl-4 pr-2 w-10">No</th>
+                            <th className="py-2.5 px-2">Siswa</th>
+                            <th className="py-2.5 px-2">Kelas</th>
+                            <th className="py-2.5 px-2">Status Tanggal Ini</th>
+                            <th className="py-2.5 px-4 text-center">
+                              Centang Keterangan Kehadiran
+                            </th>
+                          </tr>
+                          <tr className="border-b border-slate-200 bg-slate-100/80">
+                            <th className="py-1.5 pl-4 pr-2" />
+                            <th className="py-1.5 px-2">
+                              <input
+                                type="text"
+                                value={manualAttColFilters.student}
+                                onChange={(e) =>
+                                  setManualAttColFilters((p) => ({
+                                    ...p,
+                                    student: e.target.value,
+                                  }))
+                                }
+                                placeholder="Nama / NISN..."
+                                aria-label="Filter kolom siswa absensi manual"
+                                className="w-full min-w-[120px] rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-normal text-slate-800 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
+                              />
+                            </th>
+                            <th className="py-1.5 px-2">
+                              <select
+                                value={manualAttColFilters.className}
+                                onChange={(e) =>
+                                  setManualAttColFilters((p) => ({
+                                    ...p,
+                                    className: e.target.value,
+                                  }))
+                                }
+                                aria-label="Filter kolom kelas absensi manual"
+                                className="w-full min-w-[80px] rounded border border-slate-300 bg-white px-1.5 py-1 text-[11px] font-normal text-slate-800 focus:border-emerald-600 focus:outline-none"
+                              >
+                                <option value="ALL">Semua</option>
+                                {manualAttClasses.map((cls) => (
+                                  <option key={cls} value={cls}>
+                                    {cls}
+                                  </option>
+                                ))}
+                              </select>
+                            </th>
+                            <th className="py-1.5 px-2">
+                              <select
+                                value={manualAttColFilters.savedStatus}
+                                onChange={(e) =>
+                                  setManualAttColFilters((p) => ({
+                                    ...p,
+                                    savedStatus: e.target.value as
+                                      | 'ALL'
+                                      | 'Hadir'
+                                      | 'Izin'
+                                      | 'Sakit'
+                                      | 'Alpa'
+                                      | 'BELUM',
+                                  }))
+                                }
+                                aria-label="Filter kolom status tercatat absensi manual"
+                                className="w-full min-w-[110px] rounded border border-slate-300 bg-white px-1.5 py-1 text-[11px] font-normal text-slate-800 focus:border-emerald-600 focus:outline-none"
+                              >
+                                <option value="ALL">Semua Status</option>
+                                <option value="Hadir">Hadir</option>
+                                <option value="Izin">Ijin/Dispen</option>
+                                <option value="Sakit">Sakit</option>
+                                <option value="Alpa">Alpa</option>
+                                <option value="BELUM">Belum Tercatat</option>
+                              </select>
+                            </th>
+                            <th className="py-1.5 px-4">
+                              <div className="flex items-center justify-center gap-2">
+                                <select
+                                  value={manualAttColFilters.selectedStatus}
+                                  onChange={(e) =>
+                                    setManualAttColFilters((p) => ({
+                                      ...p,
+                                      selectedStatus: e.target.value as
+                                        | 'ALL'
+                                        | 'Hadir'
+                                        | 'Izin'
+                                        | 'Sakit'
+                                        | 'Alpa'
+                                        | 'BELUM',
+                                    }))
+                                  }
+                                  aria-label="Filter kolom centang keterangan kehadiran"
+                                  className="min-w-[130px] rounded border border-slate-300 bg-white px-1.5 py-1 text-[11px] font-normal text-slate-800 focus:border-emerald-600 focus:outline-none"
+                                >
+                                  <option value="ALL">Semua Pilihan</option>
+                                  <option value="Hadir">Centang: Hadir</option>
+                                  <option value="Izin">
+                                    Centang: Ijin/Dispen
+                                  </option>
+                                  <option value="Sakit">Centang: Sakit</option>
+                                  <option value="Alpa">Centang: Alpa</option>
+                                  <option value="BELUM">Belum Dipilih</option>
+                                </select>
+                                {hasManualAttColFilter && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setManualAttColFilters({
+                                        student: '',
+                                        className: 'ALL',
+                                        savedStatus: 'ALL',
+                                        selectedStatus: 'ALL',
+                                      })
+                                    }
+                                    className="rounded border border-slate-300 bg-white px-2 py-1 text-[10px] font-semibold text-slate-600 hover:bg-slate-100 whitespace-nowrap"
+                                  >
+                                    Reset
+                                  </button>
+                                )}
+                              </div>
+                            </th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 bg-white">
+                          {filteredManualAttStudents.length === 0 ? (
+                            <tr>
+                              <td
+                                colSpan={5}
+                                className="py-8 text-center text-xs text-slate-500"
+                              >
+                                Tidak ada siswa yang sesuai dengan filter kolom saat ini.
+                              </td>
+                            </tr>
+                          ) : (
+                            filteredManualAttStudents.map((stu, idx) => {
                         const savedRecord = attendanceByStudentOnDate.get(stu.id);
                         const draftStatus = manualAttDrafts[stu.id];
                         const activeStatus = draftStatus ?? savedRecord?.status;
@@ -8802,9 +10026,12 @@ export function AdminDashboard({
                             </td>
                           </tr>
                         );
-                      })}
-                    </tbody>
-                  </table>
+                      })
+                          )}
+                        </tbody>
+                      </table>
+                    );
+                  })()}
                 </>
               )}
             </div>
@@ -9376,27 +10603,146 @@ export function AdminDashboard({
               </div>
 
               <div className="mt-4 max-h-[600px] overflow-y-auto">
-                {filteredAttendanceLogs.length === 0 ? (
-                  <p className="py-10 text-center text-xs text-slate-500">
-                    Belum ada log kehadiran untuk filter kelas
-                    {attLogDateFilter ? ` pada tanggal ${attLogDateFilter}` : ''}{' '}
-                    yang dipilih.
-                  </p>
-                ) : (
-                  <table className="w-full text-left text-xs">
-                    <thead className="sticky top-0 bg-white">
-                      <tr className="border-b border-slate-200 font-semibold text-slate-500">
-                        <th className="py-2.5 pr-3">Waktu</th>
-                        <th className="py-2.5 px-2">Siswa</th>
-                        <th className="py-2.5 px-2">Metode</th>
-                        <th className="py-2.5 px-2">Status</th>
-                        <th className="py-2.5 pl-2 text-right">Aksi</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {filteredAttendanceLogs.slice(0, 150).map((att) => {
-                        const stu = studentLookup.get(att.studentId);
-                        if (!stu) return null;
+                {(() => {
+                  const hasAttLogColFilter =
+                    attLogColFilters.time.trim() !== '' ||
+                    attLogColFilters.student.trim() !== '' ||
+                    attLogColFilters.method !== 'ALL' ||
+                    attLogColFilters.status !== 'ALL';
+
+                  if (attendance.length === 0) {
+                    return (
+                      <p className="py-10 text-center text-xs text-slate-500">
+                        Belum ada log kehadiran yang tercatat.
+                      </p>
+                    );
+                  }
+
+                  return (
+                    <table className="w-full text-left text-xs">
+                      <thead className="sticky top-0 bg-white">
+                        <tr className="border-b border-slate-200 font-semibold text-slate-500">
+                          <th className="py-2.5 pr-3">Waktu</th>
+                          <th className="py-2.5 px-2">Siswa</th>
+                          <th className="py-2.5 px-2">Metode</th>
+                          <th className="py-2.5 px-2">Status</th>
+                          <th className="py-2.5 pl-2 text-right">Aksi</th>
+                        </tr>
+                        <tr className="border-b border-slate-200 bg-slate-50/90">
+                          <th className="py-1.5 pr-3">
+                            <input
+                              type="text"
+                              value={attLogColFilters.time}
+                              onChange={(e) =>
+                                setAttLogColFilters((p) => ({
+                                  ...p,
+                                  time: e.target.value,
+                                }))
+                              }
+                              placeholder="Tgl / jam..."
+                              aria-label="Filter kolom waktu absensi"
+                              className="w-full min-w-[90px] rounded border border-slate-300 bg-white px-2 py-1 font-mono text-[11px] font-normal text-slate-800 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
+                            />
+                          </th>
+                          <th className="py-1.5 px-2">
+                            <input
+                              type="text"
+                              value={attLogColFilters.student}
+                              onChange={(e) =>
+                                setAttLogColFilters((p) => ({
+                                  ...p,
+                                  student: e.target.value,
+                                }))
+                              }
+                              placeholder="Nama / kelas / ortu..."
+                              aria-label="Filter kolom siswa log absensi"
+                              className="w-full min-w-[120px] rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-normal text-slate-800 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
+                            />
+                          </th>
+                          <th className="py-1.5 px-2">
+                            <select
+                              value={attLogColFilters.method}
+                              onChange={(e) =>
+                                setAttLogColFilters((p) => ({
+                                  ...p,
+                                  method: e.target.value as
+                                    | 'ALL'
+                                    | 'RFID_TAP'
+                                    | 'QR_SCAN'
+                                    | 'MANUAL',
+                                }))
+                              }
+                              aria-label="Filter kolom metode absensi"
+                              className="w-full min-w-[88px] rounded border border-slate-300 bg-white px-1.5 py-1 text-[11px] font-normal text-slate-800 focus:border-emerald-600 focus:outline-none"
+                            >
+                              <option value="ALL">Semua</option>
+                              <option value="RFID_TAP">RFID/NFC</option>
+                              <option value="QR_SCAN">QR Code</option>
+                              <option value="MANUAL">Manual</option>
+                            </select>
+                          </th>
+                          <th className="py-1.5 px-2">
+                            <select
+                              value={attLogColFilters.status}
+                              onChange={(e) =>
+                                setAttLogColFilters((p) => ({
+                                  ...p,
+                                  status: e.target.value as
+                                    | 'ALL'
+                                    | 'Hadir'
+                                    | 'Izin'
+                                    | 'Sakit'
+                                    | 'Alpa',
+                                }))
+                              }
+                              aria-label="Filter kolom status log absensi"
+                              className="w-full min-w-[88px] rounded border border-slate-300 bg-white px-1.5 py-1 text-[11px] font-normal text-slate-800 focus:border-emerald-600 focus:outline-none"
+                            >
+                              <option value="ALL">Semua</option>
+                              <option value="Hadir">Hadir</option>
+                              <option value="Izin">Ijin/Dispen</option>
+                              <option value="Sakit">Sakit</option>
+                              <option value="Alpa">Alpa</option>
+                            </select>
+                          </th>
+                          <th className="py-1.5 pl-2 text-right">
+                            {hasAttLogColFilter && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setAttLogColFilters({
+                                    time: '',
+                                    student: '',
+                                    method: 'ALL',
+                                    status: 'ALL',
+                                  })
+                                }
+                                className="rounded border border-slate-300 bg-white px-2 py-1 text-[10px] font-semibold text-slate-600 hover:bg-slate-100"
+                              >
+                                Reset
+                              </button>
+                            )}
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {filteredAttendanceLogs.length === 0 ? (
+                          <tr>
+                            <td
+                              colSpan={5}
+                              className="py-8 text-center text-xs text-slate-500"
+                            >
+                              Belum ada log kehadiran yang sesuai dengan filter
+                              {attLogDateFilter
+                                ? ` pada tanggal ${attLogDateFilter}`
+                                : ''}
+                              .
+                            </td>
+                          </tr>
+                        ) : (
+                          filteredAttendanceLogs.slice(0, 150).map((att) => {
+                            const stu = studentLookup.get(att.studentId);
+                            if (!stu) return null;
                         const isConfirmingRow =
                           confirmResetAttTarget === `row:${att.id}`;
                         return (
@@ -9493,10 +10839,12 @@ export function AdminDashboard({
                             </td>
                           </tr>
                         );
-                      })}
-                    </tbody>
-                  </table>
-                )}
+                      })
+                        )}
+                      </tbody>
+                    </table>
+                  );
+                })()}
               </div>
             </div>
           </div>
@@ -12381,12 +13729,63 @@ export function AdminDashboard({
                   (item) => item.summary.totalPoints === 0
                 ).length;
 
+                const lmsColClasses = Array.from(
+                  new Set(baseLmsStudents.map((item) => item.student.className))
+                ).sort((a, b) => a.localeCompare(b, 'id', { numeric: true }));
+
+                const hasLmsColFilter =
+                  lmsColFilters.student.trim() !== '' ||
+                  lmsColFilters.className !== 'ALL' ||
+                  lmsColFilters.lk1.trim() !== '' ||
+                  lmsColFilters.lk2.trim() !== '' ||
+                  lmsColFilters.points.trim() !== '';
+
                 const filteredLmsStudents = baseLmsStudents.filter((item) => {
                   if (lmsPointsStatusFilter === 'COMPLETED') {
-                    return isLmsCompleted(item);
+                    if (!isLmsCompleted(item)) return false;
+                  } else if (lmsPointsStatusFilter === 'ZERO') {
+                    if (item.summary.totalPoints !== 0) return false;
                   }
-                  if (lmsPointsStatusFilter === 'ZERO') {
-                    return item.summary.totalPoints === 0;
+
+                  if (
+                    !matchesTextColumnFilter(
+                      `${item.student.name} ${item.student.nis}`,
+                      lmsColFilters.student
+                    )
+                  ) {
+                    return false;
+                  }
+                  if (
+                    lmsColFilters.className !== 'ALL' &&
+                    item.student.className !== lmsColFilters.className
+                  ) {
+                    return false;
+                  }
+                  if (
+                    !matchesFractionColumnFilter(
+                      item.summary.completedLk1Count,
+                      item.summary.totalModules,
+                      lmsColFilters.lk1
+                    )
+                  ) {
+                    return false;
+                  }
+                  if (
+                    !matchesFractionColumnFilter(
+                      item.summary.completedLk2Count,
+                      item.summary.totalModules,
+                      lmsColFilters.lk2
+                    )
+                  ) {
+                    return false;
+                  }
+                  if (
+                    !matchesNumericColumnFilter(
+                      item.summary.totalPoints,
+                      lmsColFilters.points
+                    )
+                  ) {
+                    return false;
                   }
                   return true;
                 });
@@ -12647,6 +14046,7 @@ export function AdminDashboard({
                               lmsModules,
                               studentLmsProgress,
                               classFilter: lmsClassFilter,
+                              format: 'xlsx',
                             });
                             const pointsFilterLabel =
                               lmsPointsStatusFilter === 'COMPLETED'
@@ -12663,8 +14063,66 @@ export function AdminDashboard({
                           className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700 whitespace-nowrap shrink-0 sm:py-1.5"
                         >
                           <FileSpreadsheet className="h-3.5 w-3.5" />
-                          <span>Export Excel</span>
+                          <span>Export .XLSX</span>
                         </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            exportLmsResultsToExcel({
+                              students: filteredLmsStudents.map(
+                                (item) => item.student
+                              ),
+                              lmsModules,
+                              studentLmsProgress,
+                              classFilter: lmsClassFilter,
+                              format: 'csv',
+                            });
+                            setFeedbackBanner({
+                              type: 'success',
+                              text: `Rincian nilai LMS (${filteredLmsStudents.length} siswa · ${lmsClassFilter}) berhasil diexport ke .CSV.`,
+                            });
+                          }}
+                          title="Export rincian nilai LK LMS ke file CSV (.csv)"
+                          className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0 sm:py-1.5"
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                          <span>Export .CSV</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            downloadLmsImportTemplate({
+                              students,
+                              lmsModules,
+                              classFilter: lmsClassFilter,
+                            });
+                            setFeedbackBanner({
+                              type: 'success',
+                              text: `Template import nilai LMS (${lmsClassFilter}) berhasil diunduh.`,
+                            });
+                          }}
+                          title="Unduh template Excel kosong siap isi untuk import nilai LMS"
+                          className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-dashed border-slate-300 bg-slate-50 px-2.5 py-2 text-xs font-semibold text-slate-700 hover:border-slate-500 hover:bg-slate-100 whitespace-nowrap shrink-0 sm:py-1.5"
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                          <span>Template</span>
+                        </button>
+
+                        <label
+                          title="Import nilai LMS dari file Export Excel (.xlsx) atau Template (.xlsx / .csv)"
+                          className="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-slate-800 whitespace-nowrap shrink-0 sm:py-1.5"
+                        >
+                          <Upload className="h-3.5 w-3.5" />
+                          <span>Import Nilai</span>
+                          <input
+                            type="file"
+                            accept=".xlsx,.xls,.csv"
+                            onChange={(e) => void handleImportLmsSpreadsheet(e)}
+                            className="hidden"
+                          />
+                        </label>
                       </div>
                     </div>
 
@@ -12871,6 +14329,107 @@ export function AdminDashboard({
                             <th className="py-2 px-2 text-center">LK 2</th>
                             <th className="py-2 px-2 text-right">Poin LMS</th>
                             <th className="py-2 pl-2 text-right">Rincian / Reset</th>
+                          </tr>
+                          <tr className="border-b border-slate-200 bg-slate-50/90">
+                            <th className="py-1.5 pr-3">
+                              <input
+                                type="text"
+                                value={lmsColFilters.student}
+                                onChange={(e) =>
+                                  setLmsColFilters((p) => ({
+                                    ...p,
+                                    student: e.target.value,
+                                  }))
+                                }
+                                placeholder="Nama / NISN..."
+                                aria-label="Filter kolom nama siswa LMS"
+                                className="w-full min-w-[120px] rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-normal text-slate-800 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
+                              />
+                            </th>
+                            <th className="py-1.5 px-2">
+                              <select
+                                value={lmsColFilters.className}
+                                onChange={(e) =>
+                                  setLmsColFilters((p) => ({
+                                    ...p,
+                                    className: e.target.value,
+                                  }))
+                                }
+                                aria-label="Filter kolom kelas LMS"
+                                className="w-full min-w-[76px] rounded border border-slate-300 bg-white px-1.5 py-1 text-[11px] font-normal text-slate-800 focus:border-emerald-600 focus:outline-none"
+                              >
+                                <option value="ALL">Semua</option>
+                                {lmsColClasses.map((cls) => (
+                                  <option key={cls} value={cls}>
+                                    {cls}
+                                  </option>
+                                ))}
+                              </select>
+                            </th>
+                            <th className="py-1.5 px-2">
+                              <input
+                                type="text"
+                                value={lmsColFilters.lk1}
+                                onChange={(e) =>
+                                  setLmsColFilters((p) => ({
+                                    ...p,
+                                    lk1: e.target.value,
+                                  }))
+                                }
+                                placeholder=">=1 / 2/3"
+                                aria-label="Filter kolom LK 1"
+                                className="w-20 rounded border border-slate-300 bg-white px-1.5 py-1 text-center font-mono text-[11px] font-normal text-slate-800 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
+                              />
+                            </th>
+                            <th className="py-1.5 px-2">
+                              <input
+                                type="text"
+                                value={lmsColFilters.lk2}
+                                onChange={(e) =>
+                                  setLmsColFilters((p) => ({
+                                    ...p,
+                                    lk2: e.target.value,
+                                  }))
+                                }
+                                placeholder=">=1 / 2/3"
+                                aria-label="Filter kolom LK 2"
+                                className="w-20 rounded border border-slate-300 bg-white px-1.5 py-1 text-center font-mono text-[11px] font-normal text-slate-800 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
+                              />
+                            </th>
+                            <th className="py-1.5 px-2 text-right">
+                              <input
+                                type="text"
+                                value={lmsColFilters.points}
+                                onChange={(e) =>
+                                  setLmsColFilters((p) => ({
+                                    ...p,
+                                    points: e.target.value,
+                                  }))
+                                }
+                                placeholder=">=50 / 0"
+                                aria-label="Filter kolom poin LMS"
+                                className="w-20 rounded border border-slate-300 bg-white px-1.5 py-1 text-right font-mono text-[11px] font-normal text-slate-800 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
+                              />
+                            </th>
+                            <th className="py-1.5 pl-2 text-right">
+                              {hasLmsColFilter && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setLmsColFilters({
+                                      student: '',
+                                      className: 'ALL',
+                                      lk1: '',
+                                      lk2: '',
+                                      points: '',
+                                    })
+                                  }
+                                  className="rounded border border-slate-300 bg-white px-2 py-1 text-[10px] font-semibold text-slate-600 hover:bg-slate-100"
+                                >
+                                  Reset
+                                </button>
+                              )}
+                            </th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100">
@@ -13394,183 +14953,448 @@ export function AdminDashboard({
 
             {/* Complete Material Matrix for This Student */}
             <div className="mt-5 overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead>
-                  <tr className="border-b border-slate-200 font-semibold text-slate-500">
-                    <th className="py-2.5 pr-3">Materi Inti PJOK</th>
-                    <th className="py-2.5 px-2 text-right">Praktik</th>
-                    <th className="py-2.5 px-2 text-right">Pengetahuan</th>
-                    <th className="py-2.5 px-2 text-right">Rata2</th>
-                    <th className="py-2.5 px-2">Status</th>
-                    <th className="py-2.5 px-2">Keterangan / Detail Guru</th>
-                    <th className="py-2.5 pl-2 text-right">Aksi</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {detailMaterialList.map((mat) => {
-                    const g = grades.find(
-                      (item) =>
-                        item.studentId === detailStudent.id &&
-                        item.semester === detailSemester &&
-                        item.materialCode === mat.code
-                    );
-                    const kkmVal = resolveEffectiveKkm({
-                      className: detailStudent.className,
-                      semester: detailSemester,
-                      semesterKkm,
-                      classKkm,
-                    });
-                    const p = g?.praktikScore ?? null;
-                    const k = g?.pengetahuanScore ?? null;
-                    const avg =
-                      p !== null && k !== null
-                        ? Math.round((p + k) / 2)
-                        : (p ?? k);
-                    const isEmpty = p === null && k === null;
-                    const isPartial = (p === null) !== (k === null);
-                    const pBelow = p !== null && p < kkmVal;
-                    const kBelow = k !== null && k < kkmVal;
-                    const avgBelow = avg !== null && avg < kkmVal;
-                    const isBelow = pBelow || kBelow || avgBelow;
+              {(() => {
+                const detailRows = detailMaterialList.map((mat) => {
+                  const g = grades.find(
+                    (item) =>
+                      item.studentId === detailStudent.id &&
+                      item.semester === detailSemester &&
+                      item.materialCode === mat.code
+                  );
+                  const kkmVal = resolveEffectiveKkm({
+                    className: detailStudent.className,
+                    semester: detailSemester,
+                    semesterKkm,
+                    classKkm,
+                  });
+                  const p = g?.praktikScore ?? null;
+                  const k = g?.pengetahuanScore ?? null;
+                  const avg =
+                    p !== null && k !== null
+                      ? Math.round((p + k) / 2)
+                      : (p ?? k);
+                  const isEmpty = p === null && k === null;
+                  const isPartial = (p === null) !== (k === null);
+                  const pBelow = p !== null && p < kkmVal;
+                  const kBelow = k !== null && k < kkmVal;
+                  const avgBelow = avg !== null && avg < kkmVal;
+                  const isBelow = pBelow || kBelow || avgBelow;
+                  const statusKey: 'BELOW_KKM' | 'EMPTY' | 'PARTIAL' | 'TUNTAS' =
+                    isBelow
+                      ? 'BELOW_KKM'
+                      : isEmpty
+                        ? 'EMPTY'
+                        : isPartial
+                          ? 'PARTIAL'
+                          : 'TUNTAS';
 
-                    const displayNote =
-                      g?.teacherNote ||
-                      (isEmpty || isPartial
-                        ? 'Silakan minta nilai dengan praktik atau tugas.'
-                        : isBelow
-                          ? 'Nilai di bawah KKM — perlu perbaikan.'
-                          : '-');
+                  const displayNote =
+                    g?.teacherNote ||
+                    (isEmpty || isPartial
+                      ? 'Silakan minta nilai dengan praktik atau tugas.'
+                      : isBelow
+                        ? 'Nilai di bawah KKM — perlu perbaikan.'
+                        : '-');
 
-                    return (
-                      <tr
-                        key={mat.code}
-                        className={
-                          isBelow
-                            ? 'bg-red-50/45'
-                            : isEmpty || isPartial
-                              ? 'bg-amber-50/35'
-                              : ''
-                        }
-                      >
-                        <td className="py-2.5 pr-3 font-semibold text-slate-900">
-                          {mat.name}
-                        </td>
-                        <td
-                          className={`py-2.5 px-2 text-right font-mono tabular-nums ${
-                            p === null
-                              ? 'italic text-slate-400'
-                              : pBelow
-                                ? 'font-bold text-red-600'
-                                : 'font-semibold text-emerald-700'
-                          }`}
-                        >
-                          {p !== null ? p : 'Kosong'}
-                        </td>
-                        <td
-                          className={`py-2.5 px-2 text-right font-mono tabular-nums ${
-                            k === null
-                              ? 'italic text-slate-400'
-                              : kBelow
-                                ? 'font-bold text-red-600'
-                                : 'font-semibold text-slate-900'
-                          }`}
-                        >
-                          {k !== null ? k : 'Kosong'}
-                        </td>
-                        <td
-                          className={`py-2.5 px-2 text-right font-mono font-bold tabular-nums ${
-                            avg === null
-                              ? 'italic text-slate-400'
-                              : avgBelow
-                                ? 'text-red-600'
-                                : 'text-emerald-700'
-                          }`}
-                        >
-                          {avg !== null ? avg : '-'}
-                        </td>
-                        <td className="py-2.5 px-2 font-semibold">
-                          {isBelow ? (
-                            <span className="font-bold text-red-600">
-                              Di Bawah KKM
-                            </span>
-                          ) : isEmpty ? (
-                            <span className="text-amber-700">Nilai Kosong</span>
-                          ) : isPartial ? (
-                            <span className="text-amber-700">Belum Lengkap</span>
-                          ) : (
-                            <span className="text-emerald-700">Tuntas</span>
-                          )}
-                        </td>
-                        <td className="py-2.5 px-2 text-slate-600 space-y-0.5">
-                          {p !== null && (
-                            <p className="text-[11px] text-emerald-800">
-                              <span className="font-semibold">Praktik:</span>{' '}
-                              {getPraktikDescription(p, mat.name)}
-                            </p>
-                          )}
-                          {(() => {
-                            const unifiedK =
-                              unifiedPengetahuanByStudentSem.get(
-                                `${detailStudent.id}::${detailSemester}`
-                              ) ?? k;
-                            const unifiedKDesc =
-                              getPengetahuanDescription(unifiedK);
-                            if (!unifiedKDesc) return null;
-                            return (
-                              <p className="text-[11px] text-slate-700">
-                                <span className="font-semibold">
-                                  Pengetahuan:
-                                </span>{' '}
-                                {unifiedKDesc}
-                              </p>
-                            );
-                          })()}
-                          {(!isAutoGeneratedGradeDescription(displayNote) ||
-                            (p === null && k === null)) && (
-                            <p className={isBelow ? 'text-red-700 font-medium' : ''}>
-                              {displayNote}
-                            </p>
-                          )}
-                          {g?.remedialDetail && (
-                            <p className="mt-0.5 text-[11px] font-semibold text-slate-800">
-                              Detail: {g.remedialDetail}
-                            </p>
-                          )}
-                        </td>
-                        <td className="py-2.5 pl-2 text-right">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const effectiveK =
-                                k ??
-                                unifiedPengetahuanByStudentSem.get(
-                                  `${detailStudent.id}::${detailSemester}`
-                                ) ??
-                                null;
-                              setInlineMatEditor({
-                                materialCode: mat.code,
-                                materialName: mat.name,
-                                praktikScore: p !== null ? String(p) : '',
-                                pengetahuanScore:
-                                  effectiveK !== null ? String(effectiveK) : '',
-                                teacherNote:
-                                  g?.teacherNote ||
-                                  (isEmpty || isPartial
-                                    ? 'Silakan minta nilai dengan praktik atau tugas.'
-                                    : ''),
-                                remedialDetail: g?.remedialDetail || '',
-                              });
-                            }}
-                            className="rounded-lg border border-slate-300 px-2.5 py-1 text-[11px] font-semibold text-slate-800 hover:bg-slate-100 whitespace-nowrap"
-                          >
-                            Edit / Detail
-                          </button>
-                        </td>
+                  const unifiedK =
+                    unifiedPengetahuanByStudentSem.get(
+                      `${detailStudent.id}::${detailSemester}`
+                    ) ?? k;
+                  const unifiedKDesc = getPengetahuanDescription(unifiedK);
+                  const praktikDesc =
+                    p !== null ? getPraktikDescription(p, mat.name) : '';
+                  const noteSearchable = [
+                    praktikDesc,
+                    unifiedKDesc,
+                    displayNote,
+                    g?.remedialDetail || '',
+                  ]
+                    .filter(Boolean)
+                    .join(' ');
+
+                  return {
+                    mat,
+                    g,
+                    p,
+                    k,
+                    avg,
+                    isEmpty,
+                    isPartial,
+                    pBelow,
+                    kBelow,
+                    avgBelow,
+                    isBelow,
+                    statusKey,
+                    displayNote,
+                    unifiedKDesc,
+                    praktikDesc,
+                    noteSearchable,
+                  };
+                });
+
+                const filteredDetailRows = detailRows.filter((row) => {
+                  if (
+                    !matchesTextColumnFilter(
+                      row.mat.name,
+                      detailMatColFilters.material
+                    )
+                  ) {
+                    return false;
+                  }
+                  if (
+                    !matchesNumericColumnFilter(
+                      row.p,
+                      detailMatColFilters.praktik
+                    )
+                  ) {
+                    return false;
+                  }
+                  if (
+                    !matchesNumericColumnFilter(
+                      row.k,
+                      detailMatColFilters.pengetahuan
+                    )
+                  ) {
+                    return false;
+                  }
+                  if (
+                    !matchesNumericColumnFilter(
+                      row.avg,
+                      detailMatColFilters.avg
+                    )
+                  ) {
+                    return false;
+                  }
+                  if (
+                    detailMatColFilters.status !== 'ALL' &&
+                    row.statusKey !== detailMatColFilters.status
+                  ) {
+                    return false;
+                  }
+                  if (
+                    !matchesTextColumnFilter(
+                      row.noteSearchable,
+                      detailMatColFilters.note
+                    )
+                  ) {
+                    return false;
+                  }
+                  return true;
+                });
+
+                const hasDetailColFilter =
+                  detailMatColFilters.material.trim() !== '' ||
+                  detailMatColFilters.praktik.trim() !== '' ||
+                  detailMatColFilters.pengetahuan.trim() !== '' ||
+                  detailMatColFilters.avg.trim() !== '' ||
+                  detailMatColFilters.status !== 'ALL' ||
+                  detailMatColFilters.note.trim() !== '';
+
+                return (
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-200 font-semibold text-slate-500">
+                        <th className="py-2.5 pr-3">Materi Inti PJOK</th>
+                        <th className="py-2.5 px-2 text-right">Praktik</th>
+                        <th className="py-2.5 px-2 text-right">Pengetahuan</th>
+                        <th className="py-2.5 px-2 text-right">Rata2</th>
+                        <th className="py-2.5 px-2">Status</th>
+                        <th className="py-2.5 px-2">
+                          Keterangan / Detail Guru
+                        </th>
+                        <th className="py-2.5 pl-2 text-right">Aksi</th>
                       </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+                      <tr className="border-b border-slate-200 bg-slate-50/90">
+                        <th className="py-1.5 pr-3">
+                          <input
+                            type="text"
+                            value={detailMatColFilters.material}
+                            onChange={(e) =>
+                              setDetailMatColFilters((p) => ({
+                                ...p,
+                                material: e.target.value,
+                              }))
+                            }
+                            placeholder="Cari materi..."
+                            aria-label="Filter kolom materi detail siswa"
+                            className="w-full min-w-[110px] rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-normal text-slate-800 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
+                          />
+                        </th>
+                        <th className="py-1.5 px-2">
+                          <input
+                            type="text"
+                            value={detailMatColFilters.praktik}
+                            onChange={(e) =>
+                              setDetailMatColFilters((p) => ({
+                                ...p,
+                                praktik: e.target.value,
+                              }))
+                            }
+                            placeholder="<75 / kosong"
+                            aria-label="Filter kolom praktik detail siswa"
+                            className="w-20 rounded border border-slate-300 bg-white px-1.5 py-1 text-right font-mono text-[11px] font-normal text-slate-800 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
+                          />
+                        </th>
+                        <th className="py-1.5 px-2">
+                          <input
+                            type="text"
+                            value={detailMatColFilters.pengetahuan}
+                            onChange={(e) =>
+                              setDetailMatColFilters((p) => ({
+                                ...p,
+                                pengetahuan: e.target.value,
+                              }))
+                            }
+                            placeholder="<75 / kosong"
+                            aria-label="Filter kolom pengetahuan detail siswa"
+                            className="w-20 rounded border border-slate-300 bg-white px-1.5 py-1 text-right font-mono text-[11px] font-normal text-slate-800 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
+                          />
+                        </th>
+                        <th className="py-1.5 px-2">
+                          <input
+                            type="text"
+                            value={detailMatColFilters.avg}
+                            onChange={(e) =>
+                              setDetailMatColFilters((p) => ({
+                                ...p,
+                                avg: e.target.value,
+                              }))
+                            }
+                            placeholder=">=80"
+                            aria-label="Filter kolom rata-rata detail siswa"
+                            className="w-16 rounded border border-slate-300 bg-white px-1.5 py-1 text-right font-mono text-[11px] font-normal text-slate-800 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
+                          />
+                        </th>
+                        <th className="py-1.5 px-2">
+                          <select
+                            value={detailMatColFilters.status}
+                            onChange={(e) =>
+                              setDetailMatColFilters((p) => ({
+                                ...p,
+                                status: e.target.value as
+                                  | 'ALL'
+                                  | 'BELOW_KKM'
+                                  | 'EMPTY'
+                                  | 'PARTIAL'
+                                  | 'TUNTAS',
+                              }))
+                            }
+                            aria-label="Filter kolom status detail siswa"
+                            className="w-full min-w-[96px] rounded border border-slate-300 bg-white px-1.5 py-1 text-[11px] font-normal text-slate-800 focus:border-emerald-600 focus:outline-none"
+                          >
+                            <option value="ALL">Semua</option>
+                            <option value="TUNTAS">Tuntas</option>
+                            <option value="BELOW_KKM">Di Bawah KKM</option>
+                            <option value="PARTIAL">Belum Lengkap</option>
+                            <option value="EMPTY">Nilai Kosong</option>
+                          </select>
+                        </th>
+                        <th className="py-1.5 px-2">
+                          <input
+                            type="text"
+                            value={detailMatColFilters.note}
+                            onChange={(e) =>
+                              setDetailMatColFilters((p) => ({
+                                ...p,
+                                note: e.target.value,
+                              }))
+                            }
+                            placeholder="Cari keterangan..."
+                            aria-label="Filter kolom keterangan detail siswa"
+                            className="w-full min-w-[120px] rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-normal text-slate-800 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
+                          />
+                        </th>
+                        <th className="py-1.5 pl-2 text-right">
+                          {hasDetailColFilter && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setDetailMatColFilters({
+                                  material: '',
+                                  praktik: '',
+                                  pengetahuan: '',
+                                  avg: '',
+                                  status: 'ALL',
+                                  note: '',
+                                })
+                              }
+                              className="rounded border border-slate-300 bg-white px-2 py-1 text-[10px] font-semibold text-slate-600 hover:bg-slate-100"
+                            >
+                              Reset
+                            </button>
+                          )}
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {filteredDetailRows.length === 0 ? (
+                        <tr>
+                          <td
+                            colSpan={7}
+                            className="py-8 text-center text-xs text-slate-500"
+                          >
+                            Tidak ada materi yang sesuai dengan filter kolom saat ini.
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredDetailRows.map((row) => {
+                          const {
+                            mat,
+                            g,
+                            p,
+                            k,
+                            avg,
+                            isEmpty,
+                            isPartial,
+                            pBelow,
+                            kBelow,
+                            avgBelow,
+                            isBelow,
+                            displayNote,
+                            unifiedKDesc,
+                            praktikDesc,
+                          } = row;
+
+                          return (
+                            <tr
+                              key={mat.code}
+                              className={
+                                isBelow
+                                  ? 'bg-red-50/45'
+                                  : isEmpty || isPartial
+                                    ? 'bg-amber-50/35'
+                                    : ''
+                              }
+                            >
+                              <td className="py-2.5 pr-3 font-semibold text-slate-900">
+                                {mat.name}
+                              </td>
+                              <td
+                                className={`py-2.5 px-2 text-right font-mono tabular-nums ${
+                                  p === null
+                                    ? 'italic text-slate-400'
+                                    : pBelow
+                                      ? 'font-bold text-red-600'
+                                      : 'font-semibold text-emerald-700'
+                                }`}
+                              >
+                                {p !== null ? p : 'Kosong'}
+                              </td>
+                              <td
+                                className={`py-2.5 px-2 text-right font-mono tabular-nums ${
+                                  k === null
+                                    ? 'italic text-slate-400'
+                                    : kBelow
+                                      ? 'font-bold text-red-600'
+                                      : 'font-semibold text-slate-900'
+                                }`}
+                              >
+                                {k !== null ? k : 'Kosong'}
+                              </td>
+                              <td
+                                className={`py-2.5 px-2 text-right font-mono font-bold tabular-nums ${
+                                  avg === null
+                                    ? 'italic text-slate-400'
+                                    : avgBelow
+                                      ? 'text-red-600'
+                                      : 'text-emerald-700'
+                                }`}
+                              >
+                                {avg !== null ? avg : '-'}
+                              </td>
+                              <td className="py-2.5 px-2 font-semibold">
+                                {isBelow ? (
+                                  <span className="font-bold text-red-600">
+                                    Di Bawah KKM
+                                  </span>
+                                ) : isEmpty ? (
+                                  <span className="text-amber-700">
+                                    Nilai Kosong
+                                  </span>
+                                ) : isPartial ? (
+                                  <span className="text-amber-700">
+                                    Belum Lengkap
+                                  </span>
+                                ) : (
+                                  <span className="text-emerald-700">
+                                    Tuntas
+                                  </span>
+                                )}
+                              </td>
+                              <td className="py-2.5 px-2 text-slate-600 space-y-0.5">
+                                {p !== null && (
+                                  <p className="text-[11px] text-emerald-800">
+                                    <span className="font-semibold">
+                                      Praktik:
+                                    </span>{' '}
+                                    {praktikDesc}
+                                  </p>
+                                )}
+                                {unifiedKDesc && (
+                                  <p className="text-[11px] text-slate-700">
+                                    <span className="font-semibold">
+                                      Pengetahuan:
+                                    </span>{' '}
+                                    {unifiedKDesc}
+                                  </p>
+                                )}
+                                {(!isAutoGeneratedGradeDescription(
+                                  displayNote
+                                ) ||
+                                  (p === null && k === null)) && (
+                                  <p
+                                    className={
+                                      isBelow ? 'text-red-700 font-medium' : ''
+                                    }
+                                  >
+                                    {displayNote}
+                                  </p>
+                                )}
+                                {g?.remedialDetail && (
+                                  <p className="mt-0.5 text-[11px] font-semibold text-slate-800">
+                                    Detail: {g.remedialDetail}
+                                  </p>
+                                )}
+                              </td>
+                              <td className="py-2.5 pl-2 text-right">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const effectiveK =
+                                      k ??
+                                      unifiedPengetahuanByStudentSem.get(
+                                        `${detailStudent.id}::${detailSemester}`
+                                      ) ??
+                                      null;
+                                    setInlineMatEditor({
+                                      materialCode: mat.code,
+                                      materialName: mat.name,
+                                      praktikScore: p !== null ? String(p) : '',
+                                      pengetahuanScore:
+                                        effectiveK !== null
+                                          ? String(effectiveK)
+                                          : '',
+                                      teacherNote:
+                                        g?.teacherNote ||
+                                        (isEmpty || isPartial
+                                          ? 'Silakan minta nilai dengan praktik atau tugas.'
+                                          : ''),
+                                      remedialDetail: g?.remedialDetail || '',
+                                    });
+                                  }}
+                                  className="rounded-lg border border-slate-300 px-2.5 py-1 text-[11px] font-semibold text-slate-800 hover:bg-slate-100 whitespace-nowrap"
+                                >
+                                  Edit / Detail
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                );
+              })()}
             </div>
           </div>
         </div>
@@ -13592,7 +15416,9 @@ export function AdminDashboard({
                     ? 'Data Nilai PJOK'
                     : pendingImport.target === 'exam'
                       ? 'Bank Soal Ujian'
-                      : 'Data Siswa'}
+                      : pendingImport.target === 'lms_progress'
+                        ? 'Nilai & Poin LMS Siswa'
+                        : 'Data Siswa'}
                 </p>
                 <h3 className="font-display text-lg font-bold text-slate-900">
                   {pendingImport.fileName}
@@ -13635,7 +15461,9 @@ export function AdminDashboard({
                       Tambah / Update Data yang Diedit
                     </p>
                     <p className="mt-1 text-[11px] leading-relaxed text-slate-600">
-                      Data lama tetap aman. Hanya menambah entri baru dan memperbarui baris yang cocok dengan file ini.
+                      {pendingImport.target === 'lms_progress'
+                        ? 'Nilai LMS siswa lain tetap aman. Hanya memperbarui baris yang memiliki status Selesai, Skor LK 2, atau Poin > 0.'
+                        : 'Data lama tetap aman. Hanya menambah entri baru dan memperbarui baris yang cocok dengan file ini.'}
                     </p>
                   </button>
 
@@ -13661,7 +15489,9 @@ export function AdminDashboard({
                         ? `${grades.length} data nilai lama`
                         : pendingImport.target === 'exam'
                           ? `${examQuestions.length} soal ujian lama`
-                          : `${students.length} data siswa lama`}{' '}
+                          : pendingImport.target === 'lms_progress'
+                            ? 'riwayat nilai & poin LMS lama'
+                            : `${students.length} data siswa lama`}{' '}
                       dan menggantinya penuh dengan isi file ini.
                     </p>
                   </button>
@@ -13675,7 +15505,9 @@ export function AdminDashboard({
                     ? `Seluruh ${grades.length} data nilai yang ada saat ini akan dihapus dan diganti oleh ${pendingImport.rows.length} baris dari file.`
                     : pendingImport.target === 'exam'
                       ? `Seluruh ${examQuestions.length} soal ujian lama akan dihapus dan diganti penuh oleh ${pendingImport.rows.length} soal baru dari file ini.`
-                      : `Siswa yang tidak tercantum di file ini akan dihapus beserta nilai & riwayat absensinya. Foto/QR siswa dengan NISN yang sama tetap dipertahankan.`}
+                      : pendingImport.target === 'lms_progress'
+                        ? `Seluruh riwayat poin & skor LK 1 / LK 2 LMS siswa saat ini akan direset dan diganti penuh oleh ${pendingImport.rows.length} baris dari file ini.`
+                        : `Siswa yang tidak tercantum di file ini akan dihapus beserta nilai & riwayat absensinya. Foto/QR siswa dengan NISN yang sama tetap dipertahankan.`}
                 </div>
               )}
 
@@ -13716,7 +15548,19 @@ export function AdminDashboard({
                         );
                         return `Pratinjau Baris Siap Import (${filled.length} baris berisi nilai/catatan dari ${pendingImport.rows.length} total baris):`;
                       })()
-                    : 'Pratinjau Data (5 baris pertama):'}
+                    : pendingImport.target === 'lms_progress'
+                      ? (() => {
+                          const filled = pendingImport.rows.filter(
+                            (r) =>
+                              r.lk1Status === 'selesai' ||
+                              (r.lk1Points !== null && r.lk1Points > 0) ||
+                              r.lk2Status === 'selesai' ||
+                              (r.lk2Score !== null && r.lk2Score > 0) ||
+                              (r.lk2Points !== null && r.lk2Points > 0)
+                          );
+                          return `Pratinjau Nilai LMS Siap Import (${filled.length} baris terisi dari ${pendingImport.rows.length} total baris):`;
+                        })()
+                      : 'Pratinjau Data (5 baris pertama):'}
                 </p>
                 <div className="mt-2 overflow-x-auto rounded-xl border border-slate-200">
                   <table className="w-full text-left text-xs">
@@ -13735,6 +15579,13 @@ export function AdminDashboard({
                           <th className="px-3 py-2">Pertanyaan</th>
                           <th className="px-3 py-2">Kunci</th>
                           <th className="px-3 py-2">Opsi A</th>
+                        </tr>
+                      ) : pendingImport.target === 'lms_progress' ? (
+                        <tr>
+                          <th className="px-3 py-2">NISN / Nama</th>
+                          <th className="px-3 py-2">Modul</th>
+                          <th className="px-3 py-2">LK 1</th>
+                          <th className="px-3 py-2">LK 2</th>
                         </tr>
                       ) : (
                         <tr>
@@ -13796,7 +15647,57 @@ export function AdminDashboard({
                                 </td>
                               </tr>
                             ))
-                          : pendingImport.rows.slice(0, 5).map((r, i) => (
+                          : pendingImport.target === 'lms_progress'
+                            ? (() => {
+                                const filled = pendingImport.rows.filter(
+                                  (r) =>
+                                    r.lk1Status === 'selesai' ||
+                                    (r.lk1Points !== null && r.lk1Points > 0) ||
+                                    r.lk2Status === 'selesai' ||
+                                    (r.lk2Score !== null && r.lk2Score > 0) ||
+                                    (r.lk2Points !== null && r.lk2Points > 0)
+                                );
+                                const previewRows = (
+                                  filled.length > 0 ? filled : pendingImport.rows
+                                ).slice(0, 5);
+                                return previewRows.map((r, i) => {
+                                  const lk1Done =
+                                    r.lk1Status === 'selesai' ||
+                                    (r.lk1Points !== null && r.lk1Points > 0);
+                                  const lk2Done =
+                                    r.lk2Status === 'selesai' ||
+                                    (r.lk2Score !== null && r.lk2Score > 0) ||
+                                    (r.lk2Points !== null && r.lk2Points > 0);
+                                  return (
+                                    <tr key={`lms-prev-${r.nis}-${i}`}>
+                                      <td className="px-3 py-2">
+                                        <span className="font-mono">
+                                          {r.nis || '-'}
+                                        </span>
+                                        {r.name && (
+                                          <span className="ml-1.5 font-semibold text-slate-700">
+                                            · {r.name}
+                                          </span>
+                                        )}
+                                      </td>
+                                      <td className="px-3 py-2 max-w-[180px] truncate">
+                                        {r.moduleRef || r.topic || '-'}
+                                      </td>
+                                      <td className="px-3 py-2 font-mono text-[11px]">
+                                        {lk1Done
+                                          ? `Selesai (${r.lk1Points ?? 'Auto'} pts)`
+                                          : 'Belum'}
+                                      </td>
+                                      <td className="px-3 py-2 font-mono text-[11px]">
+                                        {lk2Done
+                                          ? `Skor ${r.lk2Score ?? '-'} · ${r.lk2Points ?? 'Auto'} pts`
+                                          : 'Belum'}
+                                      </td>
+                                    </tr>
+                                  );
+                                });
+                              })()
+                            : pendingImport.rows.slice(0, 5).map((r, i) => (
                               <tr key={`${r.nis}-${i}`}>
                                 <td className="px-3 py-2 font-mono">{r.nis}</td>
                                 <td className="px-3 py-2 font-semibold">{r.name}</td>

@@ -415,7 +415,12 @@ function extractRowsDetectingHeader(
         c === 'praktik' ||
         c === 'nilaipengetahuan' ||
         c === 'pengetahuan' ||
-        c === 'kodemateri'
+        c === 'kodemateri' ||
+        c === 'modul' ||
+        c === 'idmodul' ||
+        c === 'poinlk1' ||
+        c === 'skorlk2' ||
+        c === 'statuslk1'
     );
     if (hasNisOrName && (hasScoreOrClass || i === 0)) {
       headerRowIdx = i;
@@ -956,6 +961,7 @@ export interface ExportLmsResultsParams {
   lmsModules: LmsModule[];
   studentLmsProgress: Record<string, Record<string, LmsModuleProgress>>;
   classFilter?: string;
+  format?: 'xlsx' | 'csv';
 }
 
 export function exportLmsResultsToExcel({
@@ -963,6 +969,7 @@ export function exportLmsResultsToExcel({
   lmsModules,
   studentLmsProgress,
   classFilter = 'Semua Kelas',
+  format = 'xlsx',
 }: ExportLmsResultsParams) {
   const publishedModules = normalizeLmsModuleList(lmsModules).filter(
     (m) => m.isPublished
@@ -1101,17 +1108,293 @@ export function exportLmsResultsToExcel({
     { wch: 21 },
   ];
 
+  const safeClass = (classFilter || 'Semua_Kelas').replace(/[^A-Za-z0-9_-]+/g, '_');
+  const today = new Date().toISOString().slice(0, 10);
+
+  if (format === 'csv') {
+    const csvWorkbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(csvWorkbook, detailSheet, 'Rincian Per Modul');
+    XLSX.writeFile(
+      csvWorkbook,
+      `Hasil_LMS_PJOK_SMPN2Ciamis_${safeClass}_${today}.csv`,
+      { bookType: 'csv' }
+    );
+    return;
+  }
+
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, recapSheet, 'Rekap Poin LMS');
   XLSX.utils.book_append_sheet(workbook, detailSheet, 'Rincian Per Modul');
 
-  const safeClass = (classFilter || 'Semua_Kelas').replace(/[^A-Za-z0-9_-]+/g, '_');
-  const today = new Date().toISOString().slice(0, 10);
   XLSX.writeFile(
     workbook,
     `Hasil_LMS_PJOK_SMPN2Ciamis_${safeClass}_${today}.xlsx`,
     { bookType: 'xlsx' }
   );
+}
+
+export function downloadLmsImportTemplate({
+  students,
+  lmsModules,
+  classFilter = 'Semua Kelas',
+}: {
+  students: AdminStudentSummary[];
+  lmsModules: LmsModule[];
+  classFilter?: string;
+}) {
+  const normalizedModules = normalizeLmsModuleList(lmsModules);
+  const published = normalizedModules.filter((m) => m.isPublished);
+  const targetModules = published.length > 0 ? published : normalizedModules;
+
+  const sortedStudents = (
+    classFilter && classFilter !== 'Semua Kelas'
+      ? students.filter((s) => s.className === classFilter)
+      : [...students]
+  ).sort((a, b) => {
+    const clsCmp = a.className.localeCompare(b.className, 'id', {
+      numeric: true,
+    });
+    if (clsCmp !== 0) return clsCmp;
+    return a.name.localeCompare(b.name, 'id');
+  });
+
+  const rows: Array<Record<string, string | number>> = [];
+  if (sortedStudents.length > 0 && targetModules.length > 0) {
+    sortedStudents.forEach((stu) => {
+      targetModules.forEach((mod) => {
+        rows.push({
+          NISN: stu.nis,
+          Nama_Siswa: stu.name,
+          Kelas: stu.className,
+          Modul: `Modul ${mod.order} - ${mod.title}`,
+          Topik: mod.topic,
+          Status_LK1: '',
+          Poin_LK1: '',
+          Status_LK2: '',
+          Skor_LK2: '',
+          Poin_LK2: '',
+        });
+      });
+    });
+  } else {
+    const fallbackMod = targetModules[0];
+    rows.push({
+      NISN: '242507001',
+      Nama_Siswa: 'Raka Pratama Nugraha',
+      Kelas: 'VII A',
+      Modul: fallbackMod
+        ? `Modul ${fallbackMod.order} - ${fallbackMod.title}`
+        : 'Modul 1',
+      Topik: fallbackMod?.topic || 'Atletik',
+      Status_LK1: 'Selesai',
+      Poin_LK1: fallbackMod?.lk1Points ?? 50,
+      Status_LK2: 'Selesai',
+      Skor_LK2: 85,
+      Poin_LK2: fallbackMod?.lk2Points ?? 50,
+    });
+  }
+
+  const sheet = XLSX.utils.json_to_sheet(rows);
+  sheet['!cols'] = [
+    { wch: 14 },
+    { wch: 28 },
+    { wch: 10 },
+    { wch: 30 },
+    { wch: 20 },
+    { wch: 12 },
+    { wch: 10 },
+    { wch: 12 },
+    { wch: 10 },
+    { wch: 10 },
+  ];
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, sheet, 'Rincian Per Modul');
+  const safeClass = (classFilter || 'Semua_Kelas').replace(/[^A-Za-z0-9_-]+/g, '_');
+  XLSX.writeFile(
+    workbook,
+    `Template_Import_Nilai_LMS_SMPN2Ciamis_${safeClass}.xlsx`,
+    { bookType: 'xlsx' }
+  );
+}
+
+export interface ParsedLmsImportRow {
+  nis: string;
+  name: string;
+  className: string;
+  moduleRef: string;
+  topic: string;
+  lk1Status: 'selesai' | 'belum' | 'auto';
+  lk1Points: number | null;
+  lk2Status: 'selesai' | 'belum' | 'auto';
+  lk2Score: number | null;
+  lk2CorrectCount: number | null;
+  lk2TotalQuestions: number | null;
+  lk2Points: number | null;
+}
+
+function parseOptionalNonNegativeInt(
+  raw: unknown,
+  maxVal = 10000
+): number | null {
+  if (raw === undefined || raw === null) return null;
+  const trimmed = String(raw).trim();
+  if (
+    !trimmed ||
+    trimmed === '-' ||
+    trimmed.toLowerCase() === 'kosong' ||
+    trimmed.toLowerCase() === 'null'
+  ) {
+    return null;
+  }
+  const normalized = trimmed.replace(',', '.');
+  const num = Number(normalized);
+  if (!Number.isFinite(num) || Number.isNaN(num)) return null;
+  return Math.max(0, Math.min(maxVal, Math.round(num)));
+}
+
+function parseLmsStatusCell(raw: unknown): 'selesai' | 'belum' | 'auto' {
+  if (raw === undefined || raw === null) return 'auto';
+  const normalized = String(raw)
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '');
+  if (!normalized || normalized === 'auto') return 'auto';
+  if (
+    normalized === 'selesai' ||
+    normalized === 'sudah' ||
+    normalized === 'ya' ||
+    normalized === 'yes' ||
+    normalized === 'true' ||
+    normalized === '1' ||
+    normalized === 'v' ||
+    normalized === 'lulus' ||
+    normalized === 'done' ||
+    normalized === 'completed' ||
+    normalized === 'tuntas'
+  ) {
+    return 'selesai';
+  }
+  if (
+    normalized === 'belum' ||
+    normalized === 'belumselesai' ||
+    normalized === 'tidak' ||
+    normalized === 'no' ||
+    normalized === 'false' ||
+    normalized === '0' ||
+    normalized === 'kosong' ||
+    normalized === 'reset'
+  ) {
+    return 'belum';
+  }
+  return 'auto';
+}
+
+export async function parseLmsSpreadsheetFile(
+  file: File
+): Promise<ParsedLmsImportRow[]> {
+  const buffer = await file.arrayBuffer();
+  const workbook = readWorkbookFromBuffer(buffer, file.name);
+  const preferredSheetName =
+    workbook.SheetNames.find(
+      (n) => n.trim().toLowerCase() === 'rincian per modul'
+    ) ||
+    workbook.SheetNames.find((n) => n.toLowerCase().includes('rincian')) ||
+    workbook.SheetNames[0];
+  if (!preferredSheetName) return [];
+  const sheet = workbook.Sheets[preferredSheetName];
+  if (!sheet) return [];
+
+  const rawRows = extractRowsDetectingHeader(sheet);
+  const parsed: ParsedLmsImportRow[] = [];
+
+  rawRows.forEach((row) => {
+    const lookup = buildNormalizedRowLookup(row);
+    const nis = cleanNisCell(
+      pickLookupValue(lookup, [
+        'nisn',
+        'nomorinduksiswanasional',
+        'nis',
+        'noinduk',
+        'nomorinduk',
+        'nomorinduksiswa',
+      ])
+    );
+    const name = String(
+      pickLookupValue(lookup, [
+        'namasiswa',
+        'nama',
+        'name',
+        'namalengkap',
+        'siswa',
+      ]) ?? ''
+    ).trim();
+    const className = String(
+      pickLookupValue(lookup, ['kelas', 'classname', 'class', 'rombel']) ?? ''
+    ).trim();
+    const moduleRef = String(
+      pickLookupValue(lookup, [
+        'idmodul',
+        'moduleid',
+        'modul',
+        'module',
+        'namamodul',
+        'judulmodul',
+      ]) ?? ''
+    ).trim();
+    const topic = String(
+      pickLookupValue(lookup, ['topik', 'topic', 'materi', 'namamateri']) ?? ''
+    ).trim();
+
+    if (
+      !nis &&
+      (!name ||
+        name.toLowerCase().includes('belum ada data') ||
+        name.toLowerCase().includes('belum ada modul'))
+    ) {
+      return;
+    }
+
+    const lk1Status = parseLmsStatusCell(
+      pickLookupValue(lookup, ['statuslk1', 'lk1status', 'lk1selesai', 'lk1'])
+    );
+    const lk1Points = parseOptionalNonNegativeInt(
+      pickLookupValue(lookup, ['poinlk1', 'lk1points', 'lk1poin', 'nilailk1'])
+    );
+    const lk2Status = parseLmsStatusCell(
+      pickLookupValue(lookup, ['statuslk2', 'lk2status', 'lk2selesai', 'lk2'])
+    );
+    const lk2Score = parseOptionalImportedScore(
+      pickLookupValue(lookup, ['skorlk2', 'lk2score', 'nilailk2', 'skor'])
+    );
+    const lk2CorrectCount = parseOptionalNonNegativeInt(
+      pickLookupValue(lookup, ['benarlk2', 'lk2correct', 'jumlahbenar']),
+      500
+    );
+    const lk2TotalQuestions = parseOptionalNonNegativeInt(
+      pickLookupValue(lookup, ['totalsoallk2', 'lk2totalquestions', 'jumlahsoal']),
+      500
+    );
+    const lk2Points = parseOptionalNonNegativeInt(
+      pickLookupValue(lookup, ['poinlk2', 'lk2points', 'lk2poin'])
+    );
+
+    parsed.push({
+      nis,
+      name,
+      className,
+      moduleRef,
+      topic,
+      lk1Status,
+      lk1Points,
+      lk2Status,
+      lk2Score,
+      lk2CorrectCount,
+      lk2TotalQuestions,
+      lk2Points,
+    });
+  });
+
+  return parsed;
 }
 
 export interface FutsalExportRow {

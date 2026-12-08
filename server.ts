@@ -68,12 +68,14 @@ import {
 } from './src/utils/gradeDescription.ts';
 import {
   MIN_LMS_LK2_QUESTIONS,
+  buildLmsProgressEntryFromImportRow,
   calculateLk2PointsEarned,
   computeStudentLmsSummary,
   createResetLmsModuleProgress,
   mergeStudentLmsProgressMaps,
   normalizeLmsModule,
   normalizeLmsModuleList,
+  resolveLmsModuleForImport,
 } from './src/utils/lmsDefaults.ts';
 
 interface AuthPayload {
@@ -3198,6 +3200,217 @@ async function startServer() {
       studentLmsProgress: getAllStudentLmsProgress(db),
     });
   });
+
+  app.post(
+    '/api/admin/lms/progress/import',
+    requireAuth('admin'),
+    (req, res) => {
+      const body = req.body as {
+        rows?: Array<{
+          nis?: unknown;
+          name?: unknown;
+          className?: unknown;
+          moduleRef?: unknown;
+          topic?: unknown;
+          lk1Status?: unknown;
+          lk1Points?: unknown;
+          lk2Status?: unknown;
+          lk2Score?: unknown;
+          lk2CorrectCount?: unknown;
+          lk2TotalQuestions?: unknown;
+          lk2Points?: unknown;
+        }>;
+        mode?: unknown;
+      };
+
+      if (!Array.isArray(body?.rows) || body.rows.length === 0) {
+        res.status(400).json({
+          error: 'Tidak ada baris nilai LMS untuk diimpor.',
+        });
+        return;
+      }
+
+      if (body.rows.length > 25000) {
+        res.status(400).json({
+          error: 'Jumlah baris melebihi batas maksimal 25.000 baris per import.',
+        });
+        return;
+      }
+
+      const mode: 'merge' | 'replace' =
+        body.mode === 'replace' ? 'replace' : 'merge';
+
+      const db = getDb();
+      const modules = getLmsModules(db);
+      if (modules.length === 0) {
+        res.status(400).json({
+          error: 'Belum ada modul LMS yang tersedia.',
+        });
+        return;
+      }
+
+      const byNis = new Map<string, (typeof db.students)[number]>();
+      const byNameClass = new Map<string, (typeof db.students)[number]>();
+      const byName = new Map<string, (typeof db.students)[number]>();
+
+      db.students.forEach((stu) => {
+        const cleanNis = stu.nis.trim();
+        const normName = stu.name.trim().toLowerCase().replace(/\s+/g, ' ');
+        const normClass = stu.className
+          .trim()
+          .toLowerCase()
+          .replace(/\s+/g, ' ');
+        if (cleanNis) byNis.set(cleanNis, stu);
+        if (normName && normClass) {
+          byNameClass.set(`${normName}::${normClass}`, stu);
+        }
+        if (normName && !byName.has(normName)) {
+          byName.set(normName, stu);
+        }
+      });
+
+      const parseOptInt = (
+        val: unknown,
+        maxVal = 10000
+      ): number | null => {
+        if (val === null || val === undefined || val === '') return null;
+        const num = Number(val);
+        if (!Number.isFinite(num) || Number.isNaN(num)) return null;
+        return Math.max(0, Math.min(maxVal, Math.round(num)));
+      };
+
+      const parseStatus = (val: unknown): 'selesai' | 'belum' | 'auto' => {
+        if (val === 'selesai' || val === 'belum') return val;
+        return 'auto';
+      };
+
+      const nowIso = new Date().toISOString();
+      const prevAllProgress = db.studentLmsProgress ?? {};
+      const nextAllProgress: Record<string, Record<string, LmsModuleProgress>> =
+        {};
+
+      if (mode === 'replace') {
+        db.students.forEach((stu) => {
+          const prevStuMap = prevAllProgress[stu.id];
+          if (!prevStuMap) return;
+          const resetMap: Record<string, LmsModuleProgress> = {};
+          Object.keys(prevStuMap).forEach((mId) => {
+            resetMap[mId] = createResetLmsModuleProgress(mId, nowIso);
+          });
+          if (Object.keys(resetMap).length > 0) {
+            nextAllProgress[stu.id] = resetMap;
+          }
+        });
+      } else {
+        Object.entries(prevAllProgress).forEach(([stuId, modMap]) => {
+          nextAllProgress[stuId] = { ...modMap };
+        });
+      }
+
+      let updatedEntriesCount = 0;
+      let skippedCount = 0;
+      let unmatchedCount = 0;
+      const updatedStudentIds = new Set<string>();
+      const affectedStudentIds = new Set<string>();
+
+      if (mode === 'replace') {
+        db.students.forEach((stu) => affectedStudentIds.add(stu.id));
+      }
+
+      body.rows.forEach((rawRow) => {
+        if (!rawRow || typeof rawRow !== 'object') return;
+        const cleanNis = String(rawRow.nis ?? '').trim().slice(0, 64);
+        const normName = String(rawRow.name ?? '')
+          .trim()
+          .toLowerCase()
+          .replace(/\s+/g, ' ')
+          .slice(0, 120);
+        const normClass = String(rawRow.className ?? '')
+          .trim()
+          .toLowerCase()
+          .replace(/\s+/g, ' ')
+          .slice(0, 40);
+        const moduleRef = String(rawRow.moduleRef ?? '').trim().slice(0, 160);
+        const topic = String(rawRow.topic ?? '').trim().slice(0, 120);
+
+        const matchedStu =
+          (cleanNis ? byNis.get(cleanNis) : undefined) ||
+          (normName && normClass
+            ? byNameClass.get(`${normName}::${normClass}`)
+            : undefined) ||
+          (normName ? byName.get(normName) : undefined);
+
+        const matchedMod = resolveLmsModuleForImport(modules, moduleRef, topic);
+        if (!matchedStu || !matchedMod) {
+          unmatchedCount += 1;
+          return;
+        }
+
+        const existingEntry =
+          mode === 'merge'
+            ? nextAllProgress[matchedStu.id]?.[matchedMod.id]
+            : undefined;
+        const { entry, hasAnyPositiveValue } =
+          buildLmsProgressEntryFromImportRow(
+            matchedMod,
+            {
+              moduleRef,
+              topic,
+              lk1Status: parseStatus(rawRow.lk1Status),
+              lk1Points: parseOptInt(rawRow.lk1Points, 10000),
+              lk2Status: parseStatus(rawRow.lk2Status),
+              lk2Score: parseOptInt(rawRow.lk2Score, 100),
+              lk2CorrectCount: parseOptInt(rawRow.lk2CorrectCount, 500),
+              lk2TotalQuestions: parseOptInt(rawRow.lk2TotalQuestions, 500),
+              lk2Points: parseOptInt(rawRow.lk2Points, 10000),
+            },
+            existingEntry,
+            nowIso
+          );
+
+        if (mode === 'merge' && !hasAnyPositiveValue) {
+          skippedCount += 1;
+          return;
+        }
+
+        if (!nextAllProgress[matchedStu.id]) {
+          nextAllProgress[matchedStu.id] = {};
+        }
+        nextAllProgress[matchedStu.id][matchedMod.id] = entry;
+
+        if (hasAnyPositiveValue || mode === 'replace') {
+          updatedEntriesCount += 1;
+          updatedStudentIds.add(matchedStu.id);
+          affectedStudentIds.add(matchedStu.id);
+        }
+      });
+
+      if (mode === 'merge' && updatedEntriesCount === 0) {
+        res.status(400).json({
+          error:
+            unmatchedCount > 0 && skippedCount === 0
+              ? 'Siswa atau modul LMS pada file tidak cocok dengan data yang terdaftar.'
+              : 'Tidak ada baris nilai LMS yang terisi (Status Selesai, Skor LK 2, atau Poin > 0) untuk diimpor.',
+        });
+        return;
+      }
+
+      db.studentLmsProgress = nextAllProgress;
+      saveDb(db);
+      broadcastLmsRecapUpdate('admin-import');
+
+      res.json({
+        ok: true,
+        mode,
+        updatedEntriesCount,
+        updatedStudentsCount: updatedStudentIds.size,
+        skippedCount,
+        unmatchedCount,
+        affectedStudentIds: Array.from(affectedStudentIds),
+        studentLmsProgress: getAllStudentLmsProgress(db),
+      });
+    }
+  );
 
   // 13b. Admin: Futsal Extracurricular Registration Database CRUD
   app.get('/api/admin/futsal-registrations', requireAuth('admin'), (_req, res) => {
