@@ -26,11 +26,13 @@ import {
   saveStudentLmsProgressToCloud,
   subscribePublicLmsFromCloud,
   subscribeStudentLmsProgressFromCloudByNis,
+  updateStudentPresenceInCloud,
 } from '../lib/cloudStore.ts';
 import type {
   ExamQuestion,
   LmsModule,
   LmsModuleProgress,
+  StudentOnlineActivity,
   StudentPortalPayload,
 } from '../types.ts';
 import {
@@ -405,6 +407,135 @@ export function StudentPortal({
     }, 8000);
     return () => window.clearInterval(timer);
   }, [token, onRefresh]);
+
+  const currentOnlineActivity: StudentOnlineActivity =
+    activePortalTab === 'lms'
+      ? 'LMS'
+      : activePortalTab === 'futsal'
+        ? 'Ekskul Futsal'
+        : 'Rapor';
+
+  const lastCloudPresenceAtRef = useRef<number>(0);
+  const lastCloudActivityRef = useRef<StudentOnlineActivity | null>(null);
+  const lastServerPresenceAtRef = useRef<number>(0);
+
+  useEffect(() => {
+    const cleanNis = student.nis.trim();
+    if (!cleanNis) return;
+
+    const sendPresence = (forceCloud = false) => {
+      const now = Date.now();
+      const isVisible =
+        typeof document === 'undefined' ||
+        document.visibilityState === 'visible';
+
+      if (!token.startsWith('cloud-student:')) {
+        lastServerPresenceAtRef.current = now;
+        void fetch('/api/student/presence', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            activity: currentOnlineActivity,
+            isOnline: true,
+          }),
+        }).catch(() => {
+          // ignore transient network errors
+        });
+      }
+
+      const activityChanged =
+        lastCloudActivityRef.current !== currentOnlineActivity;
+      const cloudStale = now - lastCloudPresenceAtRef.current >= 105_000;
+      if (isVisible && (forceCloud || activityChanged || cloudStale)) {
+        lastCloudPresenceAtRef.current = now;
+        lastCloudActivityRef.current = currentOnlineActivity;
+        void updateStudentPresenceInCloud({
+          nis: cleanNis,
+          isOnline: true,
+          activity: currentOnlineActivity,
+        });
+      }
+    };
+
+    sendPresence(false);
+
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      if (
+        !token.startsWith('cloud-student:') &&
+        now - lastServerPresenceAtRef.current >= 32_000
+      ) {
+        lastServerPresenceAtRef.current = now;
+        void fetch('/api/student/presence', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            activity: currentOnlineActivity,
+            isOnline: true,
+          }),
+        }).catch(() => {
+          // ignore transient network errors
+        });
+      }
+      if (now - lastCloudPresenceAtRef.current >= 105_000) {
+        lastCloudPresenceAtRef.current = now;
+        lastCloudActivityRef.current = currentOnlineActivity;
+        void updateStudentPresenceInCloud({
+          nis: cleanNis,
+          isOnline: true,
+          activity: currentOnlineActivity,
+        });
+      }
+    }, 35_000);
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        const now = Date.now();
+        if (now - lastServerPresenceAtRef.current >= 25_000) {
+          sendPresence(now - lastCloudPresenceAtRef.current >= 90_000);
+        }
+      }
+    };
+
+    const handlePageHide = () => {
+      if (!token.startsWith('cloud-student:') && typeof navigator !== 'undefined') {
+        const payloadBody = JSON.stringify({ token });
+        if (typeof navigator.sendBeacon === 'function') {
+          navigator.sendBeacon(
+            '/api/student/logout',
+            new Blob([payloadBody], { type: 'application/json' })
+          );
+        } else {
+          void fetch('/api/student/logout', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: payloadBody,
+            keepalive: true,
+          }).catch(() => {
+            // ignore on unload
+          });
+        }
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('pagehide', handlePageHide);
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('pagehide', handlePageHide);
+    };
+  }, [student.nis, token, currentOnlineActivity]);
 
   const semesterGrades = useMemo(
     () => grades.filter((g) => g.semester === selectedSemester),
@@ -1102,13 +1233,27 @@ export function StudentPortal({
               <h3 className="text-xs font-semibold text-slate-800">
                 Rencana Tindak Lanjut Pembinaan:
               </h3>
-              <ul className="mt-2 space-y-1.5 text-xs text-slate-600">
-                {dynamicTalent.actionPlan.map((step, i) => (
-                  <li key={i} className="flex items-start gap-2">
-                    <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600" />
-                    <span>{step}</span>
-                  </li>
-                ))}
+              <ul className="mt-2 space-y-2 text-xs text-slate-600">
+                {dynamicTalent.actionPlan.map((step, i) => {
+                  const isImprovementNotice = step.startsWith('Tingkatkan ');
+                  return (
+                    <li
+                      key={i}
+                      className={`flex items-start gap-2 ${
+                        isImprovementNotice ? 'text-amber-800' : 'text-slate-700'
+                      }`}
+                    >
+                      <Sparkles
+                        className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${
+                          isImprovementNotice
+                            ? 'text-amber-600'
+                            : 'text-emerald-600'
+                        }`}
+                      />
+                      <span>{step}</span>
+                    </li>
+                  );
+                })}
               </ul>
             </div>
           </div>

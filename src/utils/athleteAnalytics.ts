@@ -861,6 +861,105 @@ export function analyzeTalent(
     futStats.dis * 0.55 + futStats.spo * 0.45
   );
 
+  // Deduplicate grades by canonical material code so legacy aliases never double-count
+  const byMaterial = new Map<
+    string,
+    {
+      code: string;
+      name: string;
+      praktikScore: number | null;
+      pengetahuanScore: number | null;
+      updatedAtTs: number;
+    }
+  >();
+
+  for (const g of grades) {
+    const canonical = resolveMaterialCodeAlias(g.materialCode || g.materialName || '');
+    if (!canonical) continue;
+    const p =
+      typeof g.praktikScore === 'number' && !Number.isNaN(g.praktikScore)
+        ? Math.round(g.praktikScore)
+        : null;
+    const k =
+      typeof g.pengetahuanScore === 'number' && !Number.isNaN(g.pengetahuanScore)
+        ? Math.round(g.pengetahuanScore)
+        : null;
+    const ts = g.updatedAt ? Date.parse(g.updatedAt) || 0 : 0;
+    const existing = byMaterial.get(canonical);
+    if (!existing) {
+      byMaterial.set(canonical, {
+        code: canonical,
+        name: g.materialName || g.materialCode,
+        praktikScore: p,
+        pengetahuanScore: k,
+        updatedAtTs: ts,
+      });
+    } else {
+      byMaterial.set(canonical, {
+        code: canonical,
+        name: g.materialName || existing.name,
+        praktikScore:
+          p !== null && (existing.praktikScore === null || ts >= existing.updatedAtTs)
+            ? p
+            : existing.praktikScore,
+        pengetahuanScore:
+          k !== null && (existing.pengetahuanScore === null || ts >= existing.updatedAtTs)
+            ? k
+            : existing.pengetahuanScore,
+        updatedAtTs: Math.max(existing.updatedAtTs, ts),
+      });
+    }
+  }
+
+  // Fallback to futStats.materialScores when raw grades array is empty
+  if (byMaterial.size === 0 && Array.isArray(futStats.materialScores)) {
+    for (const ms of futStats.materialScores) {
+      const canonical = resolveMaterialCodeAlias(ms.code || ms.name || '');
+      if (!canonical) continue;
+      const msPraktik =
+        typeof ms.praktikScore === 'number' && !Number.isNaN(ms.praktikScore)
+          ? Math.round(ms.praktikScore)
+          : null;
+      const msPengetahuan =
+        typeof ms.pengetahuanScore === 'number' &&
+        !Number.isNaN(ms.pengetahuanScore)
+          ? Math.round(ms.pengetahuanScore)
+          : null;
+      if (msPraktik !== null || msPengetahuan !== null) {
+        byMaterial.set(canonical, {
+          code: canonical,
+          name: ms.name,
+          praktikScore: msPraktik,
+          pengetahuanScore: msPengetahuan,
+          updatedAtTs: 0,
+        });
+      }
+    }
+  }
+
+  const normalizedMaterials = Array.from(byMaterial.values());
+  const skillItems = normalizedMaterials
+    .filter((m): m is typeof m & { praktikScore: number } => m.praktikScore !== null)
+    .map((m) => ({ name: m.name, score: m.praktikScore }));
+  const knowledgeItems = normalizedMaterials
+    .filter((m): m is typeof m & { pengetahuanScore: number } => m.pengetahuanScore !== null)
+    .map((m) => ({ name: m.name, score: m.pengetahuanScore }));
+
+  const distinctKnowledgeScores = new Set(knowledgeItems.map((k) => k.score));
+
+  const formatScoreList = (items: Array<{ name: string; score: number }>) =>
+    items.map((item) => `${item.name} (${item.score})`).join(', ');
+
+  const formatKnowledgeSubset = (
+    items: Array<{ name: string; score: number }>
+  ) => {
+    if (items.length === 0) return '';
+    if (distinctKnowledgeScores.size <= 1) {
+      return `Pengetahuan PJOK (${items[0].score})`;
+    }
+    return `Pengetahuan ${formatScoreList(items)}`;
+  };
+
   const activeGrades = grades.filter((g) => typeof g.praktikScore === 'number');
   const topPractice = [...activeGrades].sort(
     (a, b) => (b.praktikScore ?? 0) - (a.praktikScore ?? 0)
@@ -876,29 +975,88 @@ export function analyzeTalent(
     const bestMat = topPractice?.materialName ?? student.primarySportInterest;
     recommendedBranch = `Pembinaan Prestasi ${student.primarySportInterest} & POPDA Kab. Ciamis`;
     summary = `Menunjukkan dominasi keterampilan motorik dan teknik praktik (${futStats.tek}) terutama pada ${bestMat} dengan daya tahan fisik ${futStats.ket}.`;
-    actionPlan.push(
-      `Daftarkan ke tim inti ekstrakurikuler ${student.primarySportInterest} SMPN 2 Ciamis.`,
-      'Jadwalkan program latihan kecepatan dan kelincahan 2x seminggu bersama pelatih.',
-      'Persiapkan seleksi O2SN / POPDA tingkat Kabupaten Ciamis.'
-    );
   } else if (academicScore >= sportScore && academicScore >= nonAcademicScore) {
     primaryTrack = 'Bidang Akademik Olahraga';
     recommendedBranch = 'Olimpiade Sains Kesehatan, UKS & Analisis Taktik';
     summary = `Memiliki penguasaan teori PJOK, anatomi kebugaran, dan regulasi permainan yang sangat kuat (${futStats.tak}) serta konsistensi belajar tinggi.`;
-    actionPlan.push(
-      'Rekomendasikan sebagai Koordinator Materi & Duta Kesehatan Sekolah (UKS/PMR).',
-      'Libatkan dalam lomba cerdas cermat kesehatan remaja & P3K tingkat kabupaten.',
-      'Pertahankan skor praktik melalui latihan kebugaran rutin.'
-    );
   } else {
     primaryTrack = 'Bidang Non-Akademik & Kepemimpinan';
     recommendedBranch = `Kepemimpinan ${student.nonAcademicActivity || 'OSIS / Paskibra'} & Kapten Regu`;
     summary = `Kedisiplinan (${futStats.dis}%) dan sportivitas tim (${futStats.spo}) sangat menonjol. Berbakat kuat memimpin kelompok dan organisasi siswa.`;
+  }
+
+  // Aturan 1: Nilai keterampilan > 89 -> rekomendasikan mengikuti ekstrakurikuler / seleksi bidang keterampilan tersebut
+  const highSkillItems = [...skillItems]
+    .filter((item) => item.score > 89)
+    .sort((a, b) => b.score - a.score);
+  if (highSkillItems.length > 0) {
+    const fieldWithScores = formatScoreList(highSkillItems);
+    const fieldNamesOnly = highSkillItems.map((item) => item.name).join(', ');
     actionPlan.push(
-      `Berikan amanah sebagai Kapten Tim / Koordinator Lapangan di kelas ${student.className}.`,
-      `Salurkan minat ke organisasi ${student.nonAcademicActivity || 'OSIS / Paskibra'} SMPN 2 Ciamis.`,
-      'Kembangkan kemampuan manajemen event olahraga antar kelas (Classmeeting).'
+      `Rekomendasi Ekstrakurikuler & Seleksi: Nilai keterampilan pada bidang ${fieldWithScores} sudah di atas 89. Direkomendasikan mengikuti ekstrakurikuler atau seleksi tim pada bidang ${fieldNamesOnly}.`
     );
+  }
+
+  // Aturan 3: Nilai > 90 (Sangat Baik) -> pertahankan dan terus tingkatkan nilai keterampilan / kemampuan Sangat Baik tersebut
+  const excellentSkillItems = [...skillItems]
+    .filter((item) => item.score > 90)
+    .sort((a, b) => b.score - a.score);
+  const excellentKnowledgeItems = [...knowledgeItems]
+    .filter((item) => item.score > 90)
+    .sort((a, b) => b.score - a.score);
+
+  if (excellentSkillItems.length > 0 || excellentKnowledgeItems.length > 0) {
+    const parts: string[] = [];
+    if (excellentSkillItems.length > 0) {
+      parts.push(`keterampilan ${formatScoreList(excellentSkillItems)}`);
+    }
+    if (excellentKnowledgeItems.length > 0) {
+      parts.push(formatKnowledgeSubset(excellentKnowledgeItems));
+    }
+    actionPlan.push(
+      `Pertahankan & Tingkatkan Capaian Sangat Baik (> 90): Pertahankan dan terus tingkatkan nilai ${parts.join(' serta ')} yang sudah berpredikat Sangat Baik.`
+    );
+  }
+
+  // Aturan 2: Nilai < 80 -> beri tahu agar meningkatkan nilai keterampilan / kemampuan yang kurang tersebut
+  const lowSkillItems = [...skillItems]
+    .filter((item) => item.score < 80)
+    .sort((a, b) => a.score - b.score);
+  const lowKnowledgeItems = [...knowledgeItems]
+    .filter((item) => item.score < 80)
+    .sort((a, b) => a.score - b.score);
+
+  if (lowSkillItems.length > 0 || lowKnowledgeItems.length > 0) {
+    const parts: string[] = [];
+    if (lowSkillItems.length > 0) {
+      parts.push(`keterampilan ${formatScoreList(lowSkillItems)}`);
+    }
+    if (lowKnowledgeItems.length > 0) {
+      parts.push(formatKnowledgeSubset(lowKnowledgeItems));
+    }
+    actionPlan.push(
+      `Tingkatkan Nilai yang Kurang (< 80): Nilai ${parts.join(' serta ')} masih kurang dari 80. Segera tingkatkan latihan keterampilan dan kemampuan yang kurang tersebut bersama guru PJOK.`
+    );
+  }
+
+  // Fallback jika semua nilai berada di rentang 80-89 atau belum ada nilai tercatat
+  if (actionPlan.length === 0) {
+    if (primaryTrack === 'Bidang Olahraga') {
+      actionPlan.push(
+        `Kembangkan potensi pada bidang ${student.primarySportInterest || 'olahraga pilihan'} melalui latihan teknik dan kelincahan 2x seminggu agar menembus nilai di atas 89 untuk rekomendasi seleksi tim.`,
+        'Jaga konsistensi kehadiran dan kebugaran fisik di setiap pertemuan praktik PJOK.'
+      );
+    } else if (primaryTrack === 'Bidang Akademik Olahraga') {
+      actionPlan.push(
+        'Pertahankan penguasaan teori PJOK dan tingkatkan skor praktik agar berpeluang mengikuti seleksi ekstrakurikuler maupun lomba akademik kesehatan sekolah.',
+        'Manfaatkan modul LMS (LK 1 & LK 2) untuk memperdalam analisis peraturan dan teknik olahraga.'
+      );
+    } else {
+      actionPlan.push(
+        `Salurkan kedisiplinan dan sportivitas melalui kegiatan ${student.nonAcademicActivity || 'OSIS / Paskibra'} serta peran koordinator lapangan di kelas ${student.className}.`,
+        'Tingkatkan latihan teknik cabang olahraga pilihan agar nilai keterampilan mencapai kategori Sangat Baik (> 90).'
+      );
+    }
   }
 
   return {

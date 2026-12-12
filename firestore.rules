@@ -281,6 +281,17 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidStudentPresenceShardDoc(data) {
+      return data.keys().hasAll(['id', 'entries', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'entries', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidLmsShardId(data.id) &&
+        data.entries is map &&
+        data.entries.size() <= 120 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // Collection 1: /admins/{uid}
     match /admins/{uid} {
       allow get: if isValidId(uid) && isVerifiedUser() && (request.auth.uid == uid || isAdmin());
@@ -638,6 +649,36 @@ service cloud.firestore {
         incoming().ownerUid == request.auth.uid &&
         incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'className', 'category', 'ownerUid', 'updatedAt']);
       allow delete: if isValidId(registrationId) && isAdmin();
+    }
+
+    // Collection 15: /student_presence_shards/{shardId} (Non-PII 10-shard live login/online status keyed by opaque reportId hash)
+    match /student_presence_shards/{shardId} {
+      allow get: if isValidId(shardId) && isValidLmsShardId(shardId);
+      allow list: if isAdmin() && resource.data.id in [
+        'shard_0', 'shard_1', 'shard_2', 'shard_3', 'shard_4',
+        'shard_5', 'shard_6', 'shard_7', 'shard_8', 'shard_9'
+      ];
+      allow create: if isValidId(shardId) &&
+        isValidLmsShardId(shardId) &&
+        isValidStudentPresenceShardDoc(incoming()) &&
+        incoming().id == shardId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(shardId) &&
+        isValidLmsShardId(shardId) &&
+        isValidStudentPresenceShardDoc(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['entries', 'updatedAt']) &&
+        (
+          isAdmin() ||
+          (
+            incoming().entries.diff(existing().entries).affectedKeys().size() <= 1 &&
+            incoming().entries.size() >= existing().entries.size()
+          )
+        );
+      allow delete: if isValidId(shardId) && isAdmin();
     }
   }
 }

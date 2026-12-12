@@ -35,10 +35,16 @@ import type {
   PublicLmsPayload,
   PublicOverviewResponse,
   SchoolSettings,
+  StudentOnlineActivity,
   StudentPortalPayload,
+  StudentPresenceRecord,
   StudentRecord,
   TopStudentOverviewItem,
 } from '../types.ts';
+import {
+  mergeStudentPresenceMaps,
+  normalizeStudentActivity,
+} from '../utils/presence.ts';
 import {
   mergeFutsalRegistrationLists,
   readLocalFutsalRegistrations,
@@ -1679,6 +1685,238 @@ export function subscribePublicLmsShardsFromCloud(
       });
     } catch (err) {
       console.warn('LMS recap shards subscription setup failed:', err);
+    }
+  })();
+
+  return () => {
+    active = false;
+    shardUnsubscribes.forEach((u) => u());
+  };
+}
+
+interface CloudPresenceShardEntry {
+  isOnline: boolean;
+  lastSeenAt: string;
+  loggedInAt?: string;
+  loggedOutAt?: string;
+  activity?: StudentOnlineActivity;
+}
+
+function sanitizePresenceShardEntry(
+  raw: unknown
+): CloudPresenceShardEntry | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const lastSeenAt =
+    typeof obj.lastSeenAt === 'string' && obj.lastSeenAt.trim()
+      ? obj.lastSeenAt.trim().slice(0, 64)
+      : new Date().toISOString();
+  const clean: CloudPresenceShardEntry = {
+    isOnline: Boolean(obj.isOnline),
+    lastSeenAt,
+    ...(typeof obj.loggedInAt === 'string' && obj.loggedInAt.trim()
+      ? { loggedInAt: obj.loggedInAt.trim().slice(0, 64) }
+      : {}),
+    ...(typeof obj.loggedOutAt === 'string' && obj.loggedOutAt.trim()
+      ? { loggedOutAt: obj.loggedOutAt.trim().slice(0, 64) }
+      : {}),
+    activity: normalizeStudentActivity(
+      typeof obj.activity === 'string' ? obj.activity : undefined
+    ),
+  };
+  return stripUndefined(clean as unknown as Record<string, unknown>) as unknown as CloudPresenceShardEntry;
+}
+
+export async function updateStudentPresenceInCloud(params: {
+  nis: string;
+  isOnline: boolean;
+  activity?: StudentOnlineActivity;
+  loggedInAt?: string;
+  loggedOutAt?: string;
+  markLogin?: boolean;
+  markLogout?: boolean;
+}): Promise<boolean> {
+  const cleanNis = params.nis.trim();
+  if (!cleanNis) return false;
+  let shardPath = 'student_presence_shards';
+  try {
+    const reportId = await sha256Hex(`smpn2pjok_${cleanNis}`);
+    const shardId = getLmsShardIdFromReportId(reportId);
+    shardPath = `student_presence_shards/${shardId}`;
+    const shardRef = doc(db, 'student_presence_shards', shardId);
+    const nowIso = new Date().toISOString();
+
+    await withCloudRetry(
+      () =>
+        runTransaction(db, async (tx) => {
+          const snap = await tx.get(shardRef);
+          const existingEntries = snap.exists()
+            ? ((snap.data().entries as
+                | Record<string, CloudPresenceShardEntry>
+                | undefined) ?? {})
+            : {};
+          const prev = sanitizePresenceShardEntry(existingEntries[reportId]);
+
+          const nextLoggedInAt = params.markLogin
+            ? nowIso
+            : params.loggedInAt ||
+              prev?.loggedInAt ||
+              (params.isOnline ? nowIso : undefined);
+          const nextLoggedOutAt = params.markLogout
+            ? params.loggedOutAt || nowIso
+            : params.isOnline
+              ? undefined
+              : params.loggedOutAt || prev?.loggedOutAt;
+
+          const entry = stripUndefined({
+            isOnline: params.isOnline,
+            lastSeenAt: nowIso,
+            ...(nextLoggedInAt ? { loggedInAt: nextLoggedInAt.slice(0, 64) } : {}),
+            ...(nextLoggedOutAt ? { loggedOutAt: nextLoggedOutAt.slice(0, 64) } : {}),
+            activity: normalizeStudentActivity(
+              params.activity ?? prev?.activity ?? 'Portal'
+            ),
+          } as unknown as Record<string, unknown>) as unknown as CloudPresenceShardEntry;
+
+          if (!snap.exists()) {
+            tx.set(shardRef, {
+              id: shardId,
+              entries: { [reportId]: entry },
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+            return;
+          }
+
+          tx.update(shardRef, {
+            [`entries.${reportId}`]: entry,
+            updatedAt: serverTimestamp(),
+          });
+        }),
+      'student_presence_shard_upsert'
+    );
+    return true;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.toLowerCase().includes('missing or insufficient permissions')) {
+      handleFirestoreError(err, OperationType.WRITE, shardPath);
+    }
+    console.warn('Cloud student presence update warning:', msg);
+    return false;
+  }
+}
+
+export async function fetchPublicPresenceShardsFromCloud(
+  students: Array<{ id: string; nis: string }>
+): Promise<Record<string, StudentPresenceRecord>> {
+  if (!students.length) return {};
+  const reportIdToStudentId = new Map<string, string>();
+  await Promise.all(
+    students.map(async (stu) => {
+      const cleanNis = stu.nis.trim();
+      if (!cleanNis) return;
+      const rId = await sha256Hex(`smpn2pjok_${cleanNis}`);
+      reportIdToStudentId.set(rId, stu.id);
+    })
+  );
+
+  const shardSnaps = await Promise.all(
+    LMS_RECAP_SHARD_IDS.map((shardId) =>
+      getDoc(doc(db, 'student_presence_shards', shardId)).catch(() => null)
+    )
+  );
+
+  let result: Record<string, StudentPresenceRecord> = {};
+  shardSnaps.forEach((snap) => {
+    if (!snap || !snap.exists()) return;
+    const entries = snap.data().entries as
+      | Record<string, CloudPresenceShardEntry>
+      | undefined;
+    if (!entries || typeof entries !== 'object') return;
+    const mapped: Record<string, StudentPresenceRecord> = {};
+    Object.entries(entries).forEach(([rId, rawEntry]) => {
+      const sid = reportIdToStudentId.get(rId);
+      const clean = sanitizePresenceShardEntry(rawEntry);
+      if (!sid || !clean) return;
+      mapped[sid] = { studentId: sid, ...clean };
+    });
+    result = mergeStudentPresenceMaps(mapped, result);
+  });
+
+  return result;
+}
+
+export function subscribePublicPresenceShardsFromCloud(
+  students: Array<{ id: string; nis: string }>,
+  onUpdate: (onlineStudents: Record<string, StudentPresenceRecord>) => void
+): Unsubscribe {
+  if (!students.length) return () => {};
+  let active = true;
+  const shardUnsubscribes: Unsubscribe[] = [];
+
+  void (async () => {
+    try {
+      const reportIdToStudentId = new Map<string, string>();
+      await Promise.all(
+        students.map(async (stu) => {
+          const cleanNis = stu.nis.trim();
+          if (!cleanNis) return;
+          const rId = await sha256Hex(`smpn2pjok_${cleanNis}`);
+          reportIdToStudentId.set(rId, stu.id);
+        })
+      );
+      if (!active) return;
+
+      const shardCache = new Map<
+        string,
+        Record<string, CloudPresenceShardEntry>
+      >();
+
+      const emitAggregated = () => {
+        if (!active) return;
+        let aggregated: Record<string, StudentPresenceRecord> = {};
+        shardCache.forEach((entries) => {
+          const mapped: Record<string, StudentPresenceRecord> = {};
+          Object.entries(entries).forEach(([rId, rawEntry]) => {
+            const sid = reportIdToStudentId.get(rId);
+            const clean = sanitizePresenceShardEntry(rawEntry);
+            if (!sid || !clean) return;
+            mapped[sid] = { studentId: sid, ...clean };
+          });
+          aggregated = mergeStudentPresenceMaps(mapped, aggregated);
+        });
+        onUpdate(aggregated);
+      };
+
+      LMS_RECAP_SHARD_IDS.forEach((shardId) => {
+        const unsub = onSnapshot(
+          doc(db, 'student_presence_shards', shardId),
+          (snap) => {
+            if (!active) return;
+            if (!snap.exists()) {
+              shardCache.delete(shardId);
+              emitAggregated();
+              return;
+            }
+            const entries = snap.data().entries as
+              | Record<string, CloudPresenceShardEntry>
+              | undefined;
+            if (entries && typeof entries === 'object') {
+              shardCache.set(shardId, entries);
+              emitAggregated();
+            }
+          },
+          (error) => {
+            console.warn(
+              `Student presence shard ${shardId} live subscription warning:`,
+              error.message
+            );
+          }
+        );
+        shardUnsubscribes.push(unsub);
+      });
+    } catch (err) {
+      console.warn('Student presence shards subscription setup failed:', err);
     }
   })();
 

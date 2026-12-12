@@ -443,6 +443,22 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "fullName", "className", "category", "source", "createdAt", "updatedAt"]
+    },
+    "StudentPresenceShard": {
+      "title": "StudentPresenceShard",
+      "description": "Non-PII 10-shard live student presence status keyed by SHA-256 reportId hash enabling live login/online tracking in Admin Panel",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 32,
+          "pattern": "^shard_[0-9]$"
+        },
+        "entries": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "entries", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -501,6 +517,10 @@
     "/futsal_registrations/{registrationId}": {
       "schema": { "$ref": "#/entities/FutsalRegistration" },
       "description": "Futsal extracurricular registration submissions (public create, admin read/edit/delete)"
+    },
+    "/student_presence_shards/{shardId}": {
+      "schema": { "$ref": "#/entities/StudentPresenceShard" },
+      "description": "Sharded non-PII live student online/login presence index keyed by hashed reportId"
     }
   }
 }

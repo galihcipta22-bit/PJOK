@@ -95,11 +95,13 @@ import {
 import {
   fetchFutsalRegistrationsFromCloud,
   fetchLmsRecapShardsFromCloud,
+  fetchPublicPresenceShardsFromCloud,
   isCloudAdminToken,
   isFirebaseAdminReady,
   saveStudentLmsProgressToCloud,
   subscribeAdminStudentLmsProgressFromCloud,
   subscribePublicLmsShardsFromCloud,
+  subscribePublicPresenceShardsFromCloud,
   uploadMediaAssetIfDataUrl,
 } from '../lib/cloudStore.ts';
 import type {
@@ -119,7 +121,13 @@ import type {
   MaterialCode,
   NotificationRecord,
   SchoolSettings,
+  StudentPresenceRecord,
 } from '../types.ts';
+import {
+  describeStudentPresence,
+  isStudentCurrentlyOnline,
+  mergeStudentPresenceMaps,
+} from '../utils/presence.ts';
 import {
   downloadExamImportTemplate,
   downloadImportTemplate,
@@ -173,7 +181,11 @@ import {
   announceAttendanceStudent,
   unlockAttendanceAudio,
 } from '../utils/attendanceVoice.ts';
-import { generateMonthlyPdfReport } from '../utils/pdfExport.ts';
+import {
+  exportLmsResultsToPdf,
+  exportStudentRecapToPdf,
+  generateMonthlyPdfReport,
+} from '../utils/pdfExport.ts';
 import {
   matchesFractionColumnFilter,
   matchesNumericColumnFilter,
@@ -457,6 +469,7 @@ export function AdminDashboard({
   const [inlineEditorError, setInlineEditorError] = useState<string | null>(
     null
   );
+  const inlineMatEditorRef = useRef<HTMLFormElement | null>(null);
 
   // Grade Form State
   const [gradeStudentId, setGradeStudentId] = useState<string>(
@@ -481,6 +494,8 @@ export function AdminDashboard({
     Record<string, { praktik: string; pengetahuan: string }>
   >({});
   const [savingBatchGrades, setSavingBatchGrades] = useState(false);
+  const [exportingRecapPdf, setExportingRecapPdf] = useState(false);
+  const [exportingLmsPdf, setExportingLmsPdf] = useState(false);
 
   // Analytics Recap Table State
   const [recapSearch, setRecapSearch] = useState<string>('');
@@ -783,6 +798,16 @@ export function AdminDashboard({
   const [studentDirClassFilter, setStudentDirClassFilter] =
     useState<string>('Semua Kelas');
   const [studentDirSearch, setStudentDirSearch] = useState<string>('');
+  const [studentDirOnlineFilter, setStudentDirOnlineFilter] = useState<
+    'ALL' | 'ONLINE' | 'OFFLINE'
+  >('ALL');
+  const [serverOnlineStudents, setServerOnlineStudents] = useState<
+    Record<string, StudentPresenceRecord>
+  >(() => payload.onlineStudents ?? {});
+  const [cloudOnlineStudents, setCloudOnlineStudents] = useState<
+    Record<string, StudentPresenceRecord>
+  >({});
+  const [refreshingOnlineStatus, setRefreshingOnlineStatus] = useState(false);
 
   // Curriculum & Semester State
   const [editingMaterial, setEditingMaterial] = useState<{
@@ -1112,6 +1137,97 @@ export function AdminDashboard({
       setLmsRecapLastSyncedAt(new Date());
     });
   }, [cloudConnected, onLmsProgressSync]);
+
+  // Sync payload.onlineStudents + live Cloud Firestore presence shards + server polling
+  useEffect(() => {
+    if (payload.onlineStudents) {
+      setServerOnlineStudents((prev) =>
+        mergeStudentPresenceMaps(payload.onlineStudents, prev)
+      );
+    }
+  }, [payload.onlineStudents]);
+
+  const fetchLatestOnlineStudents = useCallback(async () => {
+    if (isCloudAdminToken(token)) return;
+    const res = await tryJsonApiFetchWithRetry<{
+      onlineStudents?: Record<string, StudentPresenceRecord>;
+    }>(
+      '/api/admin/online-students',
+      { headers: { Authorization: `Bearer ${token}` } },
+      false,
+      0
+    );
+    if (res.reachable && res.ok && res.data.onlineStudents) {
+      setServerOnlineStudents(res.data.onlineStudents);
+    }
+  }, [token]);
+
+  useEffect(() => {
+    if (isCloudAdminToken(token)) return;
+    void fetchLatestOnlineStudents();
+    const timer = window.setInterval(() => {
+      void fetchLatestOnlineStudents();
+    }, 15_000);
+    return () => window.clearInterval(timer);
+  }, [token, fetchLatestOnlineStudents]);
+
+  useEffect(() => {
+    if (studentIdentityList.length === 0) return;
+    void fetchPublicPresenceShardsFromCloud(studentIdentityList).then((res) => {
+      if (Object.keys(res).length > 0) {
+        setCloudOnlineStudents((prev) => mergeStudentPresenceMaps(res, prev));
+      }
+    });
+    return subscribePublicPresenceShardsFromCloud(
+      studentIdentityList,
+      (presenceByStudent) => {
+        setCloudOnlineStudents(presenceByStudent);
+      }
+    );
+  }, [studentIdentityList]);
+
+  const mergedOnlineStudents = useMemo(
+    () => mergeStudentPresenceMaps(serverOnlineStudents, cloudOnlineStudents),
+    [serverOnlineStudents, cloudOnlineStudents]
+  );
+
+  const presenceTick = Math.floor(liveNow.getTime() / 10_000);
+  const onlineStudentStats = useMemo(() => {
+    const nowMs = Date.now();
+    const onlineIds = new Set<string>();
+    students.forEach((stu) => {
+      if (isStudentCurrentlyOnline(mergedOnlineStudents[stu.id], nowMs)) {
+        onlineIds.add(stu.id);
+      }
+    });
+    return {
+      nowMs,
+      onlineIds,
+      onlineCount: onlineIds.size,
+      offlineCount: Math.max(0, students.length - onlineIds.size),
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [students, mergedOnlineStudents, presenceTick]);
+
+  async function handleRefreshOnlineStudentsNow() {
+    setRefreshingOnlineStatus(true);
+    try {
+      await Promise.all([
+        fetchLatestOnlineStudents(),
+        studentIdentityList.length > 0
+          ? fetchPublicPresenceShardsFromCloud(studentIdentityList).then((res) => {
+              if (Object.keys(res).length > 0) {
+                setCloudOnlineStudents((prev) =>
+                  mergeStudentPresenceMaps(res, prev)
+                );
+              }
+            })
+          : Promise.resolve(),
+      ]);
+    } finally {
+      setRefreshingOnlineStatus(false);
+    }
+  }
 
   useEffect(() => {
     if (
@@ -5863,6 +5979,13 @@ export function AdminDashboard({
         ) {
           return false;
         }
+        const isOnline = onlineStudentStats.onlineIds.has(s.id);
+        if (studentDirOnlineFilter === 'ONLINE' && !isOnline) {
+          return false;
+        }
+        if (studentDirOnlineFilter === 'OFFLINE' && isOnline) {
+          return false;
+        }
         if (!q) return true;
         return (
           s.name.toLowerCase().includes(q) ||
@@ -5875,7 +5998,13 @@ export function AdminDashboard({
         const cls = a.className.localeCompare(b.className);
         return cls !== 0 ? cls : a.name.localeCompare(b.name);
       });
-  }, [students, studentDirClassFilter, studentDirSearch]);
+  }, [
+    students,
+    studentDirClassFilter,
+    studentDirSearch,
+    studentDirOnlineFilter,
+    onlineStudentStats.onlineIds,
+  ]);
 
   const attendanceByStudentOnDate = useMemo(() => {
     const map = new Map<string, (typeof attendance)[number]>();
@@ -6356,6 +6485,31 @@ export function AdminDashboard({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            onClick={() => {
+              setActiveTab('students');
+              setStudentDirOnlineFilter(
+                onlineStudentStats.onlineCount > 0 ? 'ONLINE' : 'ALL'
+              );
+            }}
+            title="Lihat daftar siswa yang sedang login / online"
+            className={`inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              onlineStudentStats.onlineCount > 0
+                ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/30'
+                : 'border-slate-700 bg-slate-800 text-slate-300 hover:bg-slate-700'
+            }`}
+          >
+            <span
+              className={`h-2 w-2 rounded-full ${
+                onlineStudentStats.onlineCount > 0
+                  ? 'bg-emerald-400 animate-pulse'
+                  : 'bg-slate-500'
+              }`}
+            />
+            <span>{onlineStudentStats.onlineCount} Siswa Online</span>
+          </button>
+
+          <button
+            type="button"
             disabled={cloudActionBusy}
             onClick={handleCloudHeaderAction}
             className={`inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
@@ -6525,14 +6679,14 @@ export function AdminDashboard({
 
       {/* Global Class & Semester Filter for Analytics & Grades */}
       {(activeTab === 'analytics' || activeTab === 'grades') && (
-        <div className="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-5 py-3.5">
-          <div className="flex flex-wrap items-center gap-1.5">
+        <div className="mt-4 flex flex-col gap-2.5 rounded-xl border border-slate-200 bg-white p-3.5 sm:mt-6 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-3 sm:px-5 sm:py-3.5">
+          <div className="flex w-full items-center gap-1.5 overflow-x-auto pb-1 sm:w-auto sm:flex-wrap sm:overflow-visible sm:pb-0">
             {['Semua Kelas', ...activeClasses].map((cls) => (
               <button
                 key={cls}
                 type="button"
                 onClick={() => setClassFilter(cls)}
-                className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                className={`min-h-[38px] shrink-0 whitespace-nowrap rounded-lg px-3 py-2 text-xs font-semibold transition-colors sm:min-h-0 sm:rounded-md sm:py-1.5 ${
                   classFilter === cls
                     ? 'bg-emerald-600 text-white'
                     : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
@@ -6543,12 +6697,12 @@ export function AdminDashboard({
             ))}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex w-full items-center gap-2 sm:w-auto">
             <select
               value={semesterFilter}
               onChange={(e) => setSemesterFilter(e.target.value)}
               aria-label="Filter Semester"
-              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800"
+              className="min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 sm:min-h-0 sm:w-auto sm:py-1.5"
             >
               {availableSemesters.map((s) => (
                 <option key={s} value={s}>
@@ -6562,35 +6716,51 @@ export function AdminDashboard({
 
       {/* TAB 1: ANALYTICS & TALENT SCOUTING */}
       {activeTab === 'analytics' && (
-        <div className="mt-6 space-y-6">
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            <div className="rounded-xl border border-slate-200 bg-white p-5">
-              <p className="text-xs font-medium text-slate-500">Siswa Terpantau</p>
-              <p className="mt-2 font-mono text-3xl font-bold text-slate-900 tabular-nums">
+        <div className="mt-4 space-y-4 sm:mt-6 sm:space-y-6">
+          <div className="grid grid-cols-2 gap-2.5 sm:gap-4 lg:grid-cols-4">
+            <div className="rounded-xl border border-slate-200 bg-white p-3.5 sm:p-5">
+              <p className="text-[11px] font-medium text-slate-500 sm:text-xs">
+                Siswa Terpantau
+              </p>
+              <p className="mt-1.5 font-mono text-xl font-bold text-slate-900 tabular-nums sm:mt-2 sm:text-3xl">
                 {scopedStudents.length}
               </p>
-              <p className="mt-1 text-xs text-slate-500">{classFilter}</p>
+              <p className="mt-1 truncate text-[11px] text-slate-500 sm:text-xs">
+                {classFilter}
+              </p>
             </div>
-            <div className="rounded-xl border border-slate-200 bg-white p-5">
-              <p className="text-xs font-medium text-slate-500">Rata-Rata Gabungan</p>
-              <p className="mt-2 font-mono text-3xl font-bold text-emerald-700 tabular-nums">
+            <div className="rounded-xl border border-slate-200 bg-white p-3.5 sm:p-5">
+              <p className="text-[11px] font-medium text-slate-500 sm:text-xs">
+                Rata-Rata Gabungan
+              </p>
+              <p className="mt-1.5 font-mono text-xl font-bold text-emerald-700 tabular-nums sm:mt-2 sm:text-3xl">
                 {summaryStats.avg}
               </p>
-              <p className="mt-1 text-xs text-slate-500">{semesterFilter}</p>
+              <p className="mt-1 truncate text-[11px] text-slate-500 sm:text-xs">
+                {semesterFilter}
+              </p>
             </div>
-            <div className="rounded-xl border border-slate-200 bg-white p-5">
-              <p className="text-xs font-medium text-slate-500">Tertinggi / Terendah</p>
-              <p className="mt-2 font-mono text-3xl font-bold text-slate-900 tabular-nums">
+            <div className="rounded-xl border border-slate-200 bg-white p-3.5 sm:p-5">
+              <p className="text-[11px] font-medium text-slate-500 sm:text-xs">
+                Tertinggi / Terendah
+              </p>
+              <p className="mt-1.5 whitespace-nowrap font-mono text-xl font-bold text-slate-900 tabular-nums sm:mt-2 sm:text-3xl">
                 {summaryStats.highest} / {summaryStats.lowest}
               </p>
-              <p className="mt-1 text-xs text-slate-500">Rentang performa kelas</p>
+              <p className="mt-1 truncate text-[11px] text-slate-500 sm:text-xs">
+                Rentang performa kelas
+              </p>
             </div>
-            <div className="rounded-xl border border-slate-200 bg-white p-5">
-              <p className="text-xs font-medium text-slate-500">Hadir ({attendanceDate})</p>
-              <p className="mt-2 font-mono text-3xl font-bold text-slate-900 tabular-nums">
+            <div className="rounded-xl border border-slate-200 bg-white p-3.5 sm:p-5">
+              <p className="text-[11px] font-medium text-slate-500 sm:text-xs">
+                Hadir ({attendanceDate})
+              </p>
+              <p className="mt-1.5 font-mono text-xl font-bold text-slate-900 tabular-nums sm:mt-2 sm:text-3xl">
                 {summaryStats.todayCount}
               </p>
-              <p className="mt-1 text-xs text-slate-500">Tercatat QR/RFID/Manual</p>
+              <p className="mt-1 truncate text-[11px] text-slate-500 sm:text-xs">
+                Tercatat QR/RFID/Manual
+              </p>
             </div>
           </div>
 
@@ -7037,6 +7207,73 @@ export function AdminDashboard({
                   <Download className="h-3.5 w-3.5" />
                   <span>Unduh Rekap Excel</span>
                 </button>
+                <button
+                  type="button"
+                  disabled={
+                    filteredStudentRecapRows.length === 0 || exportingRecapPdf
+                  }
+                  onClick={async () => {
+                    setExportingRecapPdf(true);
+                    try {
+                      const filterParts: string[] = [];
+                      if (recapStatusFilter !== 'ALL') {
+                        filterParts.push(`Status: ${recapStatusFilter}`);
+                      }
+                      if (recapSearch.trim()) {
+                        filterParts.push(`Pencarian: "${recapSearch.trim()}"`);
+                      }
+                      if (recapColFilters.className !== 'ALL') {
+                        filterParts.push(
+                          `Kolom Kelas: ${recapColFilters.className}`
+                        );
+                      }
+                      if (recapColFilters.student.trim()) {
+                        filterParts.push(
+                          `Kolom Siswa: "${recapColFilters.student.trim()}"`
+                        );
+                      }
+                      await exportStudentRecapToPdf({
+                        settings,
+                        rows: filteredStudentRecapRows,
+                        materials: availableMaterials,
+                        classFilter,
+                        semesterFilter,
+                        materialFilter: effectiveRecapMaterialFilter,
+                        materialName: selectedRecapMaterial?.name,
+                        scoreFocus: recapScoreFocus,
+                        includeMaterialBreakdown: recapShowMaterials,
+                        kkmLabel: formatKkmSummaryLabel({
+                          classFilter,
+                          semester: semesterFilter,
+                          semesterKkm,
+                          classKkm,
+                        }),
+                        activeFilterNote:
+                          filterParts.length > 0
+                            ? filterParts.join(' · ')
+                            : undefined,
+                      });
+                      setFeedbackBanner({
+                        type: 'success',
+                        text: `PDF A4 Rekap Nilai (${filteredStudentRecapRows.length} siswa · ${classFilter}) berhasil dibuat dan diunduh.`,
+                      });
+                    } catch {
+                      setFeedbackBanner({
+                        type: 'error',
+                        text: 'Gagal membuat file PDF A4 Rekap Nilai.',
+                      });
+                    } finally {
+                      setExportingRecapPdf(false);
+                    }
+                  }}
+                  title="Unduh laporan PDF ukuran A4 siap cetak dengan kop sekolah"
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap sm:w-auto"
+                >
+                  <FileText className="h-3.5 w-3.5" />
+                  <span>
+                    {exportingRecapPdf ? 'Membuat PDF...' : 'Export PDF A4'}
+                  </span>
+                </button>
               </div>
             </div>
 
@@ -7267,6 +7504,21 @@ export function AdminDashboard({
                               <span className="rounded bg-slate-900 px-1.5 py-0.5 text-[10px] font-semibold text-white">
                                 {row.className}
                               </span>
+                              {(() => {
+                                const pres = describeStudentPresence(
+                                  mergedOnlineStudents[row.student.id],
+                                  onlineStudentStats.nowMs
+                                );
+                                return pres.online ? (
+                                  <span
+                                    title={pres.detailText}
+                                    className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700"
+                                  >
+                                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                                    <span>Online · {pres.activityLabel}</span>
+                                  </span>
+                                ) : null;
+                              })()}
                             </div>
                             <p className="mt-1.5 text-sm font-bold leading-snug text-slate-900">
                               {row.name}
@@ -7691,12 +7943,38 @@ export function AdminDashboard({
                               {idx + 1}
                             </td>
                             <td className="sticky left-11 z-10 bg-white group-hover:bg-slate-50 px-3 py-2.5 border-r border-slate-100">
-                              <p className="font-semibold text-slate-900">
-                                {row.name}
-                              </p>
-                              <p className="font-mono text-[10px] text-slate-400">
-                                NISN {row.nis}
-                              </p>
+                              {(() => {
+                                const pres = describeStudentPresence(
+                                  mergedOnlineStudents[row.student.id],
+                                  onlineStudentStats.nowMs
+                                );
+                                return (
+                                  <>
+                                    <div className="flex items-center gap-1.5">
+                                      <p className="font-semibold text-slate-900">
+                                        {row.name}
+                                      </p>
+                                      {pres.online && (
+                                        <span
+                                          title={pres.detailText}
+                                          className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[9px] font-bold text-emerald-700 whitespace-nowrap"
+                                        >
+                                          <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                                          <span>Online</span>
+                                        </span>
+                                      )}
+                                    </div>
+                                    <p className="font-mono text-[10px] text-slate-400">
+                                      NISN {row.nis}
+                                      {pres.online
+                                        ? ` · ${pres.activityLabel}`
+                                        : pres.sinceText !== '-'
+                                          ? ` · ${pres.sinceText}`
+                                          : ''}
+                                    </p>
+                                  </>
+                                );
+                              })()}
                             </td>
                             <td className="px-3 py-2.5 font-semibold text-slate-700 whitespace-nowrap">
                               {row.className}
@@ -7827,9 +8105,9 @@ export function AdminDashboard({
 
       {/* TAB 2: GRADE MANAGEMENT & EXCEL/CSV IMPORT/EXPORT */}
       {activeTab === 'grades' && (
-        <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-12">
+        <div className="mt-4 grid grid-cols-1 gap-4 sm:mt-6 sm:gap-6 lg:grid-cols-12">
           {/* Input / Edit Nilai Form */}
-          <div className="rounded-2xl border border-slate-200 bg-white p-6 lg:col-span-4">
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 lg:col-span-4">
             <h2 className="font-display text-lg font-bold text-slate-900">
               Input Nilai Siswa
             </h2>
@@ -11170,7 +11448,7 @@ export function AdminDashboard({
 
           <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 lg:col-span-7 flex flex-col gap-4">
             {/* Header Title & Count */}
-            <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
               <div>
                 <div className="flex flex-wrap items-center gap-2">
                   <h2 className="font-display text-lg font-bold text-slate-900">
@@ -11181,11 +11459,39 @@ export function AdminDashboard({
                       ? `${students.length} Siswa`
                       : `${filteredDirectoryStudents.length} / ${students.length} Siswa`}
                   </span>
+                  <span
+                    className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-[11px] font-semibold ${
+                      onlineStudentStats.onlineCount > 0
+                        ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                        : 'border-slate-200 bg-slate-50 text-slate-600'
+                    }`}
+                  >
+                    <span
+                      className={`h-2 w-2 rounded-full ${
+                        onlineStudentStats.onlineCount > 0
+                          ? 'bg-emerald-500 animate-pulse'
+                          : 'bg-slate-400'
+                      }`}
+                    />
+                    <span>{onlineStudentStats.onlineCount} Online</span>
+                  </span>
                 </div>
                 <p className="mt-0.5 text-xs text-slate-500">
-                  Kelola siswa per individu atau Export/Import massal Excel & CSV (otomatis sinkron ke semua grafik, nilai, & absensi).
+                  Kelola siswa per individu, pantau status login/online real-time, atau Export/Import massal Excel &amp; CSV.
                 </p>
               </div>
+              <button
+                type="button"
+                onClick={() => void handleRefreshOnlineStudentsNow()}
+                disabled={refreshingOnlineStatus}
+                title="Perbarui status siswa online sekarang"
+                className="inline-flex items-center justify-center gap-1.5 self-start rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60 whitespace-nowrap sm:self-auto"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${refreshingOnlineStatus ? 'animate-spin' : ''}`}
+                />
+                <span>Cek Status Online</span>
+              </button>
             </div>
 
             {/* Clean Export & Import Action Toolbar */}
@@ -11323,20 +11629,73 @@ export function AdminDashboard({
               </div>
             </div>
 
+            {/* Filter Status Login / Online */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-semibold text-slate-500 mr-1">
+                Status Login:
+              </span>
+              <button
+                type="button"
+                onClick={() => setStudentDirOnlineFilter('ALL')}
+                className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                  studentDirOnlineFilter === 'ALL'
+                    ? 'border-slate-900 bg-slate-900 text-white'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                Semua ({students.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setStudentDirOnlineFilter('ONLINE')}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                  studentDirOnlineFilter === 'ONLINE'
+                    ? 'border-emerald-600 bg-emerald-600 text-white'
+                    : 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                }`}
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    studentDirOnlineFilter === 'ONLINE'
+                      ? 'bg-white'
+                      : 'bg-emerald-500 animate-pulse'
+                  }`}
+                />
+                <span>Sedang Online ({onlineStudentStats.onlineCount})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setStudentDirOnlineFilter('OFFLINE')}
+                className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                  studentDirOnlineFilter === 'OFFLINE'
+                    ? 'border-slate-700 bg-slate-700 text-white'
+                    : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                Offline ({onlineStudentStats.offlineCount})
+              </button>
+            </div>
+
             {/* Student Directory List */}
             <div className="max-h-[600px] overflow-y-auto space-y-2.5 pr-1">
               {filteredDirectoryStudents.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 px-4 py-10 text-center">
                   <p className="text-xs font-medium text-slate-600">
-                    Tidak ada siswa yang sesuai dengan filter kelas atau pencarian &ldquo;{studentDirSearch}&rdquo;.
+                    {studentDirOnlineFilter === 'ONLINE' &&
+                    !studentDirSearch.trim() &&
+                    studentDirClassFilter === 'Semua Kelas'
+                      ? 'Saat ini belum ada siswa yang sedang login / online di portal.'
+                      : `Tidak ada siswa yang sesuai dengan filter kelas, status online, atau pencarian "${studentDirSearch}".`}
                   </p>
                   {(studentDirClassFilter !== 'Semua Kelas' ||
-                    studentDirSearch.trim() !== '') && (
+                    studentDirSearch.trim() !== '' ||
+                    studentDirOnlineFilter !== 'ALL') && (
                     <button
                       type="button"
                       onClick={() => {
                         setStudentDirClassFilter('Semua Kelas');
                         setStudentDirSearch('');
+                        setStudentDirOnlineFilter('ALL');
                       }}
                       className="mt-2.5 inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
                     >
@@ -11346,26 +11705,45 @@ export function AdminDashboard({
                   )}
                 </div>
               ) : (
-                filteredDirectoryStudents.map((stu) => (
+                filteredDirectoryStudents.map((stu) => {
+                  const presenceInfo = describeStudentPresence(
+                    mergedOnlineStudents[stu.id],
+                    onlineStudentStats.nowMs
+                  );
+                  return (
                   <div
                     key={stu.id}
-                    className="rounded-xl border border-slate-200 bg-white p-3.5 transition-colors hover:border-slate-300 hover:bg-slate-50/50"
+                    className={`rounded-xl border p-3.5 transition-colors ${
+                      presenceInfo.online
+                        ? 'border-emerald-200 bg-emerald-50/25 hover:border-emerald-300'
+                        : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/50'
+                    }`}
                   >
                     <div className="flex items-start justify-between gap-3">
                       <div className="flex items-center gap-3 min-w-0">
-                        <div className="h-11 w-11 shrink-0 overflow-hidden rounded-xl border border-slate-200 bg-slate-100">
-                          {stu.photoUrl ? (
-                            <CloudImage
-                              src={stu.photoUrl}
-                              alt={stu.name}
-                              referrerPolicy="no-referrer"
-                              className="h-full w-full object-cover"
-                            />
-                          ) : (
-                            <div className="flex h-full w-full items-center justify-center font-display text-xs font-bold text-slate-500">
-                              {stu.name.slice(0, 2).toUpperCase()}
-                            </div>
-                          )}
+                        <div className="relative h-11 w-11 shrink-0 rounded-xl border border-slate-200 bg-slate-100">
+                          <div className="h-full w-full overflow-hidden rounded-xl">
+                            {stu.photoUrl ? (
+                              <CloudImage
+                                src={stu.photoUrl}
+                                alt={stu.name}
+                                referrerPolicy="no-referrer"
+                                className="h-full w-full object-cover"
+                              />
+                            ) : (
+                              <div className="flex h-full w-full items-center justify-center font-display text-xs font-bold text-slate-500">
+                                {stu.name.slice(0, 2).toUpperCase()}
+                              </div>
+                            )}
+                          </div>
+                          <span
+                            title={presenceInfo.detailText}
+                            className={`absolute -right-1 -bottom-1 h-3.5 w-3.5 rounded-full border-2 border-white ${
+                              presenceInfo.online
+                                ? 'bg-emerald-500 animate-pulse'
+                                : 'bg-slate-300'
+                            }`}
+                          />
                         </div>
                         <div className="min-w-0">
                           <div className="flex flex-wrap items-center gap-1.5">
@@ -11375,10 +11753,35 @@ export function AdminDashboard({
                             <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800 border border-emerald-200">
                               {stu.className}
                             </span>
+                            <span
+                              className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-bold border ${
+                                presenceInfo.online
+                                  ? 'border-emerald-300 bg-emerald-100 text-emerald-800'
+                                  : 'border-slate-200 bg-slate-100 text-slate-500'
+                              }`}
+                            >
+                              <span
+                                className={`h-1.5 w-1.5 rounded-full ${
+                                  presenceInfo.online
+                                    ? 'bg-emerald-600 animate-pulse'
+                                    : 'bg-slate-400'
+                                }`}
+                              />
+                              <span>{presenceInfo.label}</span>
+                            </span>
                           </div>
                           <p className="mt-0.5 font-mono text-[11px] text-slate-500 break-all sm:break-normal">
                             NISN {stu.nis} · RFID {stu.rfidUid || '-'}
                             {stu.qrImageUrl ? ' · QR Tersedia' : ''}
+                          </p>
+                          <p
+                            className={`mt-0.5 text-[11px] font-medium ${
+                              presenceInfo.online
+                                ? 'text-emerald-700'
+                                : 'text-slate-400'
+                            }`}
+                          >
+                            {presenceInfo.detailText}
                           </p>
                         </div>
                       </div>
@@ -11479,7 +11882,8 @@ export function AdminDashboard({
                       </div>
                     </div>
                   </div>
-                ))
+                  );
+                })
               )}
             </div>
           </div>
@@ -12656,30 +13060,30 @@ export function AdminDashboard({
 
       {/* TAB 8: LMS & LK MATERI AJAR + POIN PESERTA DIDIK */}
       {activeTab === 'lms' && (
-        <div className="mt-6 space-y-6">
-          <div className="rounded-2xl border border-slate-200 bg-slate-900 p-6 text-white">
-            <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+        <div className="mt-4 space-y-4 sm:mt-6 sm:space-y-6">
+          <div className="rounded-2xl border border-slate-200 bg-slate-900 p-4 text-white sm:p-6">
+            <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center sm:gap-4">
               <div>
-                <p className="text-xs font-semibold text-emerald-400">
+                <p className="text-[11px] font-semibold text-emerald-400 sm:text-xs">
                   Manajemen LMS Peserta Didik · LK 1 Materi & LK 2 Latihan
                 </p>
-                <h2 className="mt-1 font-display text-xl font-bold text-white">
+                <h2 className="mt-1 font-display text-base font-bold leading-snug text-white sm:text-xl">
                   Atur Materi Ajar Terkunci (LK 1), Soal Pembahasan (LK 2), & Poin LMS
                 </h2>
-                <p className="mt-1 text-xs leading-relaxed text-slate-300">
+                <p className="mt-1 text-[11px] leading-relaxed text-slate-300 sm:text-xs">
                   Siswa wajib membaca materi LK 1 dalam mode Full Screen anti-capture sampai tuntas sebelum LK 2 (min. {MIN_LMS_LK2_QUESTIONS} soal acak + pembahasan otomatis dari Bank Soal) terbuka.
                 </p>
               </div>
-              <div className="flex shrink-0 items-center gap-3 rounded-xl border border-slate-800 bg-slate-950 px-4 py-3 text-center">
+              <div className="grid w-full grid-cols-2 gap-3 rounded-xl border border-slate-800 bg-slate-950 px-3.5 py-2.5 text-center sm:flex sm:w-auto sm:shrink-0 sm:items-center sm:px-4 sm:py-3">
                 <div>
                   <p className="text-[10px] text-slate-400">Modul Aktif</p>
-                  <p className="font-mono text-xl font-bold text-emerald-400 tabular-nums">
+                  <p className="font-mono text-lg font-bold text-emerald-400 tabular-nums sm:text-xl">
                     {lmsModules.filter((m) => m.isPublished).length}
                   </p>
                 </div>
                 <div className="border-l border-slate-800 pl-3">
                   <p className="text-[10px] text-slate-400">Total Soal Bank</p>
-                  <p className="font-mono text-xl font-bold text-white tabular-nums">
+                  <p className="font-mono text-lg font-bold text-white tabular-nums sm:text-xl">
                     {examQuestions.length}
                   </p>
                 </div>
@@ -12691,7 +13095,7 @@ export function AdminDashboard({
                 payload.settings.lmsMenuEnabled !== false;
               return (
                 <div
-                  className={`mt-4 flex flex-col justify-between gap-3 rounded-xl border p-3.5 sm:flex-row sm:items-center ${
+                  className={`mt-3.5 flex flex-col justify-between gap-3 rounded-xl border p-3 sm:mt-4 sm:flex-row sm:items-center sm:p-3.5 ${
                     isLmsStudentMenuEnabled
                       ? 'border-emerald-500/30 bg-emerald-950/40'
                       : 'border-amber-400/40 bg-amber-950/40'
@@ -12711,7 +13115,7 @@ export function AdminDashboard({
                         <EyeOff className="h-4 w-4" />
                       )}
                     </div>
-                    <div>
+                    <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
                         <p className="text-xs font-bold text-white">
                           {isLmsStudentMenuEnabled
@@ -12744,9 +13148,9 @@ export function AdminDashboard({
                         onClick={() =>
                           void handleToggleLmsStudentMenuVisibility(false)
                         }
-                        className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-amber-400/50 bg-amber-500/15 px-3.5 py-2 text-xs font-semibold text-amber-200 transition-colors hover:bg-amber-500/25 disabled:opacity-60 sm:w-auto whitespace-nowrap"
+                        className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-lg border border-amber-400/50 bg-amber-500/15 px-3.5 py-2 text-center text-xs font-semibold text-amber-200 transition-colors hover:bg-amber-500/25 disabled:opacity-60 sm:min-h-0 sm:w-auto sm:whitespace-nowrap"
                       >
-                        <EyeOff className="h-3.5 w-3.5" />
+                        <EyeOff className="h-3.5 w-3.5 shrink-0" />
                         <span>
                           {savingLmsVisibility
                             ? 'Menyimpan...'
@@ -12760,9 +13164,9 @@ export function AdminDashboard({
                         onClick={() =>
                           void handleToggleLmsStudentMenuVisibility(true)
                         }
-                        className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-bold text-slate-950 transition-colors hover:bg-emerald-400 disabled:opacity-60 sm:w-auto whitespace-nowrap"
+                        className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-lg bg-emerald-500 px-3.5 py-2 text-center text-xs font-bold text-slate-950 transition-colors hover:bg-emerald-400 disabled:opacity-60 sm:min-h-0 sm:w-auto sm:whitespace-nowrap"
                       >
-                        <Eye className="h-3.5 w-3.5" />
+                        <Eye className="h-3.5 w-3.5 shrink-0" />
                         <span>
                           {savingLmsVisibility
                             ? 'Menyimpan...'
@@ -14092,6 +14496,68 @@ export function AdminDashboard({
 
                         <button
                           type="button"
+                          disabled={
+                            filteredLmsStudents.length === 0 || exportingLmsPdf
+                          }
+                          onClick={async () => {
+                            setExportingLmsPdf(true);
+                            try {
+                              const filterParts: string[] = [];
+                              if (lmsStudentSearch.trim()) {
+                                filterParts.push(
+                                  `Pencarian: "${lmsStudentSearch.trim()}"`
+                                );
+                              }
+                              if (lmsColFilters.className !== 'ALL') {
+                                filterParts.push(
+                                  `Kolom Kelas: ${lmsColFilters.className}`
+                                );
+                              }
+                              if (lmsColFilters.student.trim()) {
+                                filterParts.push(
+                                  `Kolom Siswa: "${lmsColFilters.student.trim()}"`
+                                );
+                              }
+                              if (lmsColFilters.points.trim()) {
+                                filterParts.push(
+                                  `Poin: ${lmsColFilters.points.trim()}`
+                                );
+                              }
+                              await exportLmsResultsToPdf({
+                                settings,
+                                rows: filteredLmsStudents,
+                                lmsModules,
+                                classFilter: lmsClassFilter,
+                                pointsStatusFilter: lmsPointsStatusFilter,
+                                activeFilterNote:
+                                  filterParts.length > 0
+                                    ? filterParts.join(' · ')
+                                    : undefined,
+                              });
+                              setFeedbackBanner({
+                                type: 'success',
+                                text: `PDF A4 Rekap Poin LMS (${filteredLmsStudents.length} siswa · ${lmsClassFilter}) berhasil dibuat dan diunduh.`,
+                              });
+                            } catch {
+                              setFeedbackBanner({
+                                type: 'error',
+                                text: 'Gagal membuat file PDF A4 Rekap Poin LMS.',
+                              });
+                            } finally {
+                              setExportingLmsPdf(false);
+                            }
+                          }}
+                          title="Export Rekap Perolehan Poin LMS Siswa ke format PDF A4 siap cetak"
+                          className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap shrink-0 sm:py-1.5"
+                        >
+                          <FileText className="h-3.5 w-3.5" />
+                          <span>
+                            {exportingLmsPdf ? 'Membuat PDF...' : 'Export PDF A4'}
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
                           onClick={() => {
                             downloadLmsImportTemplate({
                               students,
@@ -14226,9 +14692,26 @@ export function AdminDashboard({
                                 >
                                   <div className="flex items-start justify-between gap-2.5">
                                     <div className="min-w-0 flex-1">
-                                      <p className="text-sm font-bold leading-snug text-slate-900">
-                                        {s.name}
-                                      </p>
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        <p className="text-sm font-bold leading-snug text-slate-900">
+                                          {s.name}
+                                        </p>
+                                        {(() => {
+                                          const pres = describeStudentPresence(
+                                            mergedOnlineStudents[s.id],
+                                            onlineStudentStats.nowMs
+                                          );
+                                          return pres.online ? (
+                                            <span
+                                              title={pres.detailText}
+                                              className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700"
+                                            >
+                                              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                                              <span>Online · {pres.activityLabel}</span>
+                                            </span>
+                                          ) : null;
+                                        })()}
+                                      </div>
                                       <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
                                         <span className="rounded bg-slate-100 px-1.5 py-0.5 font-semibold text-slate-700">
                                           {s.className}
@@ -14462,10 +14945,29 @@ export function AdminDashboard({
                                       }`}
                                     >
                                       <td className="py-2.5 pr-3 font-semibold text-slate-900">
-                                        {s.name}
-                                        <span className="ml-1.5 font-mono text-[10px] font-normal text-slate-400">
-                                          {s.nis}
-                                        </span>
+                                        {(() => {
+                                          const pres = describeStudentPresence(
+                                            mergedOnlineStudents[s.id],
+                                            onlineStudentStats.nowMs
+                                          );
+                                          return (
+                                            <div className="flex flex-wrap items-center gap-1.5">
+                                              <span>{s.name}</span>
+                                              <span className="font-mono text-[10px] font-normal text-slate-400">
+                                                {s.nis}
+                                              </span>
+                                              {pres.online && (
+                                                <span
+                                                  title={pres.detailText}
+                                                  className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[9px] font-bold text-emerald-700"
+                                                >
+                                                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                                                  <span>Online · {pres.activityLabel}</span>
+                                                </span>
+                                              )}
+                                            </div>
+                                          );
+                                        })()}
                                       </td>
                                       <td className="py-2.5 px-2 font-medium text-slate-600">
                                         {s.className}
@@ -14642,39 +15144,98 @@ export function AdminDashboard({
       {/* Participant Full Account Detail & Material Follow-up Modal */}
       {detailStudent && detailFutData && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/70 p-0 backdrop-blur-xs sm:items-center sm:p-4"
           role="dialog"
           aria-modal="true"
         >
-          <div className="max-h-[90vh] w-full max-w-4xl overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
-            <div className="flex flex-col gap-3 border-b border-slate-200 pb-4 sm:flex-row sm:items-start sm:justify-between">
-              <div className="flex items-center gap-4">
-                <div className="h-14 w-14 shrink-0 overflow-hidden rounded-xl border border-slate-200 bg-slate-100">
-                  {detailStudent.photoUrl ? (
-                    <CloudImage
-                      src={detailStudent.photoUrl}
-                      alt={detailStudent.name}
-                      referrerPolicy="no-referrer"
-                      className="h-full w-full object-cover"
-                    />
-                  ) : (
-                    <div className="flex h-full w-full items-center justify-center font-display text-sm font-bold text-slate-500">
-                      {detailStudent.name.slice(0, 2).toUpperCase()}
+          <div className="max-h-[92dvh] w-full max-w-4xl overflow-y-auto rounded-t-2xl border border-slate-200 bg-white p-4 shadow-2xl sm:max-h-[90vh] sm:rounded-2xl sm:p-6">
+            <div className="flex flex-col gap-3 border-b border-slate-200 pb-3.5 sm:flex-row sm:items-start sm:justify-between sm:pb-4">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex min-w-0 items-center gap-3 sm:gap-4">
+                  <div className="h-12 w-12 shrink-0 overflow-hidden rounded-xl border border-slate-200 bg-slate-100 sm:h-14 sm:w-14">
+                    {detailStudent.photoUrl ? (
+                      <CloudImage
+                        src={detailStudent.photoUrl}
+                        alt={detailStudent.name}
+                        referrerPolicy="no-referrer"
+                        className="h-full w-full object-cover"
+                      />
+                    ) : (
+                      <div className="flex h-full w-full items-center justify-center font-display text-sm font-bold text-slate-500">
+                        {detailStudent.name.slice(0, 2).toUpperCase()}
+                      </div>
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <p className="text-[11px] font-semibold text-emerald-700 sm:text-xs">
+                        Detail Akun Peserta &amp; Kelengkapan Materi PJOK
+                      </p>
+                      {(() => {
+                        const pres = describeStudentPresence(
+                          mergedOnlineStudents[detailStudent.id],
+                          onlineStudentStats.nowMs
+                        );
+                        return (
+                          <span
+                            className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-bold ${
+                              pres.online
+                                ? 'border-emerald-300 bg-emerald-100 text-emerald-800'
+                                : 'border-slate-200 bg-slate-100 text-slate-600'
+                            }`}
+                          >
+                            <span
+                              className={`h-1.5 w-1.5 rounded-full ${
+                                pres.online
+                                  ? 'bg-emerald-600 animate-pulse'
+                                  : 'bg-slate-400'
+                              }`}
+                            />
+                            <span>{pres.label}</span>
+                          </span>
+                        );
+                      })()}
                     </div>
-                  )}
+                    <h3 className="truncate font-display text-base font-bold text-slate-900 sm:text-xl">
+                      {detailStudent.name}
+                    </h3>
+                    <p className="mt-0.5 font-mono text-[11px] text-slate-500 tabular-nums sm:text-xs">
+                      NISN {detailStudent.nis} · {detailStudent.className} · OVR{' '}
+                      {detailFutData.futStats.ovr} ·{' '}
+                      {detailFutData.talent.primaryTrack}
+                    </p>
+                    <p
+                      className={`mt-0.5 text-[11px] font-medium ${
+                        describeStudentPresence(
+                          mergedOnlineStudents[detailStudent.id],
+                          onlineStudentStats.nowMs
+                        ).online
+                          ? 'text-emerald-700'
+                          : 'text-slate-400'
+                      }`}
+                    >
+                      Status Login:{' '}
+                      {
+                        describeStudentPresence(
+                          mergedOnlineStudents[detailStudent.id],
+                          onlineStudentStats.nowMs
+                        ).detailText
+                      }
+                    </p>
+                  </div>
                 </div>
-                <div>
-                  <p className="text-xs font-semibold text-emerald-700">
-                    Detail Akun Peserta & Kelengkapan Materi PJOK
-                  </p>
-                  <h3 className="font-display text-xl font-bold text-slate-900">
-                    {detailStudent.name}
-                  </h3>
-                  <p className="font-mono text-xs text-slate-500 tabular-nums">
-                    NISN {detailStudent.nis} · {detailStudent.className} · OVR{' '}
-                    {detailFutData.futStats.ovr} · {detailFutData.talent.primaryTrack}
-                  </p>
-                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDetailStudent(null);
+                    setInlineMatEditor(null);
+                  }}
+                  aria-label="Tutup detail akun peserta"
+                  className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 hover:text-slate-900 sm:hidden"
+                >
+                  <X className="h-5 w-5" />
+                </button>
               </div>
 
               <div className="flex items-center gap-2">
@@ -14685,7 +15246,7 @@ export function AdminDashboard({
                     setInlineMatEditor(null);
                   }}
                   aria-label="Pilih semester detail peserta"
-                  className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800"
+                  className="min-h-[40px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 sm:min-h-0 sm:w-auto sm:py-1.5"
                 >
                   {availableSemesters.map((sem) => (
                     <option key={sem} value={sem}>
@@ -14700,7 +15261,7 @@ export function AdminDashboard({
                     setInlineMatEditor(null);
                   }}
                   aria-label="Tutup detail akun peserta"
-                  className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                  className="hidden rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900 sm:inline-flex"
                 >
                   <X className="h-5 w-5" />
                 </button>
@@ -14708,36 +15269,36 @@ export function AdminDashboard({
             </div>
 
             {/* Detail Identitas Peserta */}
-            <div className="mt-4 grid grid-cols-2 gap-4 rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs sm:grid-cols-4">
-              <div>
+            <div className="mt-3.5 grid grid-cols-2 gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs sm:mt-4 sm:grid-cols-4 sm:gap-4 sm:p-4">
+              <div className="min-w-0">
                 <p className="text-[11px] text-slate-500">Orang Tua / Wali</p>
-                <p className="mt-0.5 font-semibold text-slate-900">
+                <p className="mt-0.5 truncate font-semibold text-slate-900">
                   {detailStudent.parentName}
                 </p>
-                <p className="font-mono text-[11px] text-slate-500">
+                <p className="truncate font-mono text-[11px] text-slate-500">
                   {detailStudent.parentWhatsapp}
                 </p>
               </div>
-              <div>
-                <p className="text-[11px] text-slate-500">Minat & Bakat</p>
-                <p className="mt-0.5 font-semibold text-slate-900">
+              <div className="min-w-0">
+                <p className="text-[11px] text-slate-500">Minat &amp; Bakat</p>
+                <p className="mt-0.5 truncate font-semibold text-slate-900">
                   {detailStudent.primarySportInterest}
                 </p>
-                <p className="text-[11px] text-slate-500">
+                <p className="truncate text-[11px] text-slate-500">
                   {detailStudent.nonAcademicActivity}
                 </p>
               </div>
-              <div>
-                <p className="text-[11px] text-slate-500">RFID & Kode QR</p>
-                <p className="mt-0.5 font-mono font-semibold text-slate-900">
+              <div className="min-w-0">
+                <p className="text-[11px] text-slate-500">RFID &amp; Kode QR</p>
+                <p className="mt-0.5 truncate font-mono font-semibold text-slate-900">
                   {detailStudent.rfidUid}
                 </p>
-                <p className="font-mono text-[11px] text-slate-500 truncate">
+                <p className="truncate font-mono text-[11px] text-slate-500">
                   {detailStudent.qrCodeValue || `SMPN2PJOK:${detailStudent.nis}`}
                 </p>
               </div>
-              <div>
-                <p className="text-[11px] text-slate-500">Kehadiran & KKM</p>
+              <div className="min-w-0">
+                <p className="text-[11px] text-slate-500">Kehadiran &amp; KKM</p>
                 <p className="mt-0.5 font-mono font-semibold text-slate-900 tabular-nums">
                   Hadir {detailFutData.futStats.attendanceRate}% · KKM{' '}
                   {resolveEffectiveKkm({
@@ -14747,7 +15308,7 @@ export function AdminDashboard({
                     classKkm,
                   })}
                 </p>
-                <p className="text-[11px] text-slate-500">
+                <p className="truncate text-[11px] text-slate-500">
                   {detailFutData.talent.recommendedBranch}
                 </p>
               </div>
@@ -14756,12 +15317,13 @@ export function AdminDashboard({
             {/* Inline Editor for Empty / Below-KKM Material */}
             {inlineMatEditor && (
               <form
+                ref={inlineMatEditorRef}
                 onSubmit={handleSaveInlineMaterialDetail}
-                className="mt-4 space-y-3 rounded-xl border border-emerald-200 bg-emerald-50/50 p-4"
+                className="mt-3.5 space-y-3 rounded-xl border border-emerald-300 bg-emerald-50/60 p-3.5 sm:mt-4 sm:border-emerald-200 sm:bg-emerald-50/50 sm:p-4"
               >
-                <div className="flex items-center justify-between">
-                  <p className="text-xs font-bold text-slate-900">
-                    Tambah / Perbarui Nilai & Keterangan: {inlineMatEditor.materialName}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs font-bold leading-snug text-slate-900">
+                    Edit Nilai: {inlineMatEditor.materialName}
                   </p>
                   <button
                     type="button"
@@ -14769,7 +15331,7 @@ export function AdminDashboard({
                       setInlineMatEditor(null);
                       setInlineEditorError(null);
                     }}
-                    className="text-[11px] font-semibold text-slate-500 hover:text-slate-900"
+                    className="min-h-[34px] rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-100 hover:text-slate-900 sm:min-h-0 sm:border-0 sm:bg-transparent sm:p-0"
                   >
                     Tutup Form
                   </button>
@@ -14781,13 +15343,14 @@ export function AdminDashboard({
                   </div>
                 )}
 
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-700">
-                      Nilai Praktik (kosongkan jika belum ada)
+                      Nilai Praktik
                     </label>
                     <input
                       type="number"
+                      inputMode="numeric"
                       min={0}
                       max={100}
                       value={inlineMatEditor.praktikScore}
@@ -14812,15 +15375,16 @@ export function AdminDashboard({
                         });
                       }}
                       placeholder="Kosong"
-                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900"
+                      className="mt-1 min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-slate-900 focus:border-emerald-600 focus:outline-none sm:min-h-0 sm:py-1.5 sm:text-xs"
                     />
                   </div>
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-700">
-                      Nilai Pengetahuan (kosongkan jika belum ada)
+                      Nilai Pengetahuan
                     </label>
                     <input
                       type="number"
+                      inputMode="numeric"
                       min={0}
                       max={100}
                       value={inlineMatEditor.pengetahuanScore}
@@ -14845,7 +15409,7 @@ export function AdminDashboard({
                         });
                       }}
                       placeholder="Kosong"
-                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900"
+                      className="mt-1 min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-slate-900 focus:border-emerald-600 focus:outline-none sm:min-h-0 sm:py-1.5 sm:text-xs"
                     />
                   </div>
                 </div>
@@ -14915,7 +15479,7 @@ export function AdminDashboard({
                       )
                     }
                     placeholder="Otomatis terisi saat nilai diinput atau ketik catatan..."
-                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900"
+                    className="mt-1 min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none sm:min-h-0 sm:py-1.5 sm:text-xs"
                   />
                 </div>
 
@@ -14932,14 +15496,14 @@ export function AdminDashboard({
                       )
                     }
                     placeholder="Contoh: Lakukan tes praktik ulang atau kumpulkan tugas portofolio paling lambat Jumat."
-                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900"
+                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none sm:py-1.5 sm:text-xs"
                   />
                 </div>
 
                 <button
                   type="submit"
                   disabled={savingInlineDetail}
-                  className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+                  className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60 sm:min-h-0 sm:w-auto sm:py-2"
                 >
                   <Save className="h-3.5 w-3.5" />
                   <span>
@@ -14952,7 +15516,7 @@ export function AdminDashboard({
             )}
 
             {/* Complete Material Matrix for This Student */}
-            <div className="mt-5 overflow-x-auto">
+            <div className="mt-4 sm:mt-5">
               {(() => {
                 const detailRows = detailMaterialList.map((mat) => {
                   const g = grades.find(
@@ -15090,82 +15654,54 @@ export function AdminDashboard({
                   detailMatColFilters.status !== 'ALL' ||
                   detailMatColFilters.note.trim() !== '';
 
+                const openInlineEditor = (row: (typeof detailRows)[number]) => {
+                  const effectiveK =
+                    row.k ??
+                    unifiedPengetahuanByStudentSem.get(
+                      `${detailStudent.id}::${detailSemester}`
+                    ) ??
+                    null;
+                  setInlineEditorError(null);
+                  setInlineMatEditor({
+                    materialCode: row.mat.code,
+                    materialName: row.mat.name,
+                    praktikScore: row.p !== null ? String(row.p) : '',
+                    pengetahuanScore:
+                      effectiveK !== null ? String(effectiveK) : '',
+                    teacherNote:
+                      row.g?.teacherNote ||
+                      (row.isEmpty || row.isPartial
+                        ? 'Silakan minta nilai dengan praktik atau tugas.'
+                        : ''),
+                    remedialDetail: row.g?.remedialDetail || '',
+                  });
+                  window.requestAnimationFrame(() => {
+                    inlineMatEditorRef.current?.scrollIntoView({
+                      behavior: 'smooth',
+                      block: 'nearest',
+                    });
+                  });
+                };
+
                 return (
-                  <table className="w-full text-left text-xs">
-                    <thead>
-                      <tr className="border-b border-slate-200 font-semibold text-slate-500">
-                        <th className="py-2.5 pr-3">Materi Inti PJOK</th>
-                        <th className="py-2.5 px-2 text-right">Praktik</th>
-                        <th className="py-2.5 px-2 text-right">Pengetahuan</th>
-                        <th className="py-2.5 px-2 text-right">Rata2</th>
-                        <th className="py-2.5 px-2">Status</th>
-                        <th className="py-2.5 px-2">
-                          Keterangan / Detail Guru
-                        </th>
-                        <th className="py-2.5 pl-2 text-right">Aksi</th>
-                      </tr>
-                      <tr className="border-b border-slate-200 bg-slate-50/90">
-                        <th className="py-1.5 pr-3">
-                          <input
-                            type="text"
-                            value={detailMatColFilters.material}
-                            onChange={(e) =>
-                              setDetailMatColFilters((p) => ({
-                                ...p,
-                                material: e.target.value,
-                              }))
-                            }
-                            placeholder="Cari materi..."
-                            aria-label="Filter kolom materi detail siswa"
-                            className="w-full min-w-[110px] rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-normal text-slate-800 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
-                          />
-                        </th>
-                        <th className="py-1.5 px-2">
-                          <input
-                            type="text"
-                            value={detailMatColFilters.praktik}
-                            onChange={(e) =>
-                              setDetailMatColFilters((p) => ({
-                                ...p,
-                                praktik: e.target.value,
-                              }))
-                            }
-                            placeholder="<75 / kosong"
-                            aria-label="Filter kolom praktik detail siswa"
-                            className="w-20 rounded border border-slate-300 bg-white px-1.5 py-1 text-right font-mono text-[11px] font-normal text-slate-800 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
-                          />
-                        </th>
-                        <th className="py-1.5 px-2">
-                          <input
-                            type="text"
-                            value={detailMatColFilters.pengetahuan}
-                            onChange={(e) =>
-                              setDetailMatColFilters((p) => ({
-                                ...p,
-                                pengetahuan: e.target.value,
-                              }))
-                            }
-                            placeholder="<75 / kosong"
-                            aria-label="Filter kolom pengetahuan detail siswa"
-                            className="w-20 rounded border border-slate-300 bg-white px-1.5 py-1 text-right font-mono text-[11px] font-normal text-slate-800 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
-                          />
-                        </th>
-                        <th className="py-1.5 px-2">
-                          <input
-                            type="text"
-                            value={detailMatColFilters.avg}
-                            onChange={(e) =>
-                              setDetailMatColFilters((p) => ({
-                                ...p,
-                                avg: e.target.value,
-                              }))
-                            }
-                            placeholder=">=80"
-                            aria-label="Filter kolom rata-rata detail siswa"
-                            className="w-16 rounded border border-slate-300 bg-white px-1.5 py-1 text-right font-mono text-[11px] font-normal text-slate-800 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
-                          />
-                        </th>
-                        <th className="py-1.5 px-2">
+                  <>
+                    {/* Mobile Compact Filter & Card Stack (< md) */}
+                    <div className="space-y-3 md:hidden">
+                      <div className="grid grid-cols-1 gap-2 rounded-xl border border-slate-200 bg-slate-50 p-2.5">
+                        <input
+                          type="text"
+                          value={detailMatColFilters.material}
+                          onChange={(e) =>
+                            setDetailMatColFilters((p) => ({
+                              ...p,
+                              material: e.target.value,
+                            }))
+                          }
+                          placeholder="Cari materi inti PJOK..."
+                          aria-label="Cari materi pada detail akun HP"
+                          className="min-h-[40px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-800 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
+                        />
+                        <div className="flex items-center gap-2">
                           <select
                             value={detailMatColFilters.status}
                             onChange={(e) =>
@@ -15179,32 +15715,15 @@ export function AdminDashboard({
                                   | 'TUNTAS',
                               }))
                             }
-                            aria-label="Filter kolom status detail siswa"
-                            className="w-full min-w-[96px] rounded border border-slate-300 bg-white px-1.5 py-1 text-[11px] font-normal text-slate-800 focus:border-emerald-600 focus:outline-none"
+                            aria-label="Filter status materi pada detail akun HP"
+                            className="min-h-[40px] flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-medium text-slate-800 focus:border-emerald-600 focus:outline-none"
                           >
-                            <option value="ALL">Semua</option>
+                            <option value="ALL">Status: Semua Materi</option>
                             <option value="TUNTAS">Tuntas</option>
                             <option value="BELOW_KKM">Di Bawah KKM</option>
                             <option value="PARTIAL">Belum Lengkap</option>
                             <option value="EMPTY">Nilai Kosong</option>
                           </select>
-                        </th>
-                        <th className="py-1.5 px-2">
-                          <input
-                            type="text"
-                            value={detailMatColFilters.note}
-                            onChange={(e) =>
-                              setDetailMatColFilters((p) => ({
-                                ...p,
-                                note: e.target.value,
-                              }))
-                            }
-                            placeholder="Cari keterangan..."
-                            aria-label="Filter kolom keterangan detail siswa"
-                            className="w-full min-w-[120px] rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-normal text-slate-800 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
-                          />
-                        </th>
-                        <th className="py-1.5 pl-2 text-right">
                           {hasDetailColFilter && (
                             <button
                               type="button"
@@ -15218,181 +15737,471 @@ export function AdminDashboard({
                                   note: '',
                                 })
                               }
-                              className="rounded border border-slate-300 bg-white px-2 py-1 text-[10px] font-semibold text-slate-600 hover:bg-slate-100"
+                              className="min-h-[40px] shrink-0 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-100"
                             >
                               Reset
                             </button>
                           )}
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {filteredDetailRows.length === 0 ? (
-                        <tr>
-                          <td
-                            colSpan={7}
-                            className="py-8 text-center text-xs text-slate-500"
-                          >
-                            Tidak ada materi yang sesuai dengan filter kolom saat ini.
-                          </td>
-                        </tr>
-                      ) : (
-                        filteredDetailRows.map((row) => {
-                          const {
-                            mat,
-                            g,
-                            p,
-                            k,
-                            avg,
-                            isEmpty,
-                            isPartial,
-                            pBelow,
-                            kBelow,
-                            avgBelow,
-                            isBelow,
-                            displayNote,
-                            unifiedKDesc,
-                            praktikDesc,
-                          } = row;
+                        </div>
+                      </div>
 
-                          return (
-                            <tr
-                              key={mat.code}
-                              className={
-                                isBelow
-                                  ? 'bg-red-50/45'
-                                  : isEmpty || isPartial
-                                    ? 'bg-amber-50/35'
-                                    : ''
-                              }
-                            >
-                              <td className="py-2.5 pr-3 font-semibold text-slate-900">
-                                {mat.name}
-                              </td>
-                              <td
-                                className={`py-2.5 px-2 text-right font-mono tabular-nums ${
-                                  p === null
-                                    ? 'italic text-slate-400'
-                                    : pBelow
-                                      ? 'font-bold text-red-600'
-                                      : 'font-semibold text-emerald-700'
+                      {filteredDetailRows.length === 0 ? (
+                        <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 px-4 py-8 text-center text-xs text-slate-500">
+                          Tidak ada materi yang sesuai dengan filter saat ini.
+                        </div>
+                      ) : (
+                        <div className="space-y-2.5">
+                          {filteredDetailRows.map((row) => {
+                            const {
+                              mat,
+                              g,
+                              p,
+                              k,
+                              avg,
+                              isEmpty,
+                              isPartial,
+                              pBelow,
+                              kBelow,
+                              avgBelow,
+                              isBelow,
+                              displayNote,
+                              unifiedKDesc,
+                              praktikDesc,
+                            } = row;
+                            const isEditingThis =
+                              inlineMatEditor?.materialCode === mat.code;
+
+                            return (
+                              <div
+                                key={mat.code}
+                                className={`rounded-xl border p-3.5 transition-colors ${
+                                  isEditingThis
+                                    ? 'border-emerald-500 bg-emerald-50/40 ring-1 ring-emerald-500'
+                                    : isBelow
+                                      ? 'border-red-200 bg-red-50/45'
+                                      : isEmpty || isPartial
+                                        ? 'border-amber-200 bg-amber-50/35'
+                                        : 'border-slate-200 bg-white'
                                 }`}
                               >
-                                {p !== null ? p : 'Kosong'}
-                              </td>
-                              <td
-                                className={`py-2.5 px-2 text-right font-mono tabular-nums ${
-                                  k === null
-                                    ? 'italic text-slate-400'
-                                    : kBelow
-                                      ? 'font-bold text-red-600'
-                                      : 'font-semibold text-slate-900'
-                                }`}
-                              >
-                                {k !== null ? k : 'Kosong'}
-                              </td>
-                              <td
-                                className={`py-2.5 px-2 text-right font-mono font-bold tabular-nums ${
-                                  avg === null
-                                    ? 'italic text-slate-400'
-                                    : avgBelow
-                                      ? 'text-red-600'
-                                      : 'text-emerald-700'
-                                }`}
-                              >
-                                {avg !== null ? avg : '-'}
-                              </td>
-                              <td className="py-2.5 px-2 font-semibold">
-                                {isBelow ? (
-                                  <span className="font-bold text-red-600">
-                                    Di Bawah KKM
-                                  </span>
-                                ) : isEmpty ? (
-                                  <span className="text-amber-700">
-                                    Nilai Kosong
-                                  </span>
-                                ) : isPartial ? (
-                                  <span className="text-amber-700">
-                                    Belum Lengkap
-                                  </span>
-                                ) : (
-                                  <span className="text-emerald-700">
-                                    Tuntas
-                                  </span>
-                                )}
-                              </td>
-                              <td className="py-2.5 px-2 text-slate-600 space-y-0.5">
-                                {p !== null && (
-                                  <p className="text-[11px] text-emerald-800">
-                                    <span className="font-semibold">
-                                      Praktik:
-                                    </span>{' '}
-                                    {praktikDesc}
+                                <div className="flex items-start justify-between gap-2">
+                                  <p className="text-sm font-bold leading-snug text-slate-900">
+                                    {mat.name}
                                   </p>
-                                )}
-                                {unifiedKDesc && (
-                                  <p className="text-[11px] text-slate-700">
-                                    <span className="font-semibold">
-                                      Pengetahuan:
-                                    </span>{' '}
-                                    {unifiedKDesc}
-                                  </p>
-                                )}
-                                {(!isAutoGeneratedGradeDescription(
-                                  displayNote
-                                ) ||
-                                  (p === null && k === null)) && (
-                                  <p
-                                    className={
-                                      isBelow ? 'text-red-700 font-medium' : ''
-                                    }
-                                  >
-                                    {displayNote}
-                                  </p>
-                                )}
-                                {g?.remedialDetail && (
-                                  <p className="mt-0.5 text-[11px] font-semibold text-slate-800">
-                                    Detail: {g.remedialDetail}
-                                  </p>
-                                )}
-                              </td>
-                              <td className="py-2.5 pl-2 text-right">
+                                  <span className="shrink-0 rounded-md px-2 py-0.5 text-[11px] font-semibold">
+                                    {isBelow ? (
+                                      <span className="font-bold text-red-600">
+                                        Di Bawah KKM
+                                      </span>
+                                    ) : isEmpty ? (
+                                      <span className="text-amber-700">
+                                        Nilai Kosong
+                                      </span>
+                                    ) : isPartial ? (
+                                      <span className="text-amber-700">
+                                        Belum Lengkap
+                                      </span>
+                                    ) : (
+                                      <span className="text-emerald-700">
+                                        Tuntas
+                                      </span>
+                                    )}
+                                  </span>
+                                </div>
+
+                                <div className="mt-2.5 grid grid-cols-3 gap-2 rounded-lg border border-slate-200/80 bg-slate-50/70 p-2 text-center">
+                                  <div>
+                                    <p className="text-[10px] font-medium text-slate-500">
+                                      Praktik
+                                    </p>
+                                    <p
+                                      className={`mt-0.5 font-mono text-sm tabular-nums ${
+                                        p === null
+                                          ? 'text-xs italic text-slate-400'
+                                          : pBelow
+                                            ? 'font-bold text-red-600'
+                                            : 'font-bold text-emerald-700'
+                                      }`}
+                                    >
+                                      {p !== null ? p : 'Kosong'}
+                                    </p>
+                                  </div>
+                                  <div className="border-x border-slate-200">
+                                    <p className="text-[10px] font-medium text-slate-500">
+                                      Pengetahuan
+                                    </p>
+                                    <p
+                                      className={`mt-0.5 font-mono text-sm tabular-nums ${
+                                        k === null
+                                          ? 'text-xs italic text-slate-400'
+                                          : kBelow
+                                            ? 'font-bold text-red-600'
+                                            : 'font-bold text-slate-900'
+                                      }`}
+                                    >
+                                      {k !== null ? k : 'Kosong'}
+                                    </p>
+                                  </div>
+                                  <div>
+                                    <p className="text-[10px] font-medium text-slate-500">
+                                      Rata2
+                                    </p>
+                                    <p
+                                      className={`mt-0.5 font-mono text-sm font-bold tabular-nums ${
+                                        avg === null
+                                          ? 'text-xs italic text-slate-400'
+                                          : avgBelow
+                                            ? 'text-red-600'
+                                            : 'text-emerald-700'
+                                      }`}
+                                    >
+                                      {avg !== null ? avg : '-'}
+                                    </p>
+                                  </div>
+                                </div>
+
+                                <div className="mt-2.5 space-y-1 text-[11px] leading-relaxed text-slate-600">
+                                  {p !== null && (
+                                    <p className="text-emerald-800">
+                                      <span className="font-semibold">
+                                        Praktik:
+                                      </span>{' '}
+                                      {praktikDesc}
+                                    </p>
+                                  )}
+                                  {unifiedKDesc && (
+                                    <p className="text-slate-700">
+                                      <span className="font-semibold">
+                                        Pengetahuan:
+                                      </span>{' '}
+                                      {unifiedKDesc}
+                                    </p>
+                                  )}
+                                  {(!isAutoGeneratedGradeDescription(
+                                    displayNote
+                                  ) ||
+                                    (p === null && k === null)) && (
+                                    <p
+                                      className={
+                                        isBelow
+                                          ? 'font-medium text-red-700'
+                                          : ''
+                                      }
+                                    >
+                                      {displayNote}
+                                    </p>
+                                  )}
+                                  {g?.remedialDetail && (
+                                    <p className="font-semibold text-slate-800">
+                                      Detail: {g.remedialDetail}
+                                    </p>
+                                  )}
+                                </div>
+
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    const effectiveK =
-                                      k ??
-                                      unifiedPengetahuanByStudentSem.get(
-                                        `${detailStudent.id}::${detailSemester}`
-                                      ) ??
-                                      null;
-                                    setInlineMatEditor({
-                                      materialCode: mat.code,
-                                      materialName: mat.name,
-                                      praktikScore: p !== null ? String(p) : '',
-                                      pengetahuanScore:
-                                        effectiveK !== null
-                                          ? String(effectiveK)
-                                          : '',
-                                      teacherNote:
-                                        g?.teacherNote ||
-                                        (isEmpty || isPartial
-                                          ? 'Silakan minta nilai dengan praktik atau tugas.'
-                                          : ''),
-                                      remedialDetail: g?.remedialDetail || '',
-                                    });
-                                  }}
-                                  className="rounded-lg border border-slate-300 px-2.5 py-1 text-[11px] font-semibold text-slate-800 hover:bg-slate-100 whitespace-nowrap"
+                                  onClick={() => openInlineEditor(row)}
+                                  className={`mt-3 flex min-h-[42px] w-full items-center justify-center rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
+                                    isEditingThis
+                                      ? 'border-emerald-600 bg-emerald-600 text-white'
+                                      : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-100'
+                                  }`}
                                 >
-                                  Edit / Detail
+                                  {isEditingThis
+                                    ? 'Sedang Diedit (Lihat Form Di Atas)'
+                                    : 'Edit / Detail Nilai'}
                                 </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Desktop & Tablet Table View (md+) */}
+                    <div className="hidden overflow-x-auto md:block">
+                      <table className="w-full text-left text-xs">
+                        <thead>
+                          <tr className="border-b border-slate-200 font-semibold text-slate-500">
+                            <th className="py-2.5 pr-3">Materi Inti PJOK</th>
+                            <th className="py-2.5 px-2 text-right">Praktik</th>
+                            <th className="py-2.5 px-2 text-right">Pengetahuan</th>
+                            <th className="py-2.5 px-2 text-right">Rata2</th>
+                            <th className="py-2.5 px-2">Status</th>
+                            <th className="py-2.5 px-2">
+                              Keterangan / Detail Guru
+                            </th>
+                            <th className="py-2.5 pl-2 text-right">Aksi</th>
+                          </tr>
+                          <tr className="border-b border-slate-200 bg-slate-50/90">
+                            <th className="py-1.5 pr-3">
+                              <input
+                                type="text"
+                                value={detailMatColFilters.material}
+                                onChange={(e) =>
+                                  setDetailMatColFilters((p) => ({
+                                    ...p,
+                                    material: e.target.value,
+                                  }))
+                                }
+                                placeholder="Cari materi..."
+                                aria-label="Filter kolom materi detail siswa"
+                                className="w-full min-w-[110px] rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-normal text-slate-800 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
+                              />
+                            </th>
+                            <th className="py-1.5 px-2">
+                              <input
+                                type="text"
+                                value={detailMatColFilters.praktik}
+                                onChange={(e) =>
+                                  setDetailMatColFilters((p) => ({
+                                    ...p,
+                                    praktik: e.target.value,
+                                  }))
+                                }
+                                placeholder="<75 / kosong"
+                                aria-label="Filter kolom praktik detail siswa"
+                                className="w-20 rounded border border-slate-300 bg-white px-1.5 py-1 text-right font-mono text-[11px] font-normal text-slate-800 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
+                              />
+                            </th>
+                            <th className="py-1.5 px-2">
+                              <input
+                                type="text"
+                                value={detailMatColFilters.pengetahuan}
+                                onChange={(e) =>
+                                  setDetailMatColFilters((p) => ({
+                                    ...p,
+                                    pengetahuan: e.target.value,
+                                  }))
+                                }
+                                placeholder="<75 / kosong"
+                                aria-label="Filter kolom pengetahuan detail siswa"
+                                className="w-20 rounded border border-slate-300 bg-white px-1.5 py-1 text-right font-mono text-[11px] font-normal text-slate-800 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
+                              />
+                            </th>
+                            <th className="py-1.5 px-2">
+                              <input
+                                type="text"
+                                value={detailMatColFilters.avg}
+                                onChange={(e) =>
+                                  setDetailMatColFilters((p) => ({
+                                    ...p,
+                                    avg: e.target.value,
+                                  }))
+                                }
+                                placeholder=">=80"
+                                aria-label="Filter kolom rata-rata detail siswa"
+                                className="w-16 rounded border border-slate-300 bg-white px-1.5 py-1 text-right font-mono text-[11px] font-normal text-slate-800 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
+                              />
+                            </th>
+                            <th className="py-1.5 px-2">
+                              <select
+                                value={detailMatColFilters.status}
+                                onChange={(e) =>
+                                  setDetailMatColFilters((p) => ({
+                                    ...p,
+                                    status: e.target.value as
+                                      | 'ALL'
+                                      | 'BELOW_KKM'
+                                      | 'EMPTY'
+                                      | 'PARTIAL'
+                                      | 'TUNTAS',
+                                  }))
+                                }
+                                aria-label="Filter kolom status detail siswa"
+                                className="w-full min-w-[96px] rounded border border-slate-300 bg-white px-1.5 py-1 text-[11px] font-normal text-slate-800 focus:border-emerald-600 focus:outline-none"
+                              >
+                                <option value="ALL">Semua</option>
+                                <option value="TUNTAS">Tuntas</option>
+                                <option value="BELOW_KKM">Di Bawah KKM</option>
+                                <option value="PARTIAL">Belum Lengkap</option>
+                                <option value="EMPTY">Nilai Kosong</option>
+                              </select>
+                            </th>
+                            <th className="py-1.5 px-2">
+                              <input
+                                type="text"
+                                value={detailMatColFilters.note}
+                                onChange={(e) =>
+                                  setDetailMatColFilters((p) => ({
+                                    ...p,
+                                    note: e.target.value,
+                                  }))
+                                }
+                                placeholder="Cari keterangan..."
+                                aria-label="Filter kolom keterangan detail siswa"
+                                className="w-full min-w-[120px] rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-normal text-slate-800 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
+                              />
+                            </th>
+                            <th className="py-1.5 pl-2 text-right">
+                              {hasDetailColFilter && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setDetailMatColFilters({
+                                      material: '',
+                                      praktik: '',
+                                      pengetahuan: '',
+                                      avg: '',
+                                      status: 'ALL',
+                                      note: '',
+                                    })
+                                  }
+                                  className="rounded border border-slate-300 bg-white px-2 py-1 text-[10px] font-semibold text-slate-600 hover:bg-slate-100"
+                                >
+                                  Reset
+                                </button>
+                              )}
+                            </th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {filteredDetailRows.length === 0 ? (
+                            <tr>
+                              <td
+                                colSpan={7}
+                                className="py-8 text-center text-xs text-slate-500"
+                              >
+                                Tidak ada materi yang sesuai dengan filter kolom saat ini.
                               </td>
                             </tr>
-                          );
-                        })
-                      )}
-                    </tbody>
-                  </table>
+                          ) : (
+                            filteredDetailRows.map((row) => {
+                              const {
+                                mat,
+                                g,
+                                p,
+                                k,
+                                avg,
+                                isEmpty,
+                                isPartial,
+                                pBelow,
+                                kBelow,
+                                avgBelow,
+                                isBelow,
+                                displayNote,
+                                unifiedKDesc,
+                                praktikDesc,
+                              } = row;
+
+                              return (
+                                <tr
+                                  key={mat.code}
+                                  className={
+                                    isBelow
+                                      ? 'bg-red-50/45'
+                                      : isEmpty || isPartial
+                                        ? 'bg-amber-50/35'
+                                        : ''
+                                  }
+                                >
+                                  <td className="py-2.5 pr-3 font-semibold text-slate-900">
+                                    {mat.name}
+                                  </td>
+                                  <td
+                                    className={`py-2.5 px-2 text-right font-mono tabular-nums ${
+                                      p === null
+                                        ? 'italic text-slate-400'
+                                        : pBelow
+                                          ? 'font-bold text-red-600'
+                                          : 'font-semibold text-emerald-700'
+                                    }`}
+                                  >
+                                    {p !== null ? p : 'Kosong'}
+                                  </td>
+                                  <td
+                                    className={`py-2.5 px-2 text-right font-mono tabular-nums ${
+                                      k === null
+                                        ? 'italic text-slate-400'
+                                        : kBelow
+                                          ? 'font-bold text-red-600'
+                                          : 'font-semibold text-slate-900'
+                                    }`}
+                                  >
+                                    {k !== null ? k : 'Kosong'}
+                                  </td>
+                                  <td
+                                    className={`py-2.5 px-2 text-right font-mono font-bold tabular-nums ${
+                                      avg === null
+                                        ? 'italic text-slate-400'
+                                        : avgBelow
+                                          ? 'text-red-600'
+                                          : 'text-emerald-700'
+                                    }`}
+                                  >
+                                    {avg !== null ? avg : '-'}
+                                  </td>
+                                  <td className="py-2.5 px-2 font-semibold">
+                                    {isBelow ? (
+                                      <span className="font-bold text-red-600">
+                                        Di Bawah KKM
+                                      </span>
+                                    ) : isEmpty ? (
+                                      <span className="text-amber-700">
+                                        Nilai Kosong
+                                      </span>
+                                    ) : isPartial ? (
+                                      <span className="text-amber-700">
+                                        Belum Lengkap
+                                      </span>
+                                    ) : (
+                                      <span className="text-emerald-700">
+                                        Tuntas
+                                      </span>
+                                    )}
+                                  </td>
+                                  <td className="py-2.5 px-2 text-slate-600 space-y-0.5">
+                                    {p !== null && (
+                                      <p className="text-[11px] text-emerald-800">
+                                        <span className="font-semibold">
+                                          Praktik:
+                                        </span>{' '}
+                                        {praktikDesc}
+                                      </p>
+                                    )}
+                                    {unifiedKDesc && (
+                                      <p className="text-[11px] text-slate-700">
+                                        <span className="font-semibold">
+                                          Pengetahuan:
+                                        </span>{' '}
+                                        {unifiedKDesc}
+                                      </p>
+                                    )}
+                                    {(!isAutoGeneratedGradeDescription(
+                                      displayNote
+                                    ) ||
+                                      (p === null && k === null)) && (
+                                      <p
+                                        className={
+                                          isBelow ? 'text-red-700 font-medium' : ''
+                                        }
+                                      >
+                                        {displayNote}
+                                      </p>
+                                    )}
+                                    {g?.remedialDetail && (
+                                      <p className="mt-0.5 text-[11px] font-semibold text-slate-800">
+                                        Detail: {g.remedialDetail}
+                                      </p>
+                                    )}
+                                  </td>
+                                  <td className="py-2.5 pl-2 text-right">
+                                    <button
+                                      type="button"
+                                      onClick={() => openInlineEditor(row)}
+                                      className="rounded-lg border border-slate-300 px-2.5 py-1 text-[11px] font-semibold text-slate-800 hover:bg-slate-100 whitespace-nowrap"
+                                    >
+                                      Edit / Detail
+                                    </button>
+                                  </td>
+                                </tr>
+                              );
+                            })
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
                 );
               })()}
             </div>

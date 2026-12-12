@@ -44,6 +44,7 @@ import {
   syncLmsModulesToCloud,
   syncStudentLmsProgressDeltaToCloud,
   syncStudentsDeltaToCloud,
+  updateStudentPresenceInCloud,
 } from './lib/cloudStore.ts';
 import { auth } from './lib/firebase.ts';
 import type {
@@ -600,6 +601,12 @@ export default function App() {
     sessionStorage.setItem('pjok_student_nis', nis);
     setToken(newToken);
     setRole('student');
+    void updateStudentPresenceInCloud({
+      nis,
+      isOnline: true,
+      activity: 'Portal',
+      markLogin: true,
+    });
   }
 
   const handleApplyGradeMutations = useCallback(
@@ -887,6 +894,31 @@ export default function App() {
   }
 
   function handleLogout() {
+    const prevRole = role;
+    const prevToken = token;
+    const prevNis = sessionStorage.getItem('pjok_student_nis') || '';
+    if (prevRole === 'student') {
+      if (prevToken && !prevToken.startsWith('cloud-student:')) {
+        void fetch('/api/student/logout', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${prevToken}`,
+          },
+          body: JSON.stringify({ token: prevToken }),
+          keepalive: true,
+        }).catch(() => {
+          // ignore network errors on logout
+        });
+      }
+      if (prevNis) {
+        void updateStudentPresenceInCloud({
+          nis: prevNis,
+          isOnline: false,
+          markLogout: true,
+        });
+      }
+    }
     sessionStorage.removeItem('pjok_role');
     sessionStorage.removeItem('pjok_token');
     sessionStorage.removeItem('pjok_student_nis');

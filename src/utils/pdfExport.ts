@@ -1,10 +1,14 @@
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
+import { resolveCloudMediaUrl } from '../components/CloudImage.tsx';
 import type {
   AdminStudentSummary,
   AttendanceRecord,
   GradeRecord,
+  LmsModule,
+  MaterialDefinition,
   SchoolSettings,
+  StudentLmsSummary,
 } from '../types.ts';
 import {
   formatKkmSummaryLabel,
@@ -15,6 +19,1185 @@ import {
   getPraktikDescription,
   resolveUnifiedPengetahuanScore,
 } from './gradeDescription.ts';
+
+interface PdfKpiCard {
+  label: string;
+  value: string;
+  sublabel?: string;
+  accent: 'slate' | 'emerald' | 'amber' | 'rose';
+}
+
+interface PdfMetadataLine {
+  label: string;
+  value: string;
+}
+
+const ACCENT_PALETTE: Record<
+  PdfKpiCard['accent'],
+  { bar: [number, number, number]; bg: [number, number, number]; value: [number, number, number] }
+> = {
+  slate: {
+    bar: [51, 65, 85],
+    bg: [248, 250, 252],
+    value: [15, 23, 42],
+  },
+  emerald: {
+    bar: [5, 150, 105],
+    bg: [236, 253, 245],
+    value: [4, 120, 87],
+  },
+  amber: {
+    bar: [217, 119, 6],
+    bg: [255, 251, 235],
+    value: [180, 83, 9],
+  },
+  rose: {
+    bar: [225, 29, 72],
+    bg: [255, 241, 242],
+    value: [190, 18, 60],
+  },
+};
+
+function sanitizePdfText(value: string | undefined | null): string {
+  return String(value ?? '')
+    .replace(/[\u2013\u2014]/g, '-')
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/\u00B7/g, ' | ')
+    .trim();
+}
+
+function fitTextToWidth(doc: jsPDF, text: string, maxWidth: number): string {
+  const clean = sanitizePdfText(text);
+  if (!clean || doc.getTextWidth(clean) <= maxWidth) return clean;
+  let out = clean;
+  while (out.length > 3 && doc.getTextWidth(`${out}...`) > maxWidth) {
+    out = out.slice(0, -1);
+  }
+  return `${out}...`;
+}
+
+async function loadLogoPngDataUrl(rawUrl?: string): Promise<string | null> {
+  if (!rawUrl || typeof document === 'undefined') return null;
+  try {
+    const resolved = await resolveCloudMediaUrl(rawUrl);
+    if (!resolved) return null;
+
+    return await new Promise<string | null>((resolve) => {
+      const img = new Image();
+      if (!resolved.startsWith('data:')) {
+        img.crossOrigin = 'anonymous';
+      }
+      const timer = window.setTimeout(() => resolve(null), 2500);
+
+      img.onload = () => {
+        window.clearTimeout(timer);
+        try {
+          const size = 160;
+          const canvas = document.createElement('canvas');
+          canvas.width = size;
+          canvas.height = size;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            resolve(null);
+            return;
+          }
+          ctx.clearRect(0, 0, size, size);
+          const scale = Math.min(size / img.naturalWidth, size / img.naturalHeight);
+          const drawW = img.naturalWidth * scale;
+          const drawH = img.naturalHeight * scale;
+          ctx.drawImage(img, (size - drawW) / 2, (size - drawH) / 2, drawW, drawH);
+          resolve(canvas.toDataURL('image/png'));
+        } catch {
+          resolve(null);
+        }
+      };
+
+      img.onerror = () => {
+        window.clearTimeout(timer);
+        resolve(null);
+      };
+
+      img.src = resolved;
+    });
+  } catch {
+    return null;
+  }
+}
+
+function drawContinuationHeader(params: {
+  doc: jsPDF;
+  schoolName: string;
+  reportTitle: string;
+  rightMeta: string;
+}) {
+  const { doc, schoolName, reportTitle, rightMeta } = params;
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const marginX = 12;
+
+  doc.setFillColor(248, 250, 252);
+  doc.rect(0, 0, pageWidth, 16.5, 'F');
+  doc.setDrawColor(5, 150, 105);
+  doc.setLineWidth(0.6);
+  doc.line(marginX, 16.5, pageWidth - marginX, 16.5);
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.5);
+  doc.setTextColor(15, 23, 42);
+  const leftText = fitTextToWidth(
+    doc,
+    `${schoolName.toUpperCase()} | ${reportTitle}`,
+    pageWidth - marginX * 2 - 62
+  );
+  doc.text(leftText, marginX, 10.5);
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8);
+  doc.setTextColor(5, 150, 105);
+  doc.text(
+    fitTextToWidth(doc, rightMeta, 60),
+    pageWidth - marginX,
+    10.5,
+    { align: 'right' }
+  );
+}
+
+function drawExecutiveFirstPageHeader(params: {
+  doc: jsPDF;
+  settings: SchoolSettings;
+  logoPng: string | null;
+  kickerLabel: string;
+  badgeLabel: string;
+  reportTitle: string;
+  reportSubtitle: string;
+  leftMeta: PdfMetadataLine[];
+  rightMeta: PdfMetadataLine[];
+  kpiCards: PdfKpiCard[];
+}): number {
+  const {
+    doc,
+    settings,
+    logoPng,
+    kickerLabel,
+    badgeLabel,
+    reportTitle,
+    reportSubtitle,
+    leftMeta,
+    rightMeta,
+    kpiCards,
+  } = params;
+
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const marginX = 12;
+  const usableWidth = pageWidth - marginX * 2;
+  const schoolName = sanitizePdfText(settings.schoolName || 'SMP NEGERI 2 CIAMIS');
+  const schoolAddress = sanitizePdfText(
+    settings.schoolAddress || 'Sistem Portal Akademik & Monitoring PJOK'
+  );
+  const printedDate = new Date().toLocaleDateString('id-ID', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+
+  // Top dark slate banner (Kop Sekolah)
+  const bannerH = 26;
+  doc.setFillColor(15, 23, 42);
+  doc.rect(0, 0, pageWidth, bannerH, 'F');
+  doc.setFillColor(16, 185, 129);
+  doc.rect(0, bannerH, pageWidth, 1.4, 'F');
+
+  // Logo frame
+  const logoBoxSize = 16;
+  const logoX = marginX;
+  const logoY = 5;
+  doc.setFillColor(255, 255, 255);
+  doc.roundedRect(logoX, logoY, logoBoxSize, logoBoxSize, 2.2, 2.2, 'F');
+
+  if (logoPng) {
+    try {
+      doc.addImage(
+        logoPng,
+        'PNG',
+        logoX + 1.2,
+        logoY + 1.2,
+        logoBoxSize - 2.4,
+        logoBoxSize - 2.4
+      );
+    } catch {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.5);
+      doc.setTextColor(5, 150, 105);
+      doc.text('PJOK', logoX + logoBoxSize / 2, logoY + 9.5, { align: 'center' });
+    }
+  } else {
+    doc.setFillColor(236, 253, 245);
+    doc.roundedRect(logoX + 1.5, logoY + 1.5, logoBoxSize - 3, logoBoxSize - 3, 1.5, 1.5, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.5);
+    doc.setTextColor(4, 120, 87);
+    doc.text('PJOK', logoX + logoBoxSize / 2, logoY + 9.5, { align: 'center' });
+  }
+
+  // Badge on right side of Kop
+  const badgeW = 42;
+  const textMaxW = usableWidth - logoBoxSize - 6 - badgeW - 6;
+  const textX = logoX + logoBoxSize + 5;
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.5);
+  doc.setTextColor(110, 231, 183);
+  doc.text(fitTextToWidth(doc, kickerLabel, textMaxW), textX, 9);
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(13.5);
+  doc.setTextColor(255, 255, 255);
+  doc.text(fitTextToWidth(doc, schoolName.toUpperCase(), textMaxW), textX, 15.2);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8);
+  doc.setTextColor(203, 213, 225);
+  doc.text(fitTextToWidth(doc, schoolAddress, textMaxW), textX, 20.8);
+
+  // Right pill badge + print date
+  const badgeX = pageWidth - marginX - badgeW;
+  doc.setFillColor(5, 150, 105);
+  doc.roundedRect(badgeX, 6.2, badgeW, 6.2, 1.5, 1.5, 'F');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7);
+  doc.setTextColor(255, 255, 255);
+  doc.text(sanitizePdfText(badgeLabel), badgeX + badgeW / 2, 10.4, {
+    align: 'center',
+  });
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.5);
+  doc.setTextColor(148, 163, 184);
+  doc.text(`Dicetak: ${printedDate}`, pageWidth - marginX, 19.5, {
+    align: 'right',
+  });
+
+  // Report Title & Metadata Strip
+  const metaY = bannerH + 5;
+  const metaRows = Math.max(leftMeta.length, rightMeta.length);
+  const metaBoxH = 14 + metaRows * 4.7 + 2;
+
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(226, 232, 240);
+  doc.setLineWidth(0.35);
+  doc.roundedRect(marginX, metaY, usableWidth, metaBoxH, 2, 2, 'FD');
+
+  // Left emerald accent bar inside metadata box
+  doc.setFillColor(5, 150, 105);
+  doc.rect(marginX, metaY, 2, metaBoxH, 'F');
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(11);
+  doc.setTextColor(15, 23, 42);
+  doc.text(
+    fitTextToWidth(doc, reportTitle, usableWidth - 10),
+    marginX + 5.5,
+    metaY + 6.5
+  );
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8);
+  doc.setTextColor(71, 85, 105);
+  doc.text(
+    fitTextToWidth(doc, reportSubtitle, usableWidth - 10),
+    marginX + 5.5,
+    metaY + 11.2
+  );
+
+  // Subtle horizontal hairline inside metadata card
+  doc.setDrawColor(226, 232, 240);
+  doc.line(marginX + 5.5, metaY + 13.5, pageWidth - marginX - 4, metaY + 13.5);
+
+  const colMidX = marginX + usableWidth * 0.52;
+  const colMaxW = usableWidth * 0.46;
+
+  leftMeta.forEach((item, idx) => {
+    const rowY = metaY + 18 + idx * 4.7;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.8);
+    doc.setTextColor(71, 85, 105);
+    doc.text(`${sanitizePdfText(item.label)}:`, marginX + 5.5, rowY);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(15, 23, 42);
+    doc.text(
+      fitTextToWidth(doc, item.value, colMaxW - 26),
+      marginX + 31,
+      rowY
+    );
+  });
+
+  rightMeta.forEach((item, idx) => {
+    const rowY = metaY + 18 + idx * 4.7;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.8);
+    doc.setTextColor(71, 85, 105);
+    doc.text(`${sanitizePdfText(item.label)}:`, colMidX, rowY);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(15, 23, 42);
+    doc.text(
+      fitTextToWidth(doc, item.value, colMaxW - 26),
+      colMidX + 25,
+      rowY
+    );
+  });
+
+  // KPI Cards Row
+  const kpiY = metaY + metaBoxH + 3.5;
+  const kpiGap = 3.2;
+  const kpiW = (usableWidth - kpiGap * (kpiCards.length - 1)) / kpiCards.length;
+  const kpiH = 17.5;
+
+  kpiCards.forEach((card, idx) => {
+    const x = marginX + idx * (kpiW + kpiGap);
+    const palette = ACCENT_PALETTE[card.accent];
+
+    doc.setFillColor(...palette.bg);
+    doc.setDrawColor(226, 232, 240);
+    doc.setLineWidth(0.3);
+    doc.roundedRect(x, kpiY, kpiW, kpiH, 1.8, 1.8, 'FD');
+
+    doc.setFillColor(...palette.bar);
+    doc.rect(x, kpiY, kpiW, 1.4, 'F');
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7);
+    doc.setTextColor(100, 116, 139);
+    doc.text(fitTextToWidth(doc, card.label, kpiW - 6), x + 3, kpiY + 5.8);
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(11.5);
+    doc.setTextColor(...palette.value);
+    doc.text(fitTextToWidth(doc, card.value, kpiW - 6), x + 3, kpiY + 11.8);
+
+    if (card.sublabel) {
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(6.8);
+      doc.setTextColor(100, 116, 139);
+      doc.text(fitTextToWidth(doc, card.sublabel, kpiW - 6), x + 3, kpiY + 15.6);
+    }
+  });
+
+  return kpiY + kpiH + 4;
+}
+
+function drawFooterAndSignature(params: {
+  doc: jsPDF;
+  settings: SchoolSettings;
+  reportTitle: string;
+  continuationMeta: string;
+  legendLines: string[];
+}) {
+  const { doc, settings, reportTitle, continuationMeta, legendLines } = params;
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const marginX = 12;
+
+  const finalY =
+    (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable
+      ?.finalY ?? 140;
+
+  let sigY = finalY + 9;
+  const neededSigSpace = 36;
+  if (sigY + neededSigSpace > pageHeight - 16) {
+    doc.addPage();
+    drawContinuationHeader({
+      doc,
+      schoolName: settings.schoolName || 'SMP Negeri 2 Ciamis',
+      reportTitle,
+      rightMeta: continuationMeta,
+    });
+    sigY = 25;
+  }
+
+  // Left legend/notes box
+  if (legendLines.length > 0) {
+    const boxW = Math.min(108, pageWidth - marginX * 2 - 72);
+    const boxH = Math.max(22, 8 + legendLines.length * 4.2);
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(226, 232, 240);
+    doc.setLineWidth(0.3);
+    doc.roundedRect(marginX, sigY, boxW, boxH, 1.5, 1.5, 'FD');
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.5);
+    doc.setTextColor(51, 65, 85);
+    doc.text('Catatan & Keterangan:', marginX + 3, sigY + 5);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7);
+    doc.setTextColor(100, 116, 139);
+    legendLines.forEach((line, idx) => {
+      doc.text(
+        fitTextToWidth(doc, `- ${line}`, boxW - 6),
+        marginX + 3,
+        sigY + 9.5 + idx * 4.1
+      );
+    });
+  }
+
+  // Right-aligned signature block
+  const sigX = pageWidth - marginX - 64;
+  const dateStr = new Date().toLocaleDateString('id-ID', {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  });
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.setTextColor(51, 65, 85);
+  doc.text(`Ciamis, ${dateStr}`, sigX, sigY + 3);
+  doc.text('Guru Mata Pelajaran PJOK,', sigX, sigY + 7.5);
+
+  const teacherName = sanitizePdfText(settings.teacherName || 'Guru PJOK');
+  const teacherNip = sanitizePdfText(settings.teacherNip || '-');
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9);
+  doc.setTextColor(15, 23, 42);
+  doc.text(teacherName, sigX, sigY + 24.5);
+
+  const nameW = Math.min(62, doc.getTextWidth(teacherName) + 2);
+  doc.setDrawColor(15, 23, 42);
+  doc.setLineWidth(0.25);
+  doc.line(sigX, sigY + 25.5, sigX + nameW, sigY + 25.5);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8);
+  doc.setTextColor(71, 85, 105);
+  doc.text(`NIP. ${teacherNip}`, sigX, sigY + 29.5);
+
+  // Page numbers & footer on every page
+  const totalPages = doc.getNumberOfPages();
+  const printTimeStr = new Date().toLocaleString('id-ID', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  const schoolLabel = sanitizePdfText(settings.schoolName || 'SMP Negeri 2 Ciamis');
+
+  for (let i = 1; i <= totalPages; i++) {
+    doc.setPage(i);
+    const pw = doc.internal.pageSize.getWidth();
+    const ph = doc.internal.pageSize.getHeight();
+    doc.setDrawColor(203, 213, 225);
+    doc.setLineWidth(0.3);
+    doc.line(marginX, ph - 12.5, pw - marginX, ph - 12.5);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    doc.setTextColor(100, 116, 139);
+    doc.text(
+      fitTextToWidth(
+        doc,
+        `Portal Akademik PJOK | ${schoolLabel} | Dicetak ${printTimeStr}`,
+        pw - marginX * 2 - 36
+      ),
+      marginX,
+      ph - 8
+    );
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.5);
+    doc.setTextColor(51, 65, 85);
+    doc.text(`Halaman ${i} dari ${totalPages}`, pw - marginX, ph - 8, {
+      align: 'right',
+    });
+  }
+}
+
+export interface StudentRecapPdfRow {
+  nis: string;
+  name: string;
+  className: string;
+  pengetahuanScore: number | null;
+  avgKeterampilan: number | null;
+  filledPraktikCount: number;
+  avgCombined: number | null;
+  focusScore: number | null;
+  activeKkm: number;
+  status: 'TUNTAS' | 'BELUM_TUNTAS' | 'BELUM_DINILAI';
+  statusLabel: string;
+  perMaterialPraktik: Record<string, number | null>;
+}
+
+function compactMaterialHeader(name: string): string {
+  const clean = sanitizePdfText(name);
+  if (clean.length <= 10) return clean;
+  const words = clean.split(/\s+/).filter(Boolean);
+  if (words.length >= 2) {
+    return words
+      .slice(0, 2)
+      .map((w) => (w.length > 6 ? `${w.slice(0, 5)}.` : w))
+      .join(' ');
+  }
+  return `${clean.slice(0, 9)}.`;
+}
+
+export async function exportStudentRecapToPdf(params: {
+  settings: SchoolSettings;
+  rows: StudentRecapPdfRow[];
+  materials: MaterialDefinition[];
+  classFilter: string;
+  semesterFilter: string;
+  materialFilter: string;
+  materialName?: string;
+  scoreFocus: 'ALL' | 'KETERAMPILAN' | 'PENGETAHUAN';
+  includeMaterialBreakdown?: boolean;
+  kkmLabel: string;
+  activeFilterNote?: string;
+}) {
+  const {
+    settings,
+    rows,
+    materials,
+    classFilter,
+    semesterFilter,
+    materialFilter,
+    materialName,
+    scoreFocus,
+    includeMaterialBreakdown = false,
+    kkmLabel,
+    activeFilterNote,
+  } = params;
+
+  const isSingleMaterial = materialFilter !== 'ALL';
+  const showMaterialsCols =
+    !isSingleMaterial && includeMaterialBreakdown && materials.length > 0;
+  const useLandscape = showMaterialsCols && materials.length >= 4;
+
+  const doc = new jsPDF({
+    orientation: useLandscape ? 'landscape' : 'portrait',
+    unit: 'mm',
+    format: 'a4',
+  });
+
+  const logoPng = await loadLogoPngDataUrl(settings.logoUrl);
+
+  const pVals = rows
+    .map((r) => r.pengetahuanScore)
+    .filter((v): v is number => v !== null);
+  const kVals = rows
+    .map((r) => r.avgKeterampilan)
+    .filter((v): v is number => v !== null);
+  const fVals = rows
+    .map((r) => r.focusScore)
+    .filter((v): v is number => v !== null);
+
+  const avgP = pVals.length
+    ? (pVals.reduce((s, v) => s + v, 0) / pVals.length).toFixed(1)
+    : '-';
+  const avgK = kVals.length
+    ? (kVals.reduce((s, v) => s + v, 0) / kVals.length).toFixed(1)
+    : '-';
+  const avgF = fVals.length
+    ? (fVals.reduce((s, v) => s + v, 0) / fVals.length).toFixed(1)
+    : '-';
+
+  const tuntasCount = rows.filter((r) => r.status === 'TUNTAS').length;
+  const belumCount = rows.filter((r) => r.status === 'BELUM_TUNTAS').length;
+  const kosongCount = rows.filter((r) => r.status === 'BELUM_DINILAI').length;
+
+  const focusLabel =
+    scoreFocus === 'KETERAMPILAN'
+      ? 'Rata2 Nilai Keterampilan'
+      : scoreFocus === 'PENGETAHUAN'
+        ? 'Rata2 Nilai Pengetahuan'
+        : 'Gabungan (Pengetahuan & Keterampilan)';
+
+  const matLabel = isSingleMaterial
+    ? materialName || materialFilter
+    : 'Semua Materi Inti PJOK';
+
+  const reportTitle = 'REKAPITULASI NILAI PENGETAHUAN & KETERAMPILAN SISWA';
+  const reportSubtitle = activeFilterNote
+    ? `Filter aktif: ${activeFilterNote}`
+    : `Laporan resmi capaian kompetensi pengetahuan dan keterampilan PJOK format A4`;
+
+  const startY = drawExecutiveFirstPageHeader({
+    doc,
+    settings,
+    logoPng,
+    kickerLabel: 'PEMERINTAH KABUPATEN CIAMIS | DINAS PENDIDIKAN',
+    badgeLabel: useLandscape ? 'REKAP NILAI | A4' : 'REKAP NILAI | A4',
+    reportTitle,
+    reportSubtitle,
+    leftMeta: [
+      { label: 'Guru Pengajar', value: settings.teacherName || '-' },
+      { label: 'NIP', value: settings.teacherNip || '-' },
+      { label: 'Dasar Evaluasi', value: focusLabel },
+    ],
+    rightMeta: [
+      { label: 'Kelas', value: classFilter },
+      { label: 'Semester', value: `${semesterFilter} (${kkmLabel})` },
+      { label: 'Materi Inti', value: matLabel },
+    ],
+    kpiCards: [
+      {
+        label: 'TOTAL SISWA',
+        value: `${rows.length} Siswa`,
+        sublabel: `${kosongCount} belum ada nilai`,
+        accent: 'slate',
+      },
+      {
+        label: 'RATA2 PENGETAHUAN',
+        value: avgP,
+        sublabel: `${pVals.length} siswa ternilai`,
+        accent: 'amber',
+      },
+      {
+        label: isSingleMaterial ? 'RATA2 MATERI' : 'RATA2 KETERAMPILAN',
+        value: avgK,
+        sublabel: `${kVals.length} siswa ternilai`,
+        accent: 'emerald',
+      },
+      {
+        label: 'KETUNTASAN KKM',
+        value: `${tuntasCount} Tuntas`,
+        sublabel: `${belumCount} perlu remedial | Rata2 akhir ${avgF}`,
+        accent: belumCount > 0 ? 'rose' : 'emerald',
+      },
+    ],
+  });
+
+  const finalScoreHeader =
+    scoreFocus === 'KETERAMPILAN'
+      ? 'Akhir (K)'
+      : scoreFocus === 'PENGETAHUAN'
+        ? 'Akhir (P)'
+        : 'Nilai Akhir';
+
+  const headRow: string[] = [
+    'No',
+    'NISN',
+    'Nama Siswa',
+    'Kelas',
+    'Pengetahuan',
+    isSingleMaterial ? 'Keterampilan' : 'Rata2 Ket.',
+  ];
+
+  if (showMaterialsCols) {
+    materials.forEach((m) => {
+      headRow.push(compactMaterialHeader(m.name));
+    });
+  }
+
+  headRow.push(finalScoreHeader, 'KKM', 'Status');
+
+  const bodyRows: string[][] = rows.map((row, idx) => {
+    const line: string[] = [
+      String(idx + 1),
+      sanitizePdfText(row.nis),
+      sanitizePdfText(row.name),
+      sanitizePdfText(row.className),
+      row.pengetahuanScore !== null ? String(row.pengetahuanScore) : '-',
+      row.avgKeterampilan !== null ? String(row.avgKeterampilan) : '-',
+    ];
+
+    if (showMaterialsCols) {
+      materials.forEach((m) => {
+        const val = row.perMaterialPraktik[m.code];
+        line.push(val !== null && val !== undefined ? String(val) : '-');
+      });
+    }
+
+    const displayedFinal =
+      scoreFocus === 'KETERAMPILAN'
+        ? row.avgKeterampilan
+        : scoreFocus === 'PENGETAHUAN'
+          ? row.pengetahuanScore
+          : row.avgCombined;
+
+    line.push(
+      displayedFinal !== null ? String(displayedFinal) : '-',
+      String(row.activeKkm),
+      row.statusLabel
+    );
+    return line;
+  });
+
+  // Footer summary row (Class Averages)
+  const footRow: string[] = ['', '', 'Rata-Rata Nilai Ditampilkan', '', avgP, avgK];
+  if (showMaterialsCols) {
+    materials.forEach((m) => {
+      const mVals = rows
+        .map((r) => r.perMaterialPraktik[m.code])
+        .filter((v): v is number => typeof v === 'number');
+      footRow.push(
+        mVals.length
+          ? (mVals.reduce((s, v) => s + v, 0) / mVals.length).toFixed(1)
+          : '-'
+      );
+    });
+  }
+  footRow.push(avgF, '-', `${tuntasCount}/${rows.length} Tuntas`);
+
+  const statusColIndex = headRow.length - 1;
+  const kkmColIndex = headRow.length - 2;
+  const finalColIndex = headRow.length - 3;
+
+  const columnStyles: Record<number, Record<string, unknown>> = showMaterialsCols
+    ? {
+        0: { halign: 'center', cellWidth: 8 },
+        1: { cellWidth: 20 },
+        2: { cellWidth: 38 },
+        3: { halign: 'center', cellWidth: 13 },
+        4: { halign: 'center', cellWidth: 15 },
+        5: { halign: 'center', cellWidth: 15 },
+        [finalColIndex]: { halign: 'center', cellWidth: 15, fontStyle: 'bold' },
+        [kkmColIndex]: { halign: 'center', cellWidth: 11 },
+        [statusColIndex]: { halign: 'center', cellWidth: 22 },
+      }
+    : {
+        0: { halign: 'center', cellWidth: 9 },
+        1: { cellWidth: 22 },
+        2: { cellWidth: 'auto' },
+        3: { halign: 'center', cellWidth: 15 },
+        4: { halign: 'center', cellWidth: 21 },
+        5: { halign: 'center', cellWidth: 21 },
+        [finalColIndex]: { halign: 'center', cellWidth: 19, fontStyle: 'bold' },
+        [kkmColIndex]: { halign: 'center', cellWidth: 12 },
+        [statusColIndex]: { halign: 'center', cellWidth: 24 },
+      };
+
+  autoTable(doc, {
+    startY,
+    margin: { top: 21, right: 12, bottom: 18, left: 12 },
+    showHead: 'everyPage',
+    showFoot: 'lastPage',
+    head: [headRow],
+    body: bodyRows,
+    foot: rows.length > 0 ? [footRow] : undefined,
+    styles: {
+      font: 'helvetica',
+      fontSize: showMaterialsCols ? 7 : 8,
+      cellPadding: showMaterialsCols ? 1.8 : 2.3,
+      textColor: [15, 23, 42],
+      lineColor: [226, 232, 240],
+      lineWidth: 0.2,
+      valign: 'middle',
+    },
+    headStyles: {
+      fillColor: [15, 23, 42],
+      textColor: [255, 255, 255],
+      fontStyle: 'bold',
+      fontSize: showMaterialsCols ? 6.8 : 7.8,
+      halign: 'center',
+    },
+    footStyles: {
+      fillColor: [241, 245, 249],
+      textColor: [15, 23, 42],
+      fontStyle: 'bold',
+      fontSize: showMaterialsCols ? 7 : 7.8,
+      halign: 'center',
+    },
+    alternateRowStyles: {
+      fillColor: [248, 250, 252],
+    },
+    columnStyles,
+    didParseCell: (data) => {
+      if (data.section === 'head') {
+        if (data.column.index === 2) {
+          data.cell.styles.halign = 'left';
+        }
+        return;
+      }
+
+      if (data.section === 'foot' && data.column.index === 2) {
+        data.cell.styles.halign = 'left';
+        return;
+      }
+
+      if (data.section !== 'body') return;
+      const rowData = rows[data.row.index];
+      if (!rowData) return;
+
+      // Center material breakdown columns
+      if (
+        showMaterialsCols &&
+        data.column.index >= 6 &&
+        data.column.index < finalColIndex
+      ) {
+        data.cell.styles.halign = 'center';
+      }
+
+      // Highlight scores below KKM
+      const colIdx = data.column.index;
+      if (colIdx === 4 && rowData.pengetahuanScore !== null && rowData.pengetahuanScore < rowData.activeKkm) {
+        data.cell.styles.textColor = [190, 18, 60];
+        data.cell.styles.fontStyle = 'bold';
+        data.cell.styles.fillColor = [255, 241, 242];
+      } else if (
+        colIdx === 5 &&
+        rowData.avgKeterampilan !== null &&
+        rowData.avgKeterampilan < rowData.activeKkm
+      ) {
+        data.cell.styles.textColor = [190, 18, 60];
+        data.cell.styles.fontStyle = 'bold';
+        data.cell.styles.fillColor = [255, 241, 242];
+      } else if (colIdx === finalColIndex) {
+        const finalVal =
+          scoreFocus === 'KETERAMPILAN'
+            ? rowData.avgKeterampilan
+            : scoreFocus === 'PENGETAHUAN'
+              ? rowData.pengetahuanScore
+              : rowData.avgCombined;
+        if (finalVal !== null && finalVal < rowData.activeKkm) {
+          data.cell.styles.textColor = [190, 18, 60];
+          data.cell.styles.fillColor = [255, 241, 242];
+        } else if (finalVal !== null) {
+          data.cell.styles.textColor = [4, 120, 87];
+        }
+      } else if (
+        showMaterialsCols &&
+        colIdx >= 6 &&
+        colIdx < finalColIndex
+      ) {
+        const mat = materials[colIdx - 6];
+        const mScore = mat ? rowData.perMaterialPraktik[mat.code] : null;
+        if (typeof mScore === 'number' && mScore < rowData.activeKkm) {
+          data.cell.styles.textColor = [190, 18, 60];
+          data.cell.styles.fontStyle = 'bold';
+        }
+      }
+
+      // Status column badge colors
+      if (colIdx === statusColIndex) {
+        data.cell.styles.fontStyle = 'bold';
+        if (rowData.status === 'TUNTAS') {
+          data.cell.styles.textColor = [4, 120, 87];
+          data.cell.styles.fillColor = [236, 253, 245];
+        } else if (rowData.status === 'BELUM_TUNTAS') {
+          data.cell.styles.textColor = [190, 18, 60];
+          data.cell.styles.fillColor = [255, 241, 242];
+        } else {
+          data.cell.styles.textColor = [100, 116, 139];
+          data.cell.styles.fontStyle = 'italic';
+        }
+      }
+    },
+    didDrawPage: (data) => {
+      if (data.pageNumber > 1) {
+        drawContinuationHeader({
+          doc,
+          schoolName: settings.schoolName || 'SMP Negeri 2 Ciamis',
+          reportTitle,
+          rightMeta: `${classFilter} | ${semesterFilter}`,
+        });
+      }
+    },
+  });
+
+  drawFooterAndSignature({
+    doc,
+    settings,
+    reportTitle,
+    continuationMeta: `${classFilter} | ${semesterFilter}`,
+    legendLines: [
+      `Ketuntasan dievaluasi berdasarkan ${focusLabel} terhadap ${kkmLabel}.`,
+      'Angka berwarna merah menandakan nilai masih di bawah KKM dan perlu tindak lanjut.',
+      'Tanda "-" menunjukkan nilai pada aspek/materi tersebut belum diinput.',
+    ],
+  });
+
+  const safeClass = classFilter.replace(/[^A-Za-z0-9_-]+/g, '_');
+  const safeMat = isSingleMaterial
+    ? `_${(materialName || materialFilter).replace(/[^A-Za-z0-9_-]+/g, '_')}`
+    : '';
+  const safeSem = semesterFilter.replace(/[^A-Za-z0-9_-]+/g, '_');
+  doc.save(`Rekap_Nilai_PJOK_A4_${safeClass}${safeMat}_${safeSem}.pdf`);
+}
+
+export interface LmsRecapPdfRow {
+  student: AdminStudentSummary;
+  summary: StudentLmsSummary;
+}
+
+export async function exportLmsResultsToPdf(params: {
+  settings: SchoolSettings;
+  rows: LmsRecapPdfRow[];
+  lmsModules: LmsModule[];
+  classFilter: string;
+  pointsStatusFilter: 'ALL' | 'COMPLETED' | 'ZERO';
+  activeFilterNote?: string;
+}) {
+  const {
+    settings,
+    rows,
+    lmsModules,
+    classFilter,
+    pointsStatusFilter,
+    activeFilterNote,
+  } = params;
+
+  const doc = new jsPDF({
+    orientation: 'portrait',
+    unit: 'mm',
+    format: 'a4',
+  });
+
+  const logoPng = await loadLogoPngDataUrl(settings.logoUrl);
+
+  const publishedCount = lmsModules.filter((m) => m.isPublished).length;
+  const maxPossiblePoints = rows[0]?.summary.maxPoints ??
+    lmsModules
+      .filter((m) => m.isPublished)
+      .reduce((acc, m) => acc + (m.lk1Points || 0) + (m.lk2Points || 0), 0);
+
+  const startedCount = rows.filter(
+    (r) =>
+      r.summary.totalPoints > 0 ||
+      r.summary.completedLk1Count > 0 ||
+      r.summary.completedLk2Count > 0
+  ).length;
+  const completedAllCount = rows.filter(
+    (r) =>
+      r.summary.totalModules > 0 &&
+      r.summary.completedLk2Count >= r.summary.totalModules
+  ).length;
+  const avgPoints = rows.length
+    ? Math.round(
+        rows.reduce((acc, r) => acc + r.summary.totalPoints, 0) / rows.length
+      )
+    : 0;
+  const avgPct =
+    maxPossiblePoints > 0 ? Math.round((avgPoints / maxPossiblePoints) * 100) : 0;
+
+  const statusFilterLabel =
+    pointsStatusFilter === 'COMPLETED'
+      ? 'Sudah Mengerjakan'
+      : pointsStatusFilter === 'ZERO'
+        ? 'Poin Masih 0'
+        : 'Semua Status Pengerjaan';
+
+  const reportTitle = 'REKAPITULASI PEROLEHAN POIN LMS SISWA';
+  const reportSubtitle = activeFilterNote
+    ? `Filter aktif: ${activeFilterNote}`
+    : 'Laporan capaian LK 1 (Materi Ajar) & LK 2 (Latihan Soal) Learning Management System PJOK';
+
+  const startY = drawExecutiveFirstPageHeader({
+    doc,
+    settings,
+    logoPng,
+    kickerLabel: 'PEMERINTAH KABUPATEN CIAMIS | DINAS PENDIDIKAN',
+    badgeLabel: 'REKAP LMS | A4',
+    reportTitle,
+    reportSubtitle,
+    leftMeta: [
+      { label: 'Guru Pengajar', value: settings.teacherName || '-' },
+      { label: 'NIP', value: settings.teacherNip || '-' },
+      {
+        label: 'Modul LMS Aktif',
+        value: `${publishedCount} Modul (Maks. ${maxPossiblePoints} Poin)`,
+      },
+    ],
+    rightMeta: [
+      { label: 'Kelas', value: classFilter },
+      { label: 'Semester', value: settings.activeSemester || '-' },
+      { label: 'Status Filter', value: statusFilterLabel },
+    ],
+    kpiCards: [
+      {
+        label: 'SISWA DITAMPILKAN',
+        value: `${rows.length} Siswa`,
+        sublabel: `${startedCount} siswa sudah mulai`,
+        accent: 'slate',
+      },
+      {
+        label: 'RATA-RATA POIN',
+        value: `${avgPoints} Poin`,
+        sublabel: `Dari maks. ${maxPossiblePoints} poin (${avgPct}%)`,
+        accent: 'amber',
+      },
+      {
+        label: 'TUNTAS SEMUA LK 2',
+        value: `${completedAllCount} / ${rows.length}`,
+        sublabel: 'Menyelesaikan seluruh modul aktif',
+        accent: 'emerald',
+      },
+      {
+        label: 'BELUM MENGERJAKAN',
+        value: `${Math.max(0, rows.length - startedCount)} Siswa`,
+        sublabel: 'Perolehan poin masih 0',
+        accent: rows.length - startedCount > 0 ? 'rose' : 'emerald',
+      },
+    ],
+  });
+
+  const bodyRows: string[][] = rows.map(({ student: s, summary }, idx) => {
+    const pct =
+      summary.maxPoints > 0
+        ? Math.round((summary.totalPoints / summary.maxPoints) * 100)
+        : 0;
+    const isTuntasAll =
+      summary.totalModules > 0 && summary.completedLk2Count >= summary.totalModules;
+    const isStarted =
+      summary.totalPoints > 0 ||
+      summary.completedLk1Count > 0 ||
+      summary.completedLk2Count > 0;
+    const statusText = isTuntasAll
+      ? 'Tuntas'
+      : isStarted
+        ? 'Berjalan'
+        : 'Belum Mulai';
+
+    return [
+      String(idx + 1),
+      sanitizePdfText(s.nis),
+      sanitizePdfText(s.name),
+      sanitizePdfText(s.className),
+      `${summary.completedLk1Count}/${summary.totalModules}`,
+      `${summary.completedLk2Count}/${summary.totalModules}`,
+      `${summary.totalPoints} / ${summary.maxPoints}`,
+      `${pct}%`,
+      statusText,
+    ];
+  });
+
+  const footRow: string[] = [
+    '',
+    '',
+    'Rata-Rata & Ringkasan Capaian',
+    '',
+    '-',
+    '-',
+    `${avgPoints} Poin`,
+    `${avgPct}%`,
+    `${completedAllCount} Tuntas`,
+  ];
+
+  autoTable(doc, {
+    startY,
+    margin: { top: 21, right: 12, bottom: 18, left: 12 },
+    showHead: 'everyPage',
+    showFoot: 'lastPage',
+    head: [
+      [
+        'No',
+        'NISN',
+        'Nama Siswa',
+        'Kelas',
+        'LK 1',
+        'LK 2',
+        'Poin LMS',
+        'Capaian',
+        'Status',
+      ],
+    ],
+    body: bodyRows,
+    foot: rows.length > 0 ? [footRow] : undefined,
+    styles: {
+      font: 'helvetica',
+      fontSize: 8,
+      cellPadding: 2.3,
+      textColor: [15, 23, 42],
+      lineColor: [226, 232, 240],
+      lineWidth: 0.2,
+      valign: 'middle',
+    },
+    headStyles: {
+      fillColor: [15, 23, 42],
+      textColor: [255, 255, 255],
+      fontStyle: 'bold',
+      fontSize: 7.8,
+      halign: 'center',
+    },
+    footStyles: {
+      fillColor: [241, 245, 249],
+      textColor: [15, 23, 42],
+      fontStyle: 'bold',
+      fontSize: 7.8,
+      halign: 'center',
+    },
+    alternateRowStyles: {
+      fillColor: [248, 250, 252],
+    },
+    columnStyles: {
+      0: { halign: 'center', cellWidth: 9 },
+      1: { cellWidth: 22 },
+      2: { cellWidth: 'auto' },
+      3: { halign: 'center', cellWidth: 15 },
+      4: { halign: 'center', cellWidth: 16 },
+      5: { halign: 'center', cellWidth: 16 },
+      6: { halign: 'right', cellWidth: 24, fontStyle: 'bold' },
+      7: { halign: 'center', cellWidth: 16 },
+      8: { halign: 'center', cellWidth: 22 },
+    },
+    didParseCell: (data) => {
+      if (data.section === 'head' || data.section === 'foot') {
+        if (data.column.index === 2) {
+          data.cell.styles.halign = 'left';
+        }
+        return;
+      }
+      if (data.section !== 'body') return;
+
+      const rowItem = rows[data.row.index];
+      if (!rowItem) return;
+      const { summary } = rowItem;
+      const isTuntasAll =
+        summary.totalModules > 0 &&
+        summary.completedLk2Count >= summary.totalModules;
+      const isStarted =
+        summary.totalPoints > 0 ||
+        summary.completedLk1Count > 0 ||
+        summary.completedLk2Count > 0;
+
+      if (data.column.index === 6) {
+        data.cell.styles.textColor =
+          summary.totalPoints > 0 ? [180, 83, 9] : [148, 163, 184];
+      }
+
+      if (data.column.index === 8) {
+        data.cell.styles.fontStyle = 'bold';
+        if (isTuntasAll) {
+          data.cell.styles.textColor = [4, 120, 87];
+          data.cell.styles.fillColor = [236, 253, 245];
+        } else if (isStarted) {
+          data.cell.styles.textColor = [180, 83, 9];
+          data.cell.styles.fillColor = [255, 251, 235];
+        } else {
+          data.cell.styles.textColor = [100, 116, 139];
+          data.cell.styles.fillColor = [241, 245, 249];
+        }
+      }
+    },
+    didDrawPage: (data) => {
+      if (data.pageNumber > 1) {
+        drawContinuationHeader({
+          doc,
+          schoolName: settings.schoolName || 'SMP Negeri 2 Ciamis',
+          reportTitle,
+          rightMeta: `${classFilter} | ${publishedCount} Modul LMS`,
+        });
+      }
+    },
+  });
+
+  drawFooterAndSignature({
+    doc,
+    settings,
+    reportTitle,
+    continuationMeta: `${classFilter} | ${publishedCount} Modul LMS`,
+    legendLines: [
+      'LK 1: Pemahaman Materi Ajar Mandiri | LK 2: Latihan Soal & Evaluasi Modul.',
+      `Tuntas: siswa telah menyelesaikan LK 2 pada seluruh ${publishedCount} modul LMS aktif.`,
+      'Berjalan: siswa sudah mengerjakan sebagian LK 1/LK 2 dan memperoleh poin LMS.',
+    ],
+  });
+
+  const safeClass = classFilter.replace(/[^A-Za-z0-9_-]+/g, '_');
+  const today = new Date().toISOString().slice(0, 10);
+  doc.save(`Rekap_Poin_LMS_A4_${safeClass}_${today}.pdf`);
+}
 
 export function generateMonthlyPdfReport(params: {
   settings: SchoolSettings;

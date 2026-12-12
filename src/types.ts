@@ -302,6 +302,17 @@ export interface FutsalRegistrationRecord {
   updatedAt: string;
 }
 
+export type StudentOnlineActivity = 'Rapor' | 'LMS' | 'Ekskul Futsal' | 'Portal';
+
+export interface StudentPresenceRecord {
+  studentId: string;
+  isOnline: boolean;
+  lastSeenAt: string;
+  loggedInAt?: string;
+  loggedOutAt?: string;
+  activity?: StudentOnlineActivity;
+}
+
 export interface AdminDashboardPayload {
   settings: SchoolSettings;
   students: AdminStudentSummary[];
@@ -320,6 +331,7 @@ export interface AdminDashboardPayload {
   studentLmsProgress?: Record<string, Record<string, LmsModuleProgress>>;
   attendanceUpdatedAtByStudent?: Record<string, string>;
   futsalRegistrations?: FutsalRegistrationRecord[];
+  onlineStudents?: Record<string, StudentPresenceRecord>;
 }
 
 

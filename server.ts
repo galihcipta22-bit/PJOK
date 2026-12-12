@@ -43,8 +43,11 @@ import type {
   NotificationRecord,
   PublicOverviewResponse,
   SchoolSettings,
+  StudentOnlineActivity,
+  StudentPresenceRecord,
   TopStudentOverviewItem,
 } from './src/types.ts';
+import { normalizeStudentActivity } from './src/utils/presence.ts';
 import {
   DEFAULT_CLASS_KKM,
   PJOK_MATERIALS,
@@ -167,6 +170,45 @@ async function startServer() {
         lmsRecapListeners.delete(client);
       }
     }
+  }
+
+  const studentPresenceMap = new Map<string, StudentPresenceRecord>();
+
+  function markStudentPresence(
+    studentId: string,
+    opts: {
+      isOnline: boolean;
+      activity?: StudentOnlineActivity;
+      markLogin?: boolean;
+      markLogout?: boolean;
+    }
+  ): StudentPresenceRecord {
+    const nowIso = new Date().toISOString();
+    const prev = studentPresenceMap.get(studentId);
+    const next: StudentPresenceRecord = {
+      studentId,
+      isOnline: opts.isOnline,
+      lastSeenAt: nowIso,
+      loggedInAt: opts.markLogin
+        ? nowIso
+        : prev?.loggedInAt || (opts.isOnline ? nowIso : undefined),
+      loggedOutAt: opts.markLogout
+        ? nowIso
+        : opts.isOnline
+          ? undefined
+          : prev?.loggedOutAt,
+      activity: opts.activity ?? prev?.activity ?? 'Portal',
+    };
+    studentPresenceMap.set(studentId, next);
+    return next;
+  }
+
+  function getSerializedOnlineStudents(): Record<string, StudentPresenceRecord> {
+    const out: Record<string, StudentPresenceRecord> = {};
+    studentPresenceMap.forEach((record, sid) => {
+      out[sid] = record;
+    });
+    return out;
   }
 
   // 1. Public Aggregated Overview (NO private per-student grade details exposed)
@@ -609,6 +651,11 @@ async function startServer() {
       studentId: student.id,
       nis: student.nis,
     });
+    markStudentPresence(student.id, {
+      isOnline: true,
+      activity: 'Portal',
+      markLogin: true,
+    });
     res.json({ token, nis: student.nis, name: student.name });
   });
 
@@ -650,6 +697,7 @@ async function startServer() {
       res.status(404).json({ error: 'Data siswa tidak ditemukan.' });
       return;
     }
+    markStudentPresence(student.id, { isOnline: true });
     const grades = db.grades.filter((g) => g.studentId === student.id);
     const attendance = db.attendance
       .filter((a) => a.studentId === student.id)
@@ -732,6 +780,41 @@ async function startServer() {
     }
   );
 
+  // 4a. Student Online Presence Heartbeat & Explicit Logout
+  app.post('/api/student/presence', requireAuth('student'), (req, res) => {
+    const auth = (req as Request & { auth?: AuthPayload }).auth!;
+    if (!auth.studentId) {
+      res.status(400).json({ error: 'ID siswa tidak ditemukan pada sesi.' });
+      return;
+    }
+    const { activity, isOnline } = (req.body ?? {}) as {
+      activity?: string;
+      isOnline?: boolean;
+    };
+    const nextOnline = isOnline !== false;
+    const presence = markStudentPresence(auth.studentId, {
+      isOnline: nextOnline,
+      activity: activity ? normalizeStudentActivity(activity) : undefined,
+      markLogout: !nextOnline,
+    });
+    res.json({ ok: true, presence });
+  });
+
+  app.post('/api/student/logout', (req, res) => {
+    const bodyToken =
+      req.body && typeof (req.body as { token?: unknown }).token === 'string'
+        ? (req.body as { token: string }).token.trim()
+        : undefined;
+    const payload = verifyToken(extractBearer(req) || bodyToken);
+    if (payload?.role === 'student' && payload.studentId) {
+      markStudentPresence(payload.studentId, {
+        isOnline: false,
+        markLogout: true,
+      });
+    }
+    res.json({ ok: true });
+  });
+
   // 4b. Student LMS Progress: LK 1 (Materi Ajar) & LK 2 (Latihan Soal)
   app.post(
     '/api/student/lms/lk1-complete',
@@ -784,6 +867,7 @@ async function startServer() {
         [moduleId]: nextModProg,
       };
       saveDb(db);
+      markStudentPresence(studentId, { isOnline: true, activity: 'LMS' });
       broadcastLmsRecapUpdate('lk1-complete', studentId);
       res.json({
         moduleProgress: nextModProg,
@@ -874,6 +958,7 @@ async function startServer() {
         [moduleId]: nextModProg,
       };
       saveDb(db);
+      markStudentPresence(studentId, { isOnline: true, activity: 'LMS' });
       broadcastLmsRecapUpdate('lk2-submit', studentId);
       res.json({
         moduleProgress: nextModProg,
@@ -882,6 +967,14 @@ async function startServer() {
       });
     }
   );
+
+  // 5a. Lightweight Admin Polling Endpoint for Student Online/Login Presence
+  app.get('/api/admin/online-students', requireAuth('admin'), (_req, res) => {
+    res.json({
+      onlineStudents: getSerializedOnlineStudents(),
+      serverNow: new Date().toISOString(),
+    });
+  });
 
   // 5. Admin Dashboard Full Payload
   app.get('/api/admin/dashboard', requireAuth('admin'), (_req, res) => {
@@ -943,6 +1036,7 @@ async function startServer() {
       lmsModules,
       studentLmsProgress: allStudentLmsProgress,
       futsalRegistrations: getFutsalRegistrations(db),
+      onlineStudents: getSerializedOnlineStudents(),
       ...(db.attendanceUpdatedAtByStudent
         ? { attendanceUpdatedAtByStudent: db.attendanceUpdatedAtByStudent }
         : {}),
