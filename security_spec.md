@@ -20,3 +20,6 @@
 10. Client-forged `createdAt` or `updatedAt` timestamp != `request.time`: rejected by temporal integrity checks.
 11. Modifying immutable `ownerUid` or `createdAt` during update on `/students/{id}`: rejected by `incoming().ownerUid == existing().ownerUid && incoming().createdAt == existing().createdAt`.
 12. Out-of-range grade score (`praktikScore: 150` or `-5`) on `/grades/{id}`: rejected by `0 <= score <= 100`.
+13. Unauthenticated or non-admin read/write on `/tkj_config/{configId}` or `/tkj_records/{recordId}`: rejected because TKJ configuration and individual fitness records require `isAdmin()`.
+14. Out-of-range TKJ scores (>100 or <0) or invalid `edcMethod` on `/tkj_records/{recordId}`: rejected by `isValidTkjRecord`.
+

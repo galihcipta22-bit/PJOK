@@ -43,8 +43,16 @@ service cloud.firestore {
       return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
     }
 
+    function isOptionalNullableString(data, field, maxLen) {
+      return !(field in data) || data[field] == null || (data[field] is string && data[field].size() <= maxLen);
+    }
+
     function isOptionalScore(data, field) {
       return !(field in data) || data[field] == null || (data[field] is number && data[field] >= 0 && data[field] <= 100);
+    }
+
+    function isOptionalTkjNumber(data, field, minVal, maxVal) {
+      return !(field in data) || data[field] == null || (data[field] is number && data[field] >= minVal && data[field] <= maxVal);
     }
 
     function isValidLmsShardId(shardId) {
@@ -288,6 +296,35 @@ service cloud.firestore {
         isValidLmsShardId(data.id) &&
         data.entries is map &&
         data.entries.size() <= 120 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPublicVisitorStatsDoc(data) {
+      return data.keys().hasAll([
+          'id', 'totalVisits', 'totalPageViews', 'totalStudentLogins',
+          'deviceMobile', 'deviceDesktop', 'pageViewsBySection',
+          'dailyBuckets', 'activeVisitors', 'recentEvents',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'totalVisits', 'totalPageViews', 'totalStudentLogins',
+          'deviceMobile', 'deviceDesktop', 'pageViewsBySection',
+          'dailyBuckets', 'activeVisitors', 'recentEvents',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == 'summary' &&
+        data.totalVisits is number && data.totalVisits >= 0 && data.totalVisits <= 50000000 &&
+        data.totalPageViews is number && data.totalPageViews >= 0 && data.totalPageViews <= 100000000 &&
+        data.totalStudentLogins is number && data.totalStudentLogins >= 0 && data.totalStudentLogins <= 50000000 &&
+        data.deviceMobile is number && data.deviceMobile >= 0 && data.deviceMobile <= 50000000 &&
+        data.deviceDesktop is number && data.deviceDesktop >= 0 && data.deviceDesktop <= 50000000 &&
+        data.pageViewsBySection is map && data.pageViewsBySection.size() <= 12 &&
+        data.dailyBuckets is map && data.dailyBuckets.size() <= 35 &&
+        data.activeVisitors is map && data.activeVisitors.size() <= 120 &&
+        data.recentEvents is list && data.recentEvents.size() <= 60 &&
+        (data.recentEvents.size() == 0 || data.recentEvents[0] is map) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -679,6 +716,149 @@ service cloud.firestore {
           )
         );
       allow delete: if isValidId(shardId) && isAdmin();
+    }
+
+    // Collection 16: /public_visitor_stats/{docId} (Non-PII aggregated portal visitor counts & hashed-student timeline)
+    match /public_visitor_stats/{docId} {
+      allow get: if isValidId(docId) && docId == 'summary';
+      allow list: if isAdmin() && resource.data.id == 'summary';
+      allow create: if isValidId(docId) &&
+        docId == 'summary' &&
+        isValidPublicVisitorStatsDoc(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(docId) &&
+        docId == 'summary' &&
+        isValidPublicVisitorStatsDoc(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'totalVisits', 'totalPageViews', 'totalStudentLogins',
+          'deviceMobile', 'deviceDesktop', 'pageViewsBySection',
+          'dailyBuckets', 'activeVisitors', 'recentEvents', 'updatedAt'
+        ]) &&
+        (
+          isAdmin() ||
+          (
+            incoming().totalVisits >= existing().totalVisits &&
+            incoming().totalPageViews >= existing().totalPageViews &&
+            incoming().totalStudentLogins >= existing().totalStudentLogins &&
+            incoming().deviceMobile >= existing().deviceMobile &&
+            incoming().deviceDesktop >= existing().deviceDesktop
+          )
+        );
+      allow delete: if isValidId(docId) && isAdmin();
+    }
+
+    function isValidTkjConfigDoc(data) {
+      return data.keys().hasAll(['id', 'config', 'ownerUid', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'config', 'ownerUid', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.config is map &&
+        data.config.keys().hasAll(['ageGroupLabel', 'guides', 'norms']) &&
+        data.config.ageGroupLabel is string && data.config.ageGroupLabel.size() <= 120 &&
+        data.config.guides is map &&
+        data.config.norms is map &&
+        isValidId(data.ownerUid) &&
+        data.ownerUid == request.auth.uid &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTkjRecordDoc(data) {
+      return data.keys().hasAll(['id', 'studentId', 'semester', 'edcMethod', 'ownerUid', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'id', 'studentId', 'semester', 'edcMethod',
+          'edcRunSeconds', 'edcBeepLevel', 'edcScore',
+          'stgPushUpReps', 'stgSitUpReps', 'stgPushUpScore', 'stgSitUpScore', 'stgScore',
+          'spdSprintSeconds', 'spdScore',
+          'agtShuttleReps', 'agtScore',
+          'flxVsitCm', 'flxScore',
+          'expJumpCm', 'expScore',
+          'notes', 'testedAt', 'clientUpdatedAt',
+          'ownerUid', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.studentId) &&
+        data.semester is string && data.semester.size() >= 1 && data.semester.size() <= 80 &&
+        data.edcMethod in ['run_1200m', 'beep_test'] &&
+        isOptionalTkjNumber(data, 'edcRunSeconds', 0, 7200) &&
+        isOptionalTkjNumber(data, 'edcBeepLevel', 0, 30) &&
+        isOptionalScore(data, 'edcScore') &&
+        isOptionalTkjNumber(data, 'stgPushUpReps', 0, 500) &&
+        isOptionalTkjNumber(data, 'stgSitUpReps', 0, 500) &&
+        isOptionalScore(data, 'stgPushUpScore') &&
+        isOptionalScore(data, 'stgSitUpScore') &&
+        isOptionalScore(data, 'stgScore') &&
+        isOptionalTkjNumber(data, 'spdSprintSeconds', 0, 300) &&
+        isOptionalScore(data, 'spdScore') &&
+        isOptionalTkjNumber(data, 'agtShuttleReps', 0, 500) &&
+        isOptionalScore(data, 'agtScore') &&
+        isOptionalTkjNumber(data, 'flxVsitCm', -50, 150) &&
+        isOptionalScore(data, 'flxScore') &&
+        isOptionalTkjNumber(data, 'expJumpCm', 0, 300) &&
+        isOptionalScore(data, 'expScore') &&
+        isOptionalNullableString(data, 'notes', 480) &&
+        isOptionalNullableString(data, 'testedAt', 64) &&
+        isOptionalNullableString(data, 'clientUpdatedAt', 64) &&
+        isValidId(data.ownerUid) &&
+        data.ownerUid == request.auth.uid &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // Collection 17: /tkj_config/{configId} (Admin-only editable TKJI SMP 13-15 guidelines & gender conversion norms)
+    match /tkj_config/{configId} {
+      allow get: if isValidId(configId) && isAdmin();
+      allow list: if isAdmin() && resource.data.ownerUid == request.auth.uid;
+      allow create: if isValidId(configId) &&
+        isAdmin() &&
+        isValidTkjConfigDoc(incoming()) &&
+        incoming().id == configId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(configId) &&
+        isAdmin() &&
+        isValidTkjConfigDoc(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['config', 'updatedAt']);
+      allow delete: if isValidId(configId) && isAdmin();
+    }
+
+    // Collection 18: /tkj_records/{recordId} (Admin-only TKJ physical fitness measurements & 0-100 scores per semester)
+    match /tkj_records/{recordId} {
+      allow get: if isValidId(recordId) && isAdmin();
+      allow list: if isAdmin() && resource.data.ownerUid == request.auth.uid;
+      allow create: if isValidId(recordId) &&
+        isAdmin() &&
+        isValidTkjRecordDoc(incoming()) &&
+        incoming().id == recordId &&
+        exists(/databases/$(database)/documents/students/$(incoming().studentId)) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(recordId) &&
+        isAdmin() &&
+        isValidTkjRecordDoc(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().studentId == existing().studentId &&
+        incoming().semester == existing().semester &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'edcMethod', 'edcRunSeconds', 'edcBeepLevel', 'edcScore',
+          'stgPushUpReps', 'stgSitUpReps', 'stgPushUpScore', 'stgSitUpScore', 'stgScore',
+          'spdSprintSeconds', 'spdScore',
+          'agtShuttleReps', 'agtScore',
+          'flxVsitCm', 'flxScore',
+          'expJumpCm', 'expScore',
+          'notes', 'testedAt', 'clientUpdatedAt', 'updatedAt'
+        ]);
+      allow delete: if isValidId(recordId) && isAdmin();
     }
   }
 }

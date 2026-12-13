@@ -20,6 +20,8 @@ import {
   getSemesterKkmMap,
   getStudentLmsProgressMap,
   getAllStudentLmsProgress,
+  getTkjConfig,
+  getTkjRecords,
   hashSecret,
   normalizePhone,
   resetDatabaseToSeed,
@@ -32,6 +34,7 @@ import type {
   AttendanceMethod,
   AttendanceRecord,
   AttendanceStatus,
+  DeviceCategory,
   ExamQuestion,
   ExamSettings,
   FutsalGenderCategory,
@@ -45,9 +48,28 @@ import type {
   SchoolSettings,
   StudentOnlineActivity,
   StudentPresenceRecord,
+  TkjAssessmentRecord,
+  TkjConfig,
   TopStudentOverviewItem,
+  VisitorLogEvent,
+  VisitorPageKey,
+  VisitorStatsSummary,
 } from './src/types.ts';
-import { normalizeStudentActivity } from './src/utils/presence.ts';
+import {
+  buildTkjRecordId,
+  hasAnyTkjMeasurement,
+  normalizeTkjConfig,
+  recomputeTkjRecordScores,
+} from './src/utils/tkjAssessment.ts';
+import {
+  STUDENT_PRESENCE_ONLINE_TTL_MS,
+  createEmptyVisitorDailyStats,
+  createEmptyVisitorStatsSummary,
+  normalizeDeviceCategory,
+  normalizeStudentActivity,
+  normalizeVisitorPageKey,
+  parsePresenceTimestamp,
+} from './src/utils/presence.ts';
 import {
   DEFAULT_CLASS_KKM,
   PJOK_MATERIALS,
@@ -173,18 +195,216 @@ async function startServer() {
   }
 
   const studentPresenceMap = new Map<string, StudentPresenceRecord>();
+  const initialDb = getDb();
+  const startupNowMs = Date.now();
+  if (initialDb.studentPresenceHistory) {
+    Object.entries(initialDb.studentPresenceHistory).forEach(([sid, rec]) => {
+      if (!rec || typeof rec !== 'object') return;
+      const lastSeenMs = parsePresenceTimestamp(rec.lastSeenAt);
+      const stillAlive =
+        Boolean(rec.isOnline) &&
+        lastSeenMs > 0 &&
+        startupNowMs - lastSeenMs <= STUDENT_PRESENCE_ONLINE_TTL_MS;
+      studentPresenceMap.set(sid, {
+        ...rec,
+        studentId: sid,
+        isOnline: stillAlive,
+      });
+    });
+  }
+
+  const publicVisitorSessions = new Map<
+    string,
+    { lastSeenAt: number; page: VisitorPageKey; deviceType: DeviceCategory }
+  >();
+
+  function getLocalDateKeyServer(now = new Date()): string {
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  }
+
+  function pruneActivePublicSessions(nowMs = Date.now()): number {
+    let count = 0;
+    publicVisitorSessions.forEach((sess, key) => {
+      if (nowMs - sess.lastSeenAt > STUDENT_PRESENCE_ONLINE_TTL_MS) {
+        publicVisitorSessions.delete(key);
+      } else {
+        count += 1;
+      }
+    });
+    return count;
+  }
+
+  function ensureServerVisitorStats(db = getDb()): VisitorStatsSummary {
+    const base = createEmptyVisitorStatsSummary();
+    const existing = db.visitorStats;
+    if (!existing) {
+      db.visitorStats = base;
+      return db.visitorStats;
+    }
+    db.visitorStats = {
+      ...base,
+      ...existing,
+      deviceBreakdown: {
+        mobile: existing.deviceBreakdown?.mobile ?? 0,
+        desktop: existing.deviceBreakdown?.desktop ?? 0,
+      },
+      pageBreakdown: {
+        dashboard: existing.pageBreakdown?.dashboard ?? 0,
+        exam: existing.pageBreakdown?.exam ?? 0,
+        futsal: existing.pageBreakdown?.futsal ?? 0,
+        student_portal: existing.pageBreakdown?.student_portal ?? 0,
+      },
+      dailyStats: existing.dailyStats ?? {},
+      recentEvents: Array.isArray(existing.recentEvents)
+        ? existing.recentEvents
+        : [],
+    };
+    return db.visitorStats;
+  }
+
+  function recordVisitorMetricOnServer(params: {
+    kind: VisitorLogEvent['kind'];
+    page: VisitorPageKey;
+    deviceType: DeviceCategory;
+    studentId?: string;
+    isNewSession?: boolean;
+    isNewDayVisitor?: boolean;
+    eventId?: string;
+  }) {
+    const db = getDb();
+    const stats = ensureServerVisitorStats(db);
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const dateKey = getLocalDateKeyServer(now);
+    const hourKey = String(now.getHours()).padStart(2, '0');
+
+    const dayEntry = stats.dailyStats[dateKey]
+      ? {
+          ...createEmptyVisitorDailyStats(dateKey),
+          ...stats.dailyStats[dateKey],
+          byPage: {
+            ...createEmptyVisitorDailyStats(dateKey).byPage,
+            ...(stats.dailyStats[dateKey]?.byPage ?? {}),
+          },
+          byHour: { ...(stats.dailyStats[dateKey]?.byHour ?? {}) },
+        }
+      : createEmptyVisitorDailyStats(dateKey);
+
+    if (params.kind === 'public_visit') {
+      stats.totalPageViews += 1;
+      dayEntry.pageViews += 1;
+      stats.pageBreakdown[params.page] =
+        (stats.pageBreakdown[params.page] ?? 0) + 1;
+      dayEntry.byPage[params.page] = (dayEntry.byPage[params.page] ?? 0) + 1;
+      dayEntry.byHour[hourKey] = (dayEntry.byHour[hourKey] ?? 0) + 1;
+
+      if (params.isNewSession) {
+        stats.totalVisits += 1;
+        dayEntry.visits += 1;
+        if (params.deviceType === 'Mobile') {
+          stats.deviceBreakdown.mobile += 1;
+          dayEntry.mobileVisits += 1;
+        } else {
+          stats.deviceBreakdown.desktop += 1;
+          dayEntry.desktopVisits += 1;
+        }
+      }
+      if (params.isNewDayVisitor) {
+        dayEntry.uniqueVisitors += 1;
+      }
+    } else if (params.kind === 'student_login') {
+      stats.totalStudentLogins += 1;
+      stats.totalVisits += 1;
+      stats.totalPageViews += 1;
+      stats.pageBreakdown.student_portal =
+        (stats.pageBreakdown.student_portal ?? 0) + 1;
+      dayEntry.studentLogins += 1;
+      dayEntry.visits += 1;
+      dayEntry.pageViews += 1;
+      dayEntry.byPage.student_portal =
+        (dayEntry.byPage.student_portal ?? 0) + 1;
+      dayEntry.byHour[hourKey] = (dayEntry.byHour[hourKey] ?? 0) + 1;
+      if (params.deviceType === 'Mobile') {
+        stats.deviceBreakdown.mobile += 1;
+        dayEntry.mobileVisits += 1;
+      } else {
+        stats.deviceBreakdown.desktop += 1;
+        dayEntry.desktopVisits += 1;
+      }
+    }
+
+    stats.dailyStats[dateKey] = dayEntry;
+    // Keep last 30 days
+    const sortedDates = Object.keys(stats.dailyStats).sort((a, b) =>
+      b.localeCompare(a)
+    );
+    if (sortedDates.length > 30) {
+      sortedDates.slice(30).forEach((oldDate) => {
+        delete stats.dailyStats[oldDate];
+      });
+    }
+
+    const evId =
+      params.eventId ||
+      `srv_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    if (!stats.recentEvents.some((e) => e.id === evId)) {
+      stats.recentEvents = [
+        {
+          id: evId,
+          timestamp: nowIso,
+          kind: params.kind,
+          page: params.page,
+          deviceType: params.deviceType,
+          ...(params.studentId ? { studentId: params.studentId } : {}),
+        },
+        ...stats.recentEvents,
+      ].slice(0, 60);
+    }
+
+    stats.activePublicVisitors = pruneActivePublicSessions(now.getTime());
+    stats.updatedAt = nowIso;
+    saveDb(db);
+  }
+
+  let lastPresenceDiskFlushMs = 0;
 
   function markStudentPresence(
     studentId: string,
     opts: {
       isOnline: boolean;
       activity?: StudentOnlineActivity;
+      deviceType?: DeviceCategory;
       markLogin?: boolean;
       markLogout?: boolean;
+      eventId?: string;
     }
   ): StudentPresenceRecord {
-    const nowIso = new Date().toISOString();
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
     const prev = studentPresenceMap.get(studentId);
+    const nextDevice = opts.deviceType ?? prev?.deviceType ?? 'Desktop';
+    const nextActivity = opts.activity ?? prev?.activity ?? 'Portal';
+    const nextLoginCount = opts.markLogin
+      ? (prev?.loginCount ?? 0) + 1
+      : prev?.loginCount ?? (opts.isOnline ? 1 : 0);
+
+    let nextLastDurationSec = prev?.lastDurationSec;
+    let nextTotalOnlineSec = prev?.totalOnlineSeconds ?? 0;
+
+    if (opts.markLogout) {
+      const startMs =
+        parsePresenceTimestamp(prev?.loggedInAt) ||
+        parsePresenceTimestamp(prev?.lastSeenAt);
+      if (startMs > 0 && nowMs >= startMs) {
+        const sessionSec = Math.min(
+          60 * 60 * 12,
+          Math.max(1, Math.floor((nowMs - startMs) / 1000))
+        );
+        nextLastDurationSec = sessionSec;
+        nextTotalOnlineSec += sessionSec;
+      }
+    }
+
     const next: StudentPresenceRecord = {
       studentId,
       isOnline: opts.isOnline,
@@ -197,18 +417,78 @@ async function startServer() {
         : opts.isOnline
           ? undefined
           : prev?.loggedOutAt,
-      activity: opts.activity ?? prev?.activity ?? 'Portal',
+      activity: nextActivity,
+      loginCount: nextLoginCount,
+      deviceType: nextDevice,
+      ...(nextLastDurationSec !== undefined
+        ? { lastDurationSec: nextLastDurationSec }
+        : {}),
+      ...(nextTotalOnlineSec > 0
+        ? { totalOnlineSeconds: nextTotalOnlineSec }
+        : {}),
     };
     studentPresenceMap.set(studentId, next);
+
+    const activityChanged = prev?.activity !== next.activity;
+    const deviceChanged = prev?.deviceType !== next.deviceType;
+    const shouldPersist =
+      Boolean(opts.markLogin) ||
+      Boolean(opts.markLogout) ||
+      activityChanged ||
+      deviceChanged ||
+      nowMs - lastPresenceDiskFlushMs >= 90_000;
+
+    if (shouldPersist) {
+      lastPresenceDiskFlushMs = nowMs;
+      const db = getDb();
+      if (!db.studentPresenceHistory) {
+        db.studentPresenceHistory = {};
+      }
+      db.studentPresenceHistory[studentId] = next;
+      if (opts.markLogin) {
+        recordVisitorMetricOnServer({
+          kind: 'student_login',
+          page: 'student_portal',
+          deviceType: nextDevice,
+          studentId,
+          eventId: opts.eventId,
+        });
+      } else if (opts.markLogout) {
+        recordVisitorMetricOnServer({
+          kind: 'student_logout',
+          page: 'student_portal',
+          deviceType: nextDevice,
+          studentId,
+          eventId: opts.eventId,
+        });
+      } else {
+        saveDb(db);
+      }
+    }
     return next;
   }
 
   function getSerializedOnlineStudents(): Record<string, StudentPresenceRecord> {
     const out: Record<string, StudentPresenceRecord> = {};
+    const db = getDb();
+    if (db.studentPresenceHistory) {
+      Object.entries(db.studentPresenceHistory).forEach(([sid, rec]) => {
+        if (rec) out[sid] = rec;
+      });
+    }
     studentPresenceMap.forEach((record, sid) => {
       out[sid] = record;
     });
     return out;
+  }
+
+  function getSerializedVisitorStats(): VisitorStatsSummary {
+    const db = getDb();
+    const base = ensureServerVisitorStats(db);
+    return {
+      ...base,
+      activePublicVisitors: pruneActivePublicSessions(Date.now()),
+    };
   }
 
   // 1. Public Aggregated Overview (NO private per-student grade details exposed)
@@ -631,9 +911,58 @@ async function startServer() {
     res.status(201).json({ ok: true, registration: record });
   });
 
+  // 1d. Public Visitor Telemetry Endpoint (No PII)
+  app.post('/api/public/visit', (req, res) => {
+    const body = (req.body ?? {}) as {
+      sessionId?: string;
+      page?: string;
+      deviceType?: string;
+      isNewSession?: boolean;
+      isNewDayVisitor?: boolean;
+      pingOnly?: boolean;
+      eventId?: string;
+    };
+    const cleanSessId = String(body.sessionId ?? '')
+      .replace(/[^a-zA-Z0-9_-]/g, '')
+      .slice(0, 80);
+    const page = normalizeVisitorPageKey(body.page);
+    const deviceType = normalizeDeviceCategory(body.deviceType);
+
+    if (cleanSessId) {
+      publicVisitorSessions.set(cleanSessId, {
+        lastSeenAt: Date.now(),
+        page,
+        deviceType,
+      });
+    }
+
+    if (!body.pingOnly) {
+      recordVisitorMetricOnServer({
+        kind: 'public_visit',
+        page,
+        deviceType,
+        isNewSession: Boolean(body.isNewSession),
+        isNewDayVisitor: Boolean(body.isNewDayVisitor),
+        eventId:
+          typeof body.eventId === 'string'
+            ? body.eventId.slice(0, 96)
+            : undefined,
+      });
+    }
+
+    res.json({
+      ok: true,
+      activePublicVisitors: pruneActivePublicSessions(Date.now()),
+    });
+  });
+
   // 2. Authentication: Student Login via NIS only
   app.post('/api/auth/student', (req, res) => {
-    const { nis } = req.body as { nis?: string };
+    const { nis, deviceType, eventId } = req.body as {
+      nis?: string;
+      deviceType?: string;
+      eventId?: string;
+    };
     if (!nis || !nis.trim()) {
       res.status(400).json({ error: 'Nomor Induk Siswa Nasional (NISN) wajib diisi.' });
       return;
@@ -654,7 +983,9 @@ async function startServer() {
     markStudentPresence(student.id, {
       isOnline: true,
       activity: 'Portal',
+      deviceType: deviceType ? normalizeDeviceCategory(deviceType) : undefined,
       markLogin: true,
+      eventId: typeof eventId === 'string' ? eventId.slice(0, 96) : undefined,
     });
     res.json({ token, nis: student.nis, name: student.name });
   });
@@ -716,12 +1047,17 @@ async function startServer() {
       name: m.name,
     }));
 
+    const tkjConfig = getTkjConfig(db);
+    const tkjRecords = getTkjRecords(db).filter((r) => r.studentId === student.id);
+
     const futStats = computeFutStats(
       sanitizeStudent(student),
       grades,
       attendance,
       semesterParam,
-      availableMaterials
+      availableMaterials,
+      tkjRecords,
+      tkjConfig
     );
     const talent = analyzeTalent(
       sanitizeStudent(student),
@@ -760,6 +1096,8 @@ async function startServer() {
       lmsModules,
       lmsProgress,
       lmsQuestions,
+      tkjConfig,
+      tkjRecords,
       ...(attendanceUpdatedAt ? { attendanceUpdatedAt } : {}),
     });
   });
@@ -787,14 +1125,16 @@ async function startServer() {
       res.status(400).json({ error: 'ID siswa tidak ditemukan pada sesi.' });
       return;
     }
-    const { activity, isOnline } = (req.body ?? {}) as {
+    const { activity, isOnline, deviceType } = (req.body ?? {}) as {
       activity?: string;
       isOnline?: boolean;
+      deviceType?: string;
     };
     const nextOnline = isOnline !== false;
     const presence = markStudentPresence(auth.studentId, {
       isOnline: nextOnline,
       activity: activity ? normalizeStudentActivity(activity) : undefined,
+      deviceType: deviceType ? normalizeDeviceCategory(deviceType) : undefined,
       markLogout: !nextOnline,
     });
     res.json({ ok: true, presence });
@@ -805,11 +1145,21 @@ async function startServer() {
       req.body && typeof (req.body as { token?: unknown }).token === 'string'
         ? (req.body as { token: string }).token.trim()
         : undefined;
+    const bodyDevice =
+      req.body && typeof (req.body as { deviceType?: unknown }).deviceType === 'string'
+        ? (req.body as { deviceType: string }).deviceType
+        : undefined;
+    const bodyEventId =
+      req.body && typeof (req.body as { eventId?: unknown }).eventId === 'string'
+        ? (req.body as { eventId: string }).eventId
+        : undefined;
     const payload = verifyToken(extractBearer(req) || bodyToken);
     if (payload?.role === 'student' && payload.studentId) {
       markStudentPresence(payload.studentId, {
         isOnline: false,
+        deviceType: bodyDevice ? normalizeDeviceCategory(bodyDevice) : undefined,
         markLogout: true,
+        eventId: bodyEventId?.slice(0, 96),
       });
     }
     res.json({ ok: true });
@@ -968,9 +1318,18 @@ async function startServer() {
     }
   );
 
-  // 5a. Lightweight Admin Polling Endpoint for Student Online/Login Presence
+  // 5a. Lightweight Admin Polling Endpoints for Student Online/Login Presence & Visitor Stats
   app.get('/api/admin/online-students', requireAuth('admin'), (_req, res) => {
     res.json({
+      onlineStudents: getSerializedOnlineStudents(),
+      visitorStats: getSerializedVisitorStats(),
+      serverNow: new Date().toISOString(),
+    });
+  });
+
+  app.get('/api/admin/visitor-stats', requireAuth('admin'), (_req, res) => {
+    res.json({
+      visitorStats: getSerializedVisitorStats(),
       onlineStudents: getSerializedOnlineStudents(),
       serverNow: new Date().toISOString(),
     });
@@ -985,6 +1344,8 @@ async function startServer() {
     }));
     const lmsModules = getLmsModules(db);
     const allStudentLmsProgress = getAllStudentLmsProgress(db);
+    const tkjConfig = getTkjConfig(db);
+    const tkjRecords = getTkjRecords(db);
     const students = db.students.map((st) => {
       const clean = sanitizeStudent(st);
       const stGrades = db.grades.filter((g) => g.studentId === st.id);
@@ -996,7 +1357,9 @@ async function startServer() {
         stGrades,
         stAttendance,
         db.settings.activeSemester,
-        availableMaterials
+        availableMaterials,
+        tkjRecords,
+        tkjConfig
       );
       const talent = analyzeTalent(clean, stGrades, stAttendance, futStats);
       const lmsSummary = computeStudentLmsSummary(
@@ -1036,7 +1399,10 @@ async function startServer() {
       lmsModules,
       studentLmsProgress: allStudentLmsProgress,
       futsalRegistrations: getFutsalRegistrations(db),
+      tkjConfig,
+      tkjRecords,
       onlineStudents: getSerializedOnlineStudents(),
+      visitorStats: getSerializedVisitorStats(),
       ...(db.attendanceUpdatedAtByStudent
         ? { attendanceUpdatedAtByStudent: db.attendanceUpdatedAtByStudent }
         : {}),
@@ -1738,6 +2104,8 @@ async function startServer() {
       ? saveCustomDefaultSnapshot(db, 'import')
       : getDefaultSnapshotInfo();
 
+    const tkjConfigForImport = getTkjConfig(db);
+    const tkjRecordsForImport = getTkjRecords(db);
     const createdStudentsList = createdStudentsRaw.map((stu) => {
       const sGrades = db.grades.filter((g) => g.studentId === stu.id);
       const sAtt = db.attendance.filter((a) => a.studentId === stu.id);
@@ -1746,7 +2114,9 @@ async function startServer() {
         sGrades,
         sAtt,
         db.settings.activeSemester,
-        availableMaterials
+        availableMaterials,
+        tkjRecordsForImport,
+        tkjConfigForImport
       );
       const talent = analyzeTalent(stu, sGrades, sAtt, futStats);
       return {
@@ -3690,6 +4060,107 @@ async function startServer() {
     });
   });
 
+  // 13c. Admin: TKJ (Tes Kebugaran Jasmani) Config & Records
+  app.put('/api/admin/tkj/config', requireAuth('admin'), (req, res) => {
+    const body = (req.body ?? {}) as { tkjConfig?: TkjConfig };
+    if (!body.tkjConfig || typeof body.tkjConfig !== 'object') {
+      res.status(400).json({ error: 'Konfigurasi panduan & norma TKJ tidak valid.' });
+      return;
+    }
+    const db = getDb();
+    const cleanConfig = normalizeTkjConfig({
+      ...body.tkjConfig,
+      updatedAt: new Date().toISOString(),
+    });
+    db.tkjConfig = cleanConfig;
+    const stuMap = new Map(db.students.map((s) => [s.id, s]));
+    db.tkjRecords = (db.tkjRecords ?? []).map((rec) =>
+      recomputeTkjRecordScores(rec, stuMap.get(rec.studentId)?.gender ?? 'L', cleanConfig)
+    );
+    saveDb(db);
+    res.json({ ok: true, tkjConfig: cleanConfig });
+  });
+
+  app.post('/api/admin/tkj/records/batch', requireAuth('admin'), (req, res) => {
+    const body = (req.body ?? {}) as {
+      entries?: Array<
+        Partial<TkjAssessmentRecord> & { studentId: string; semester: string }
+      >;
+    };
+    if (!Array.isArray(body.entries)) {
+      res.status(400).json({ error: 'Daftar entri tes TKJ wajib berbentuk array.' });
+      return;
+    }
+    const db = getDb();
+    const cleanConfig = getTkjConfig(db);
+    const stuMap = new Map(db.students.map((s) => [s.id, s]));
+    const recMap = new Map<string, TkjAssessmentRecord>();
+    (db.tkjRecords ?? []).forEach((r) => {
+      recMap.set(r.id, r);
+    });
+
+    const savedRecords: TkjAssessmentRecord[] = [];
+    const deletedRecordIds: string[] = [];
+    const affectedStudentIds = new Set<string>();
+
+    for (const item of body.entries) {
+      const sid = String(item.studentId ?? '').trim();
+      const sem = String(item.semester ?? db.settings.activeSemester).trim();
+      const stu = stuMap.get(sid);
+      if (!stu || !sem) continue;
+
+      const recordId =
+        item.id && item.id.trim() ? item.id.trim() : buildTkjRecordId(sid, sem);
+      const existing = recMap.get(recordId);
+      const merged: Partial<TkjAssessmentRecord> & {
+        studentId: string;
+        semester: string;
+      } = {
+        ...(existing ?? {}),
+        ...item,
+        id: recordId,
+        studentId: sid,
+        semester: sem,
+      };
+
+      if (!hasAnyTkjMeasurement(merged)) {
+        if (existing) {
+          recMap.delete(recordId);
+          deletedRecordIds.push(recordId);
+          affectedStudentIds.add(sid);
+        }
+        continue;
+      }
+
+      const recomputed = recomputeTkjRecordScores(merged, stu.gender, cleanConfig);
+      recMap.set(recordId, recomputed);
+      savedRecords.push(recomputed);
+      affectedStudentIds.add(sid);
+    }
+
+    db.tkjConfig = cleanConfig;
+    db.tkjRecords = Array.from(recMap.values());
+    saveDb(db);
+    res.json({
+      ok: true,
+      savedRecords,
+      deletedRecordIds,
+      affectedStudentIds: Array.from(affectedStudentIds),
+    });
+  });
+
+  app.delete('/api/admin/tkj/records/:id', requireAuth('admin'), (req, res) => {
+    const id = String(req.params.id ?? '').trim();
+    if (!id) {
+      res.status(400).json({ error: 'ID catatan TKJ wajib diisi.' });
+      return;
+    }
+    const db = getDb();
+    db.tkjRecords = (db.tkjRecords ?? []).filter((r) => r.id !== id);
+    saveDb(db);
+    res.json({ ok: true, deletedId: id });
+  });
+
   // 14. Admin: Hydrate server cache from Cloud Firestore snapshot (keeps multi-instance & local cache aligned)
   app.post('/api/admin/hydrate', requireAuth('admin'), (req, res) => {
     const body = req.body as Partial<{
@@ -3708,6 +4179,8 @@ async function startServer() {
       studentLmsProgress: Record<string, Record<string, LmsModuleProgress>>;
       attendanceUpdatedAtByStudent: Record<string, string>;
       futsalRegistrations: FutsalRegistrationRecord[];
+      tkjConfig: TkjConfig;
+      tkjRecords: TkjAssessmentRecord[];
       forceOverwrite: boolean;
     }>;
 
@@ -3893,6 +4366,36 @@ async function startServer() {
           }
         });
         db.futsalRegistrations = Array.from(mergedFutsal.values());
+      }
+    }
+    if (body.tkjConfig && typeof body.tkjConfig === 'object') {
+      db.tkjConfig = normalizeTkjConfig(body.tkjConfig);
+    }
+    if (Array.isArray(body.tkjRecords)) {
+      const cfg = getTkjConfig(db);
+      const stuMap = new Map(db.students.map((s) => [s.id, s]));
+      if (body.forceOverwrite || !Array.isArray(db.tkjRecords) || db.tkjRecords.length === 0) {
+        db.tkjRecords = body.tkjRecords.map((r) =>
+          recomputeTkjRecordScores(r, stuMap.get(r.studentId)?.gender ?? 'L', cfg)
+        );
+      } else {
+        const mergedTkj = new Map<string, TkjAssessmentRecord>();
+        const parseTs = (iso?: string) => (iso ? Date.parse(iso) || 0 : 0);
+        db.tkjRecords.forEach((r) => mergedTkj.set(r.id, r));
+        body.tkjRecords.forEach((incomingR) => {
+          const prev = mergedTkj.get(incomingR.id);
+          if (!prev || parseTs(incomingR.updatedAt) >= parseTs(prev.updatedAt)) {
+            mergedTkj.set(
+              incomingR.id,
+              recomputeTkjRecordScores(
+                incomingR,
+                stuMap.get(incomingR.studentId)?.gender ?? 'L',
+                cfg
+              )
+            );
+          }
+        });
+        db.tkjRecords = Array.from(mergedTkj.values());
       }
     }
 

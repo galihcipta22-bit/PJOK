@@ -7,12 +7,13 @@ import {
   isFirebaseAdminReady,
   signInAdminWithGoogle,
 } from '../lib/cloudStore.ts';
+import { detectClientDeviceType } from '../utils/presence.ts';
 
 interface LoginModalProps {
   open: boolean;
   initialTab: 'student' | 'admin';
   onClose: () => void;
-  onStudentSuccess: (token: string, nis: string) => void;
+  onStudentSuccess: (token: string, nis: string, eventId?: string) => void;
   onAdminSuccess: (token: string) => void;
 }
 
@@ -36,18 +37,24 @@ export function LoginModal({
     setError('');
     setLoading(true);
     const cleanNis = nis.trim();
+    const deviceType = detectClientDeviceType();
+    const loginEventId = `login_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     try {
       const apiRes = await tryJsonApiFetch<{ token?: string; error?: string }>(
         '/api/auth/student',
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ nis: cleanNis }),
+          body: JSON.stringify({
+            nis: cleanNis,
+            deviceType,
+            eventId: loginEventId,
+          }),
         }
       );
 
       if (apiRes.reachable && apiRes.ok && apiRes.data.token) {
-        onStudentSuccess(apiRes.data.token, cleanNis);
+        onStudentSuccess(apiRes.data.token, cleanNis, loginEventId);
         onClose();
         return;
       }
@@ -55,7 +62,7 @@ export function LoginModal({
       // Cross-device fallback: verify student report in Cloud Firestore by hashed NISN
       const cloudReport = await getStudentReportFromCloudByNis(cleanNis);
       if (cloudReport) {
-        onStudentSuccess(`cloud-student:${cleanNis}`, cleanNis);
+        onStudentSuccess(`cloud-student:${cleanNis}`, cleanNis, loginEventId);
         onClose();
         return;
       }
@@ -67,7 +74,7 @@ export function LoginModal({
     } catch {
       const cloudReport = await getStudentReportFromCloudByNis(cleanNis);
       if (cloudReport) {
-        onStudentSuccess(`cloud-student:${cleanNis}`, cleanNis);
+        onStudentSuccess(`cloud-student:${cleanNis}`, cleanNis, loginEventId);
         onClose();
         return;
       }

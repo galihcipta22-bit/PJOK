@@ -5,6 +5,8 @@ import type {
   StudentPortalPayload,
   StudentRecord,
   TalentRecommendation,
+  TkjAssessmentRecord,
+  TkjConfig,
 } from '../types.ts';
 import {
   buildAutoGradeDescription,
@@ -12,6 +14,7 @@ import {
   resolveUnifiedPengetahuanScore,
 } from './gradeDescription.ts';
 import { mergeStudentLmsProgressMaps } from './lmsDefaults.ts';
+import { buildFutTkjAttributes } from './tkjAssessment.ts';
 
 export const PJOK_MATERIALS = [
   { code: 'ATLETIK', name: 'Atletik & Lari Sprint' },
@@ -568,7 +571,9 @@ export function computeFutStats(
   grades: GradeRecord[],
   attendance: AttendanceRecord[],
   targetSemester?: string,
-  materials?: Array<{ code: string; name: string }>
+  materials?: Array<{ code: string; name: string }>,
+  tkjRecordsOrRecord?: TkjAssessmentRecord[] | TkjAssessmentRecord | null,
+  tkjConfig?: Partial<TkjConfig> | null
 ): FutCardStats {
   const scopedGrades = targetSemester
     ? grades.filter((g) => g.semester === targetSemester)
@@ -823,6 +828,27 @@ export function computeFutStats(
   const bestMaterialScore =
     topPractice?.praktikScore ?? topPengetahuan?.pengetahuanScore ?? null;
 
+  const resolvedTkjRecord: TkjAssessmentRecord | null = Array.isArray(
+    tkjRecordsOrRecord
+  )
+    ? (targetSemester
+        ? tkjRecordsOrRecord.find(
+            (r) =>
+              r.studentId === student.id && r.semester === targetSemester
+          )
+        : undefined) ??
+      tkjRecordsOrRecord.find((r) => r.studentId === student.id) ??
+      null
+    : tkjRecordsOrRecord && tkjRecordsOrRecord.studentId === student.id
+      ? tkjRecordsOrRecord
+      : null;
+
+  const tkjComputed = buildFutTkjAttributes(
+    resolvedTkjRecord,
+    student.gender,
+    tkjConfig
+  );
+
   return {
     ovr,
     tier,
@@ -835,6 +861,15 @@ export function computeFutStats(
     tak,
     dis,
     spo,
+    edc: tkjComputed.edc,
+    stg: tkjComputed.stg,
+    spd: tkjComputed.spd,
+    agt: tkjComputed.agt,
+    flx: tkjComputed.flx,
+    exp: tkjComputed.exp,
+    tkjAttributes: tkjComputed.tkjAttributes,
+    tkjOverallScore: tkjComputed.tkjOverallScore,
+    tkjPredicate: tkjComputed.tkjPredicate,
     attendanceRate,
     avgPraktik,
     avgPengetahuan,
@@ -1214,13 +1249,21 @@ export function pickFresherStudentPayload(
     ? other.notifications
     : chosen.notifications;
 
+  const resolvedTkjRecords =
+    chosen.tkjRecords && chosen.tkjRecords.length > 0
+      ? chosen.tkjRecords
+      : other.tkjRecords;
+  const resolvedTkjConfig = chosen.tkjConfig ?? other.tkjConfig;
+
   const recomputedFutStats = shouldUseOtherAttendance
     ? computeFutStats(
         chosen.student,
         chosen.grades,
         finalAttendance,
         chosen.settings?.activeSemester,
-        chosen.availableMaterials
+        chosen.availableMaterials,
+        resolvedTkjRecords,
+        resolvedTkjConfig
       )
     : chosen.futStats;
 
@@ -1254,5 +1297,7 @@ export function pickFresherStudentPayload(
         ? chosen.lmsQuestions
         : other.lmsQuestions,
     lmsProgress: mergedProgress,
+    ...(resolvedTkjConfig ? { tkjConfig: resolvedTkjConfig } : {}),
+    ...(resolvedTkjRecords ? { tkjRecords: resolvedTkjRecords } : {}),
   };
 }

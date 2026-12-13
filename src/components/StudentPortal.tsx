@@ -1,8 +1,10 @@
 import {
+  Activity,
   Award,
   BookOpen,
   Compass,
   CreditCard,
+  Download,
   QrCode,
   Sparkles,
   Trophy,
@@ -46,6 +48,11 @@ import {
   normalizeExamQuestionList,
 } from '../utils/examBank.ts';
 import {
+  getTkjClassification,
+  normalizeTkjConfig,
+} from '../utils/tkjAssessment.ts';
+import { exportTkjSelfAssessmentPdf } from '../utils/tkjPdfExport.ts';
+import {
   getPengetahuanDescription,
   getPraktikDescription,
   getScorePredicateInfo,
@@ -58,6 +65,7 @@ import {
   mergeStudentLmsProgressMaps,
   normalizeLmsModuleList,
 } from '../utils/lmsDefaults.ts';
+import { detectClientDeviceType } from '../utils/presence.ts';
 import { resolveCloudMediaUrl } from './CloudImage.tsx';
 import { FutAthleteCard } from './FutAthleteCard.tsx';
 import { FutsalRegistrationView } from './FutsalRegistrationView.tsx';
@@ -91,6 +99,7 @@ export function StudentPortal({
     settings.activeSemester
   );
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
+  const [exportingTkjPdf, setExportingTkjPdf] = useState<boolean>(false);
 
   const lmsStorageKey = `pjok_lms_progress_${student.nis}`;
   const [localLmsProgress, setLocalLmsProgress] = useState<
@@ -425,6 +434,7 @@ export function StudentPortal({
 
     const sendPresence = (forceCloud = false) => {
       const now = Date.now();
+      const deviceType = detectClientDeviceType();
       const isVisible =
         typeof document === 'undefined' ||
         document.visibilityState === 'visible';
@@ -440,6 +450,7 @@ export function StudentPortal({
           body: JSON.stringify({
             activity: currentOnlineActivity,
             isOnline: true,
+            deviceType,
           }),
         }).catch(() => {
           // ignore transient network errors
@@ -456,6 +467,7 @@ export function StudentPortal({
           nis: cleanNis,
           isOnline: true,
           activity: currentOnlineActivity,
+          deviceType,
         });
       }
     };
@@ -465,6 +477,7 @@ export function StudentPortal({
     const intervalId = window.setInterval(() => {
       if (document.visibilityState !== 'visible') return;
       const now = Date.now();
+      const deviceType = detectClientDeviceType();
       if (
         !token.startsWith('cloud-student:') &&
         now - lastServerPresenceAtRef.current >= 32_000
@@ -479,6 +492,7 @@ export function StudentPortal({
           body: JSON.stringify({
             activity: currentOnlineActivity,
             isOnline: true,
+            deviceType,
           }),
         }).catch(() => {
           // ignore transient network errors
@@ -491,6 +505,7 @@ export function StudentPortal({
           nis: cleanNis,
           isOnline: true,
           activity: currentOnlineActivity,
+          deviceType,
         });
       }
     }, 35_000);
@@ -506,7 +521,10 @@ export function StudentPortal({
 
     const handlePageHide = () => {
       if (!token.startsWith('cloud-student:') && typeof navigator !== 'undefined') {
-        const payloadBody = JSON.stringify({ token });
+        const payloadBody = JSON.stringify({
+          token,
+          deviceType: detectClientDeviceType(),
+        });
         if (typeof navigator.sendBeacon === 'function') {
           navigator.sendBeacon(
             '/api/student/logout',
@@ -549,9 +567,19 @@ export function StudentPortal({
         grades,
         attendance,
         selectedSemester,
-        payload.availableMaterials
+        payload.availableMaterials,
+        payload.tkjRecords,
+        payload.tkjConfig
       ),
-    [student, grades, attendance, selectedSemester, payload.availableMaterials]
+    [
+      student,
+      grades,
+      attendance,
+      selectedSemester,
+      payload.availableMaterials,
+      payload.tkjRecords,
+      payload.tkjConfig,
+    ]
   );
 
   const dynamicTalent = useMemo(
@@ -1258,6 +1286,124 @@ export function StudentPortal({
             </div>
           </div>
 
+        </div>
+      </section>
+
+      {/* Profil Kebugaran Jasmani (TKJ — 6 Atribut FUT) */}
+      <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-4 sm:p-6">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <div className="flex items-center gap-2 text-xs font-semibold text-emerald-700">
+              <Activity className="h-4 w-4" />
+              <span>Tes Kebugaran Jasmani Indonesia (TKJI SMP)</span>
+            </div>
+            <h2 className="mt-1 font-display text-base font-bold text-slate-900 sm:text-lg">
+              6 Atribut Kebugaran Jasmani ({selectedSemester})
+            </h2>
+          </div>
+          <div className="flex flex-wrap items-center gap-2.5 font-mono text-xs font-semibold text-slate-700 tabular-nums">
+            <span>
+              Skor TKJ:{' '}
+              {dynamicFutStats.tkjOverallScore !== null &&
+              dynamicFutStats.tkjOverallScore !== undefined
+                ? dynamicFutStats.tkjOverallScore
+                : '-'}
+            </span>
+            {dynamicFutStats.tkjPredicate && (
+              <span className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 font-sans text-xs font-semibold text-slate-800">
+                {dynamicFutStats.tkjPredicate}
+              </span>
+            )}
+            <button
+              type="button"
+              disabled={exportingTkjPdf}
+              onClick={async () => {
+                setExportingTkjPdf(true);
+                try {
+                  await exportTkjSelfAssessmentPdf({
+                    settings,
+                    tkjConfig: normalizeTkjConfig(payload.tkjConfig),
+                    semester: selectedSemester,
+                    studentName: student.name,
+                    className: student.className,
+                    nis: student.nis,
+                    gender: student.gender,
+                  });
+                } finally {
+                  setExportingTkjPdf(false);
+                }
+              }}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-1.5 font-sans text-xs font-semibold text-emerald-800 transition-colors hover:bg-emerald-100 disabled:opacity-60"
+            >
+              <Download className="h-3.5 w-3.5 text-emerald-700" />
+              <span>
+                {exportingTkjPdf ? 'Menyiapkan...' : 'Unduh PDF Format TKJ'}
+              </span>
+            </button>
+          </div>
+        </div>
+
+        <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {(dynamicFutStats.tkjAttributes ?? []).map((attr) => {
+            const hasScore = attr.score !== null;
+            return (
+              <div
+                key={attr.abbr}
+                className="rounded-xl border border-slate-200 bg-slate-50 p-3.5"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="rounded bg-slate-900 px-1.5 py-0.5 font-mono text-[11px] font-bold text-white">
+                        {attr.abbr}
+                      </span>
+                      <span className="truncate text-xs font-bold text-slate-900">
+                        {attr.name}
+                      </span>
+                    </div>
+                    <p className="mt-1 truncate text-[11px] text-slate-500">
+                      {attr.categoryTitle}
+                    </p>
+                  </div>
+                  <div className="text-right">
+                    <p
+                      className={`font-mono text-lg font-bold tabular-nums ${
+                        !hasScore
+                          ? 'text-slate-400'
+                          : attr.score! >= 80
+                            ? 'text-emerald-700'
+                            : attr.score! >= 60
+                              ? 'text-amber-700'
+                              : 'text-red-600'
+                      }`}
+                    >
+                      {hasScore ? attr.score : '-'}
+                    </p>
+                    <p className="text-[10px] font-medium text-slate-500">
+                      {getTkjClassification(attr.score).shortLabel}
+                    </p>
+                  </div>
+                </div>
+                <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-slate-200">
+                  <div
+                    className={`h-full rounded-full ${
+                      !hasScore
+                        ? 'bg-slate-300'
+                        : attr.score! >= 80
+                          ? 'bg-emerald-600'
+                          : attr.score! >= 60
+                            ? 'bg-amber-500'
+                            : 'bg-red-500'
+                    }`}
+                    style={{ width: `${attr.score ?? 0}%` }}
+                  />
+                </div>
+                <p className="mt-2 truncate font-mono text-[11px] text-slate-600 tabular-nums">
+                  {attr.rawSummary}
+                </p>
+              </div>
+            );
+          })}
         </div>
       </section>
 

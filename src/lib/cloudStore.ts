@@ -21,6 +21,7 @@ import type {
   AdminDashboardPayload,
   AdminStudentSummary,
   AttendanceRecord,
+  DeviceCategory,
   ExamQuestion,
   ExamSettings,
   FutsalGenderCategory,
@@ -39,11 +40,28 @@ import type {
   StudentPortalPayload,
   StudentPresenceRecord,
   StudentRecord,
+  TkjAssessmentRecord,
+  TkjConfig,
   TopStudentOverviewItem,
+  VisitorDailyStats,
+  VisitorLogEvent,
+  VisitorPageKey,
+  VisitorStatsSummary,
 } from '../types.ts';
 import {
+  cloneDefaultTkjConfig,
+  normalizeTkjConfig,
+  recomputeTkjRecordScores,
+} from '../utils/tkjAssessment.ts';
+import {
+  STUDENT_PRESENCE_ONLINE_TTL_MS,
+  createEmptyVisitorDailyStats,
+  createEmptyVisitorStatsSummary,
   mergeStudentPresenceMaps,
+  normalizeDeviceCategory,
   normalizeStudentActivity,
+  normalizeVisitorPageKey,
+  parsePresenceTimestamp,
 } from '../utils/presence.ts';
 import {
   mergeFutsalRegistrationLists,
@@ -868,6 +886,8 @@ function buildStudentReportPayload(params: {
   materials: MaterialDefinition[];
   lmsModules?: LmsModule[];
   lmsProgress?: Record<string, LmsModuleProgress>;
+  tkjConfig?: TkjConfig;
+  tkjRecords?: TkjAssessmentRecord[];
   attendanceUpdatedAt?: string;
 }): StudentPortalPayload {
   const {
@@ -882,10 +902,15 @@ function buildStudentReportPayload(params: {
     materials,
     lmsModules,
     lmsProgress,
+    tkjConfig,
+    tkjRecords,
     attendanceUpdatedAt,
   } = params;
 
   const sGrades = grades.filter((g) => g.studentId === student.id);
+  const sTkjRecords = (tkjRecords ?? [])
+    .filter((r) => r.studentId === student.id)
+    .map((r) => recomputeTkjRecordScores(r, student.gender, tkjConfig));
   const sAttendance = attendance
     .filter((a) => a.studentId === student.id)
     .sort((a, b) => `${b.date} ${b.time}`.localeCompare(`${a.date} ${a.time}`))
@@ -908,7 +933,9 @@ function buildStudentReportPayload(params: {
     sGrades,
     sAttendance,
     activeSem,
-    materials
+    materials,
+    sTkjRecords,
+    tkjConfig
   );
   const activeSemGrades = sGrades.filter((g) => g.semester === activeSem);
   const talent = analyzeTalent(student, activeSemGrades, sAttendance, futStats);
@@ -949,6 +976,8 @@ function buildStudentReportPayload(params: {
     talent,
     ...(publishedLmsModules ? { lmsModules: publishedLmsModules } : {}),
     ...(lmsProgress ? { lmsProgress } : {}),
+    ...(tkjConfig ? { tkjConfig: normalizeTkjConfig(tkjConfig) } : {}),
+    ...(sTkjRecords.length > 0 ? { tkjRecords: sTkjRecords } : {}),
     ...(attendanceUpdatedAt ? { attendanceUpdatedAt } : {}),
   });
 }
@@ -1021,12 +1050,22 @@ function normalizeStudentReport(
   const cleanAttResult = stripSeedDefaultAttendance(payload.attendance ?? []);
   const syncedAttendance = cleanAttResult.attendance;
   const activeSemGrades = syncedGrades.filter((g) => g.semester === activeSem);
+  const normalizedTkjConfig = payload.tkjConfig
+    ? normalizeTkjConfig(payload.tkjConfig)
+    : undefined;
+  const normalizedTkjRecords = Array.isArray(payload.tkjRecords)
+    ? payload.tkjRecords.map((r) =>
+        recomputeTkjRecordScores(r, payload.student.gender, normalizedTkjConfig)
+      )
+    : undefined;
   const recomputedFutStats = computeFutStats(
     payload.student,
     syncedGrades,
     syncedAttendance,
     activeSem,
-    effectiveMaterials
+    effectiveMaterials,
+    normalizedTkjRecords,
+    normalizedTkjConfig
   );
   const recomputedTalent = analyzeTalent(
     payload.student,
@@ -1036,6 +1075,8 @@ function normalizeStudentReport(
   );
   return {
     ...payload,
+    ...(normalizedTkjConfig ? { tkjConfig: normalizedTkjConfig } : {}),
+    ...(normalizedTkjRecords ? { tkjRecords: normalizedTkjRecords } : {}),
     grades: syncedGrades,
     attendance: syncedAttendance,
     futStats: recomputedFutStats,
@@ -1700,6 +1741,10 @@ interface CloudPresenceShardEntry {
   loggedInAt?: string;
   loggedOutAt?: string;
   activity?: StudentOnlineActivity;
+  loginCount?: number;
+  deviceType?: DeviceCategory;
+  lastDurationSec?: number;
+  totalOnlineSeconds?: number;
 }
 
 function sanitizePresenceShardEntry(
@@ -1711,6 +1756,21 @@ function sanitizePresenceShardEntry(
     typeof obj.lastSeenAt === 'string' && obj.lastSeenAt.trim()
       ? obj.lastSeenAt.trim().slice(0, 64)
       : new Date().toISOString();
+  const loginCount =
+    typeof obj.loginCount === 'number' && Number.isFinite(obj.loginCount)
+      ? Math.max(0, Math.round(obj.loginCount))
+      : undefined;
+  const lastDurationSec =
+    typeof obj.lastDurationSec === 'number' &&
+    Number.isFinite(obj.lastDurationSec)
+      ? Math.max(0, Math.round(obj.lastDurationSec))
+      : undefined;
+  const totalOnlineSeconds =
+    typeof obj.totalOnlineSeconds === 'number' &&
+    Number.isFinite(obj.totalOnlineSeconds)
+      ? Math.max(0, Math.round(obj.totalOnlineSeconds))
+      : undefined;
+
   const clean: CloudPresenceShardEntry = {
     isOnline: Boolean(obj.isOnline),
     lastSeenAt,
@@ -1723,6 +1783,12 @@ function sanitizePresenceShardEntry(
     activity: normalizeStudentActivity(
       typeof obj.activity === 'string' ? obj.activity : undefined
     ),
+    ...(typeof obj.deviceType === 'string'
+      ? { deviceType: normalizeDeviceCategory(obj.deviceType) }
+      : {}),
+    ...(loginCount !== undefined ? { loginCount } : {}),
+    ...(lastDurationSec !== undefined ? { lastDurationSec } : {}),
+    ...(totalOnlineSeconds !== undefined ? { totalOnlineSeconds } : {}),
   };
   return stripUndefined(clean as unknown as Record<string, unknown>) as unknown as CloudPresenceShardEntry;
 }
@@ -1731,6 +1797,7 @@ export async function updateStudentPresenceInCloud(params: {
   nis: string;
   isOnline: boolean;
   activity?: StudentOnlineActivity;
+  deviceType?: DeviceCategory;
   loggedInAt?: string;
   loggedOutAt?: string;
   markLogin?: boolean;
@@ -1744,7 +1811,8 @@ export async function updateStudentPresenceInCloud(params: {
     const shardId = getLmsShardIdFromReportId(reportId);
     shardPath = `student_presence_shards/${shardId}`;
     const shardRef = doc(db, 'student_presence_shards', shardId);
-    const nowIso = new Date().toISOString();
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
 
     await withCloudRetry(
       () =>
@@ -1768,6 +1836,28 @@ export async function updateStudentPresenceInCloud(params: {
               ? undefined
               : params.loggedOutAt || prev?.loggedOutAt;
 
+          const nextLoginCount = params.markLogin
+            ? (prev?.loginCount ?? 0) + 1
+            : prev?.loginCount ?? (params.isOnline ? 1 : 0);
+
+          let nextLastDurationSec = prev?.lastDurationSec;
+          let nextTotalOnlineSec = prev?.totalOnlineSeconds ?? 0;
+          if (params.markLogout) {
+            const startMs =
+              parsePresenceTimestamp(prev?.loggedInAt) ||
+              parsePresenceTimestamp(prev?.lastSeenAt);
+            if (startMs > 0 && nowMs >= startMs) {
+              const sessionSec = Math.min(
+                60 * 60 * 12,
+                Math.max(1, Math.floor((nowMs - startMs) / 1000))
+              );
+              nextLastDurationSec = sessionSec;
+              nextTotalOnlineSec += sessionSec;
+            }
+          }
+
+          const nextDevice = params.deviceType || prev?.deviceType;
+
           const entry = stripUndefined({
             isOnline: params.isOnline,
             lastSeenAt: nowIso,
@@ -1776,6 +1866,14 @@ export async function updateStudentPresenceInCloud(params: {
             activity: normalizeStudentActivity(
               params.activity ?? prev?.activity ?? 'Portal'
             ),
+            ...(nextDevice ? { deviceType: nextDevice } : {}),
+            ...(nextLoginCount > 0 ? { loginCount: nextLoginCount } : {}),
+            ...(nextLastDurationSec !== undefined
+              ? { lastDurationSec: nextLastDurationSec }
+              : {}),
+            ...(nextTotalOnlineSec > 0
+              ? { totalOnlineSeconds: nextTotalOnlineSec }
+              : {}),
           } as unknown as Record<string, unknown>) as unknown as CloudPresenceShardEntry;
 
           if (!snap.exists()) {
@@ -1804,6 +1902,504 @@ export async function updateStudentPresenceInCloud(params: {
     console.warn('Cloud student presence update warning:', msg);
     return false;
   }
+}
+
+function getLocalDateKeyClient(now = new Date()): string {
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+}
+
+function parseCloudVisitorStatsDoc(
+  rawData: Record<string, unknown> | undefined,
+  studentsByReportId?: Map<string, string>
+): VisitorStatsSummary {
+  const base = createEmptyVisitorStatsSummary();
+  if (!rawData) return base;
+
+  const pageViewsRaw = (rawData.pageViewsBySection ?? {}) as Record<
+    string,
+    unknown
+  >;
+  const dailyBucketsRaw = (rawData.dailyBuckets ?? {}) as Record<
+    string,
+    Record<string, unknown>
+  >;
+  const activeVisitorsRaw = (rawData.activeVisitors ?? {}) as Record<
+    string,
+    unknown
+  >;
+  const recentEventsRaw = Array.isArray(rawData.recentEvents)
+    ? (rawData.recentEvents as Array<Record<string, unknown>>)
+    : [];
+
+  const nowMs = Date.now();
+  let activePublicVisitors = 0;
+  Object.values(activeVisitorsRaw).forEach((val) => {
+    const tsStr =
+      typeof val === 'string'
+        ? val
+        : val && typeof val === 'object'
+          ? String((val as Record<string, unknown>).ts ?? '')
+          : '';
+    const tsMs = parsePresenceTimestamp(tsStr);
+    if (tsMs > 0 && nowMs - tsMs <= STUDENT_PRESENCE_ONLINE_TTL_MS) {
+      activePublicVisitors += 1;
+    }
+  });
+
+  const dailyStats: Record<string, VisitorDailyStats> = {};
+  Object.entries(dailyBucketsRaw).forEach(([dateKey, dObj]) => {
+    if (!dObj || typeof dObj !== 'object') return;
+    const empty = createEmptyVisitorDailyStats(dateKey);
+    const rawPages = (dObj.byPage ?? {}) as Record<string, unknown>;
+    const rawHours = (dObj.byHour ?? {}) as Record<string, unknown>;
+    const byHour: Record<string, number> = {};
+    Object.entries(rawHours).forEach(([hr, cnt]) => {
+      if (typeof cnt === 'number' && Number.isFinite(cnt)) {
+        byHour[hr] = Math.max(0, Math.round(cnt));
+      }
+    });
+    dailyStats[dateKey] = {
+      ...empty,
+      date: dateKey,
+      visits: Math.max(0, Math.round(Number(dObj.visits) || 0)),
+      pageViews: Math.max(0, Math.round(Number(dObj.pageViews) || 0)),
+      uniqueVisitors: Math.max(
+        0,
+        Math.round(Number(dObj.uniqueVisitors) || 0)
+      ),
+      studentLogins: Math.max(0, Math.round(Number(dObj.studentLogins) || 0)),
+      mobileVisits: Math.max(0, Math.round(Number(dObj.mobileVisits) || 0)),
+      desktopVisits: Math.max(0, Math.round(Number(dObj.desktopVisits) || 0)),
+      byPage: {
+        dashboard: Math.max(0, Math.round(Number(rawPages.dashboard) || 0)),
+        exam: Math.max(0, Math.round(Number(rawPages.exam) || 0)),
+        futsal: Math.max(0, Math.round(Number(rawPages.futsal) || 0)),
+        student_portal: Math.max(
+          0,
+          Math.round(Number(rawPages.student_portal) || 0)
+        ),
+      },
+      byHour,
+    };
+  });
+
+  const recentEvents: VisitorLogEvent[] = recentEventsRaw
+    .map((ev) => {
+      const ref =
+        typeof ev.studentRef === 'string' && ev.studentRef
+          ? ev.studentRef
+          : undefined;
+      const resolvedStudentId =
+        (ref && studentsByReportId?.get(ref)) || undefined;
+      return {
+        id: String(ev.id ?? ''),
+        timestamp: String(ev.ts ?? ev.timestamp ?? ''),
+        kind: (ev.kind === 'student_login' ||
+        ev.kind === 'student_logout' ||
+        ev.kind === 'student_activity'
+          ? ev.kind
+          : 'public_visit') as VisitorLogEvent['kind'],
+        page: String(ev.page ?? 'dashboard'),
+        deviceType: normalizeDeviceCategory(
+          typeof ev.device === 'string'
+            ? ev.device
+            : typeof ev.deviceType === 'string'
+              ? ev.deviceType
+              : undefined
+        ),
+        ...(resolvedStudentId ? { studentId: resolvedStudentId } : {}),
+        ...(ref ? { studentRef: ref } : {}),
+      };
+    })
+    .filter((ev) => ev.id && ev.timestamp);
+
+  return {
+    totalVisits: Math.max(0, Math.round(Number(rawData.totalVisits) || 0)),
+    totalPageViews: Math.max(
+      0,
+      Math.round(Number(rawData.totalPageViews) || 0)
+    ),
+    totalStudentLogins: Math.max(
+      0,
+      Math.round(Number(rawData.totalStudentLogins) || 0)
+    ),
+    deviceBreakdown: {
+      mobile: Math.max(0, Math.round(Number(rawData.deviceMobile) || 0)),
+      desktop: Math.max(0, Math.round(Number(rawData.deviceDesktop) || 0)),
+    },
+    pageBreakdown: {
+      dashboard: Math.max(0, Math.round(Number(pageViewsRaw.dashboard) || 0)),
+      exam: Math.max(0, Math.round(Number(pageViewsRaw.exam) || 0)),
+      futsal: Math.max(0, Math.round(Number(pageViewsRaw.futsal) || 0)),
+      student_portal: Math.max(
+        0,
+        Math.round(Number(pageViewsRaw.student_portal) || 0)
+      ),
+    },
+    dailyStats,
+    recentEvents,
+    activePublicVisitors,
+    updatedAt: firestoreTimestampToIso(
+      rawData.updatedAt,
+      new Date().toISOString()
+    ),
+  };
+}
+
+export async function recordVisitorStatsInCloud(params: {
+  sessionId?: string;
+  kind: 'public_visit' | 'student_login' | 'student_logout';
+  page: VisitorPageKey | string;
+  deviceType: DeviceCategory;
+  studentNis?: string;
+  isNewSession?: boolean;
+  isNewDayVisitor?: boolean;
+  eventId?: string;
+}): Promise<boolean> {
+  const docRef = doc(db, 'public_visitor_stats', 'summary');
+  try {
+    const cleanNis = (params.studentNis ?? '').trim();
+    const studentRef = cleanNis
+      ? await sha256Hex(`smpn2pjok_${cleanNis}`)
+      : undefined;
+    const now = new Date();
+    const nowMs = now.getTime();
+    const nowIso = now.toISOString();
+    const dateKey = getLocalDateKeyClient(now);
+    const hourKey = String(now.getHours()).padStart(2, '0');
+    const pageKey = normalizeVisitorPageKey(params.page);
+    const cleanSessId = String(params.sessionId ?? '')
+      .replace(/[^a-zA-Z0-9_-]/g, '')
+      .slice(0, 48);
+    const evId =
+      params.eventId ||
+      `cld_${nowMs}_${Math.random().toString(36).slice(2, 7)}`;
+
+    await withCloudRetry(
+      () =>
+        runTransaction(db, async (tx) => {
+          const snap = await tx.get(docRef);
+          const raw = snap.exists()
+            ? (snap.data() as Record<string, unknown>)
+            : {};
+
+          let totalVisits = Math.max(
+            0,
+            Math.round(Number(raw.totalVisits) || 0)
+          );
+          let totalPageViews = Math.max(
+            0,
+            Math.round(Number(raw.totalPageViews) || 0)
+          );
+          let totalStudentLogins = Math.max(
+            0,
+            Math.round(Number(raw.totalStudentLogins) || 0)
+          );
+          let deviceMobile = Math.max(
+            0,
+            Math.round(Number(raw.deviceMobile) || 0)
+          );
+          let deviceDesktop = Math.max(
+            0,
+            Math.round(Number(raw.deviceDesktop) || 0)
+          );
+
+          const rawPages = (raw.pageViewsBySection ?? {}) as Record<
+            string,
+            unknown
+          >;
+          const pageViewsBySection: Record<VisitorPageKey, number> = {
+            dashboard: Math.max(0, Math.round(Number(rawPages.dashboard) || 0)),
+            exam: Math.max(0, Math.round(Number(rawPages.exam) || 0)),
+            futsal: Math.max(0, Math.round(Number(rawPages.futsal) || 0)),
+            student_portal: Math.max(
+              0,
+              Math.round(Number(rawPages.student_portal) || 0)
+            ),
+          };
+
+          const rawBuckets = (raw.dailyBuckets ?? {}) as Record<
+            string,
+            Record<string, unknown>
+          >;
+          const dailyBuckets: Record<string, Record<string, unknown>> = {};
+          Object.keys(rawBuckets)
+            .sort((a, b) => b.localeCompare(a))
+            .slice(0, 29)
+            .forEach((k) => {
+              if (rawBuckets[k] && typeof rawBuckets[k] === 'object') {
+                dailyBuckets[k] = { ...rawBuckets[k] };
+              }
+            });
+
+          const curBucket = (dailyBuckets[dateKey] ?? {}) as Record<
+            string,
+            unknown
+          >;
+          const curBucketPages = (curBucket.byPage ?? {}) as Record<
+            string,
+            unknown
+          >;
+          const curBucketHours = (curBucket.byHour ?? {}) as Record<
+            string,
+            unknown
+          >;
+          const nextBucket = {
+            visits: Math.max(0, Math.round(Number(curBucket.visits) || 0)),
+            pageViews: Math.max(
+              0,
+              Math.round(Number(curBucket.pageViews) || 0)
+            ),
+            uniqueVisitors: Math.max(
+              0,
+              Math.round(Number(curBucket.uniqueVisitors) || 0)
+            ),
+            studentLogins: Math.max(
+              0,
+              Math.round(Number(curBucket.studentLogins) || 0)
+            ),
+            mobileVisits: Math.max(
+              0,
+              Math.round(Number(curBucket.mobileVisits) || 0)
+            ),
+            desktopVisits: Math.max(
+              0,
+              Math.round(Number(curBucket.desktopVisits) || 0)
+            ),
+            byPage: {
+              dashboard: Math.max(
+                0,
+                Math.round(Number(curBucketPages.dashboard) || 0)
+              ),
+              exam: Math.max(0, Math.round(Number(curBucketPages.exam) || 0)),
+              futsal: Math.max(
+                0,
+                Math.round(Number(curBucketPages.futsal) || 0)
+              ),
+              student_portal: Math.max(
+                0,
+                Math.round(Number(curBucketPages.student_portal) || 0)
+              ),
+            },
+            byHour: Object.fromEntries(
+              Object.entries(curBucketHours).map(([h, v]) => [
+                h,
+                Math.max(0, Math.round(Number(v) || 0)),
+              ])
+            ) as Record<string, number>,
+          };
+
+          if (params.kind === 'public_visit') {
+            totalPageViews += 1;
+            nextBucket.pageViews += 1;
+            pageViewsBySection[pageKey] += 1;
+            nextBucket.byPage[pageKey] += 1;
+            nextBucket.byHour[hourKey] = (nextBucket.byHour[hourKey] ?? 0) + 1;
+            if (params.isNewSession) {
+              totalVisits += 1;
+              nextBucket.visits += 1;
+              if (params.deviceType === 'Mobile') {
+                deviceMobile += 1;
+                nextBucket.mobileVisits += 1;
+              } else {
+                deviceDesktop += 1;
+                nextBucket.desktopVisits += 1;
+              }
+            }
+            if (params.isNewDayVisitor) {
+              nextBucket.uniqueVisitors += 1;
+            }
+          } else if (params.kind === 'student_login') {
+            totalStudentLogins += 1;
+            totalVisits += 1;
+            totalPageViews += 1;
+            pageViewsBySection.student_portal += 1;
+            nextBucket.studentLogins += 1;
+            nextBucket.visits += 1;
+            nextBucket.pageViews += 1;
+            nextBucket.byPage.student_portal += 1;
+            nextBucket.byHour[hourKey] = (nextBucket.byHour[hourKey] ?? 0) + 1;
+            if (params.deviceType === 'Mobile') {
+              deviceMobile += 1;
+              nextBucket.mobileVisits += 1;
+            } else {
+              deviceDesktop += 1;
+              nextBucket.desktopVisits += 1;
+            }
+          }
+
+          dailyBuckets[dateKey] = nextBucket;
+          const trimmedDailyBuckets: Record<string, Record<string, unknown>> =
+            {};
+          Object.keys(dailyBuckets)
+            .sort((a, b) => b.localeCompare(a))
+            .slice(0, 30)
+            .forEach((k) => {
+              trimmedDailyBuckets[k] = dailyBuckets[k];
+            });
+
+          const rawActive = (raw.activeVisitors ?? {}) as Record<
+            string,
+            unknown
+          >;
+          const activeEntries: Array<[string, string]> = [];
+          Object.entries(rawActive).forEach(([sKey, sVal]) => {
+            const tsStr =
+              typeof sVal === 'string'
+                ? sVal
+                : sVal && typeof sVal === 'object'
+                  ? String((sVal as Record<string, unknown>).ts ?? '')
+                  : '';
+            const tsMs = parsePresenceTimestamp(tsStr);
+            if (tsMs > 0 && nowMs - tsMs <= STUDENT_PRESENCE_ONLINE_TTL_MS) {
+              activeEntries.push([sKey, tsStr]);
+            }
+          });
+          if (cleanSessId && params.kind === 'public_visit') {
+            const filtered = activeEntries.filter(([k]) => k !== cleanSessId);
+            filtered.push([cleanSessId, nowIso]);
+            activeEntries.splice(0, activeEntries.length, ...filtered);
+          } else if (cleanSessId && params.kind === 'student_login') {
+            const filtered = activeEntries.filter(([k]) => k !== cleanSessId);
+            activeEntries.splice(0, activeEntries.length, ...filtered);
+          }
+          const activeVisitors: Record<string, string> = Object.fromEntries(
+            activeEntries
+              .sort((a, b) => b[1].localeCompare(a[1]))
+              .slice(0, 100)
+          );
+
+          const prevEvents = Array.isArray(raw.recentEvents)
+            ? (raw.recentEvents as Array<Record<string, unknown>>)
+            : [];
+          const nextEvent = stripUndefined({
+            id: evId.slice(0, 96),
+            ts: nowIso,
+            kind: params.kind,
+            page: String(params.page).slice(0, 48),
+            device: params.deviceType,
+            ...(studentRef ? { studentRef } : {}),
+          });
+          const recentEvents = prevEvents.some((e) => e.id === nextEvent.id)
+            ? prevEvents.slice(0, 50)
+            : [nextEvent, ...prevEvents].slice(0, 50);
+
+          const payload = sanitizeForFirestore({
+            id: 'summary',
+            totalVisits,
+            totalPageViews,
+            totalStudentLogins,
+            deviceMobile,
+            deviceDesktop,
+            pageViewsBySection,
+            dailyBuckets: trimmedDailyBuckets,
+            activeVisitors,
+            recentEvents,
+          });
+
+          if (!snap.exists()) {
+            tx.set(docRef, {
+              ...payload,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+            return;
+          }
+
+          tx.update(docRef, {
+            ...payload,
+            updatedAt: serverTimestamp(),
+          });
+        }),
+      'public_visitor_stats_upsert'
+    );
+    return true;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.toLowerCase().includes('missing or insufficient permissions')) {
+      handleFirestoreError(
+        err,
+        OperationType.WRITE,
+        'public_visitor_stats/summary'
+      );
+    }
+    console.warn('Cloud visitor stats update warning:', msg);
+    return false;
+  }
+}
+
+export async function fetchPublicVisitorStatsFromCloud(
+  students: Array<{ id: string; nis: string }>
+): Promise<VisitorStatsSummary> {
+  try {
+    const reportIdToStudentId = new Map<string, string>();
+    await Promise.all(
+      students.map(async (stu) => {
+        const cleanNis = stu.nis.trim();
+        if (!cleanNis) return;
+        const rId = await sha256Hex(`smpn2pjok_${cleanNis}`);
+        reportIdToStudentId.set(rId, stu.id);
+      })
+    );
+    const snap = await getDoc(doc(db, 'public_visitor_stats', 'summary'));
+    if (!snap.exists()) return createEmptyVisitorStatsSummary();
+    return parseCloudVisitorStatsDoc(
+      snap.data() as Record<string, unknown>,
+      reportIdToStudentId
+    );
+  } catch (err) {
+    console.warn('Cloud visitor stats fetch warning:', err);
+    return createEmptyVisitorStatsSummary();
+  }
+}
+
+export function subscribePublicVisitorStatsFromCloud(
+  students: Array<{ id: string; nis: string }>,
+  onUpdate: (stats: VisitorStatsSummary) => void
+): Unsubscribe {
+  let active = true;
+  let unsub: Unsubscribe | null = null;
+
+  void (async () => {
+    try {
+      const reportIdToStudentId = new Map<string, string>();
+      await Promise.all(
+        students.map(async (stu) => {
+          const cleanNis = stu.nis.trim();
+          if (!cleanNis) return;
+          const rId = await sha256Hex(`smpn2pjok_${cleanNis}`);
+          reportIdToStudentId.set(rId, stu.id);
+        })
+      );
+      if (!active) return;
+
+      unsub = onSnapshot(
+        doc(db, 'public_visitor_stats', 'summary'),
+        (snap) => {
+          if (!active || !snap.exists()) return;
+          onUpdate(
+            parseCloudVisitorStatsDoc(
+              snap.data() as Record<string, unknown>,
+              reportIdToStudentId
+            )
+          );
+        },
+        (error) => {
+          console.warn(
+            'Visitor stats live subscription warning:',
+            error.message
+          );
+        }
+      );
+    } catch (err) {
+      console.warn('Visitor stats subscription setup failed:', err);
+    }
+  })();
+
+  return () => {
+    active = false;
+    if (unsub) unsub();
+  };
 }
 
 export async function fetchPublicPresenceShardsFromCloud(
@@ -2661,6 +3257,8 @@ export async function syncGradeDeltaToCloud(params: {
               Object.keys(mergedStuLmsProg).length > 0
                 ? mergedStuLmsProg
                 : undefined,
+            tkjConfig: payload.tkjConfig,
+            tkjRecords: payload.tkjRecords,
           })
         );
         const reportRef = doc(db, 'student_reports', rId);
@@ -2714,6 +3312,8 @@ async function syncStudentReportsSubset(params: {
   materials: MaterialDefinition[];
   lmsModules?: LmsModule[];
   studentLmsProgress?: Record<string, Record<string, LmsModuleProgress>>;
+  tkjConfig?: TkjConfig;
+  tkjRecords?: TkjAssessmentRecord[];
   attendanceUpdatedAtByStudent?: Record<string, string>;
   pruneOrphans?: boolean;
   authoritativeLmsProgress?: boolean;
@@ -2732,6 +3332,8 @@ async function syncStudentReportsSubset(params: {
     materials,
     lmsModules,
     studentLmsProgress,
+    tkjConfig,
+    tkjRecords,
     attendanceUpdatedAtByStudent,
     pruneOrphans = false,
     authoritativeLmsProgress = false,
@@ -2830,6 +3432,8 @@ async function syncStudentReportsSubset(params: {
           Object.keys(mergedStuLmsProg).length > 0
             ? mergedStuLmsProg
             : undefined,
+        tkjConfig: tkjConfig ?? existingPayloadObj?.tkjConfig,
+        tkjRecords: tkjRecords ?? existingPayloadObj?.tkjRecords,
         attendanceUpdatedAt: resolvedAttUpdatedAt,
       })
     );
@@ -2967,6 +3571,8 @@ export async function syncConfigAndOverviewToCloud(
         materials: payload.availableMaterials,
         lmsModules: payload.lmsModules,
         studentLmsProgress: payload.studentLmsProgress,
+        tkjConfig: payload.tkjConfig,
+        tkjRecords: payload.tkjRecords,
       });
     }
 
@@ -3257,6 +3863,8 @@ export async function syncStudentLmsProgressDeltaToCloud(
         materials: payload.availableMaterials,
         lmsModules: payload.lmsModules,
         studentLmsProgress: payload.studentLmsProgress,
+        tkjConfig: payload.tkjConfig,
+        tkjRecords: payload.tkjRecords,
         authoritativeLmsProgress: overwrite,
       });
 
@@ -3598,6 +4206,8 @@ export async function syncAttendanceDeltaToCloud(
         materials: payload.availableMaterials,
         lmsModules: payload.lmsModules,
         studentLmsProgress: payload.studentLmsProgress,
+        tkjConfig: payload.tkjConfig,
+        tkjRecords: payload.tkjRecords,
         attendanceUpdatedAtByStudent: payload.attendanceUpdatedAtByStudent,
       });
 
@@ -3796,6 +4406,8 @@ export async function syncStudentsDeltaToCloud(
         semesterKkm: payload.semesterKkm,
         classKkm,
         materials: payload.availableMaterials,
+        tkjConfig: payload.tkjConfig,
+        tkjRecords: payload.tkjRecords,
       });
 
       await upsertPublicPortalSnapshots({
@@ -3816,6 +4428,250 @@ export async function syncStudentsDeltaToCloud(
       students: migratedStudents,
       classKkm,
     };
+  });
+}
+
+function serializeTkjRecordForFirestore(
+  rec: TkjAssessmentRecord,
+  ownerUid: string
+) {
+  const safeId = sanitizeFirestoreId(rec.id, 'tkj');
+  const safeStudentId = sanitizeFirestoreId(rec.studentId, 'stu');
+  const optNum = (v: number | null | undefined) =>
+    typeof v === 'number' && Number.isFinite(v) ? v : null;
+  return sanitizeForFirestore({
+    id: safeId,
+    studentId: safeStudentId,
+    semester: String(rec.semester ?? '').slice(0, 80),
+    edcMethod: rec.edcMethod === 'beep_test' ? 'beep_test' : 'run_1200m',
+    edcRunSeconds: optNum(rec.edcRunSeconds),
+    edcBeepLevel: optNum(rec.edcBeepLevel),
+    edcScore: optNum(rec.edcScore),
+    stgPushUpReps: optNum(rec.stgPushUpReps),
+    stgSitUpReps: optNum(rec.stgSitUpReps),
+    stgPushUpScore: optNum(rec.stgPushUpScore),
+    stgSitUpScore: optNum(rec.stgSitUpScore),
+    stgScore: optNum(rec.stgScore),
+    spdSprintSeconds: optNum(rec.spdSprintSeconds),
+    spdScore: optNum(rec.spdScore),
+    agtShuttleReps: optNum(rec.agtShuttleReps),
+    agtScore: optNum(rec.agtScore),
+    flxVsitCm: optNum(rec.flxVsitCm),
+    flxScore: optNum(rec.flxScore),
+    expJumpCm: optNum(rec.expJumpCm),
+    expScore: optNum(rec.expScore),
+    notes: String(rec.notes ?? '').slice(0, 480),
+    testedAt: rec.testedAt ? String(rec.testedAt).slice(0, 64) : null,
+    clientUpdatedAt: String(
+      rec.updatedAt || new Date().toISOString()
+    ).slice(0, 64),
+    ownerUid,
+  });
+}
+
+export async function upsertTkjConfigToCloud(
+  payload: AdminDashboardPayload
+): Promise<AdminDashboardPayload> {
+  return enqueueCloudSync(async () => {
+    const user = auth.currentUser;
+    if (!user || !isFirebaseAdminReady()) return payload;
+    const ownerUid = user.uid;
+    const cleanConfig = normalizeTkjConfig(
+      payload.tkjConfig ?? cloneDefaultTkjConfig()
+    );
+    const cfgRef = doc(db, 'tkj_config', 'main');
+    const existingSnap = await getDoc(cfgRef).catch((err) =>
+      handleFirestoreError(err, OperationType.GET, 'tkj_config/main')
+    );
+    const configPayload = sanitizeForFirestore({
+      id: 'main',
+      config: cleanConfig,
+      ownerUid,
+    });
+    if (existingSnap.exists()) {
+      await withCloudRetry(
+        () =>
+          updateDoc(cfgRef, {
+            config: configPayload.config,
+            updatedAt: serverTimestamp(),
+          }),
+        'tkj_config_update'
+      );
+    } else {
+      await withCloudRetry(
+        () =>
+          setDoc(cfgRef, {
+            ...configPayload,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }),
+        'tkj_config_create'
+      );
+    }
+
+    const stuMap = new Map(payload.students.map((s) => [s.id, s]));
+    const nextRecords = (payload.tkjRecords ?? []).map((r) =>
+      recomputeTkjRecordScores(r, stuMap.get(r.studentId)?.gender ?? 'L', cleanConfig)
+    );
+    if (nextRecords.length > 0) {
+      const queue = createSmartBatchQueue('tkj_config_recompute_records');
+      for (const rec of nextRecords) {
+        const serialized = serializeTkjRecordForFirestore(rec, ownerUid);
+        queue.addUpdate(doc(db, 'tkj_records', serialized.id), {
+          edcScore: serialized.edcScore,
+          stgPushUpScore: serialized.stgPushUpScore,
+          stgSitUpScore: serialized.stgSitUpScore,
+          stgScore: serialized.stgScore,
+          spdScore: serialized.spdScore,
+          agtScore: serialized.agtScore,
+          flxScore: serialized.flxScore,
+          expScore: serialized.expScore,
+          clientUpdatedAt: serialized.clientUpdatedAt,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await queue.commitAll();
+    }
+
+    const classKkm = normalizeClassKkmMap(payload.classKkm);
+    await syncStudentReportsSubset({
+      ownerUid,
+      students: payload.students,
+      allStudents: payload.students,
+      settings: payload.settings,
+      grades: payload.grades,
+      attendance: payload.attendance,
+      notifications: payload.notifications,
+      semesters: payload.availableSemesters,
+      semesterKkm: payload.semesterKkm,
+      classKkm,
+      materials: payload.availableMaterials,
+      lmsModules: payload.lmsModules,
+      studentLmsProgress: payload.studentLmsProgress,
+      tkjConfig: cleanConfig,
+      tkjRecords: nextRecords,
+    });
+
+    return {
+      ...payload,
+      tkjConfig: cleanConfig,
+      tkjRecords: nextRecords,
+    };
+  });
+}
+
+export async function syncTkjRecordsDeltaToCloud(
+  payload: AdminDashboardPayload,
+  opts?: {
+    affectedRecordIds?: string[];
+    deletedRecordIds?: string[];
+    affectedStudentIds?: string[];
+  }
+): Promise<AdminDashboardPayload> {
+  return enqueueCloudSync(async () => {
+    const user = auth.currentUser;
+    if (!user || !isFirebaseAdminReady()) return payload;
+    const ownerUid = user.uid;
+    const cleanConfig = normalizeTkjConfig(
+      payload.tkjConfig ?? cloneDefaultTkjConfig()
+    );
+    const affectedRecordSet = new Set(
+      (opts?.affectedRecordIds ?? []).map((id) => sanitizeFirestoreId(id, 'tkj'))
+    );
+    const deletedRecordSet = new Set(
+      (opts?.deletedRecordIds ?? []).map((id) => sanitizeFirestoreId(id, 'tkj'))
+    );
+    const allRecords = payload.tkjRecords ?? [];
+    const targetRecords =
+      affectedRecordSet.size > 0
+        ? allRecords.filter((r) =>
+            affectedRecordSet.has(sanitizeFirestoreId(r.id, 'tkj'))
+          )
+        : allRecords;
+
+    if (targetRecords.length > 0 || deletedRecordSet.size > 0) {
+      const existingSnapMap = new Map<string, Record<string, unknown>>();
+      const idsToCheck = Array.from(
+        new Set([
+          ...targetRecords.map((r) => sanitizeFirestoreId(r.id, 'tkj')),
+          ...Array.from(deletedRecordSet),
+        ])
+      );
+      if (idsToCheck.length <= 25) {
+        const snaps = await Promise.all(
+          idsToCheck.map((id) => getDoc(doc(db, 'tkj_records', id)))
+        );
+        snaps.forEach((s) => {
+          if (s.exists()) existingSnapMap.set(s.id, s.data());
+        });
+      } else {
+        const listSnap = await getDocs(
+          query(collection(db, 'tkj_records'), where('ownerUid', '==', ownerUid))
+        ).catch((err) =>
+          handleFirestoreError(err, OperationType.LIST, 'tkj_records')
+        );
+        listSnap.docs.forEach((d) => existingSnapMap.set(d.id, d.data()));
+      }
+
+      const queue = createSmartBatchQueue('tkj_records_delta');
+      for (const rec of targetRecords) {
+        const serialized = serializeTkjRecordForFirestore(rec, ownerUid);
+        const ref = doc(db, 'tkj_records', serialized.id);
+        if (existingSnapMap.has(serialized.id)) {
+          const {
+            id: _id,
+            studentId: _sid,
+            semester: _sem,
+            ownerUid: _owner,
+            ...updatable
+          } = serialized;
+          queue.addUpdate(ref, {
+            ...updatable,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          queue.addSet(ref, {
+            ...serialized,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+      for (const delId of deletedRecordSet) {
+        if (existingSnapMap.has(delId)) {
+          queue.addDelete(doc(db, 'tkj_records', delId));
+        }
+      }
+      await queue.commitAll();
+    }
+
+    const affectedStuSet = new Set(opts?.affectedStudentIds ?? []);
+    const affectedStudents =
+      affectedStuSet.size > 0
+        ? payload.students.filter((s) => affectedStuSet.has(s.id))
+        : payload.students;
+    if (affectedStudents.length > 0) {
+      const classKkm = normalizeClassKkmMap(payload.classKkm);
+      await syncStudentReportsSubset({
+        ownerUid,
+        students: affectedStudents,
+        allStudents: payload.students,
+        settings: payload.settings,
+        grades: payload.grades,
+        attendance: payload.attendance,
+        notifications: payload.notifications,
+        semesters: payload.availableSemesters,
+        semesterKkm: payload.semesterKkm,
+        classKkm,
+        materials: payload.availableMaterials,
+        lmsModules: payload.lmsModules,
+        studentLmsProgress: payload.studentLmsProgress,
+        tkjConfig: cleanConfig,
+        tkjRecords: allRecords,
+      });
+    }
+
+    return payload;
   });
 }
 
@@ -4221,6 +5077,8 @@ async function syncFullDatabaseToCloudInternal(
     materials: payload.availableMaterials,
     lmsModules: payload.lmsModules,
     studentLmsProgress: payload.studentLmsProgress,
+    tkjConfig: payload.tkjConfig,
+    tkjRecords: payload.tkjRecords,
     pruneOrphans: true,
   });
 
@@ -4280,6 +5138,88 @@ async function syncFullDatabaseToCloudInternal(
     }
   }
 
+  // 11. Sync /tkj_config/main and /tkj_records when provided
+  const cleanTkjConfig = normalizeTkjConfig(
+    payload.tkjConfig ?? cloneDefaultTkjConfig()
+  );
+  try {
+    const tkjCfgRef = doc(db, 'tkj_config', 'main');
+    const tkjCfgSnap = await getDoc(tkjCfgRef);
+    const serializedCfg = sanitizeForFirestore({
+      id: 'main',
+      config: cleanTkjConfig,
+      ownerUid,
+    });
+    if (tkjCfgSnap.exists()) {
+      if (!stableEqual(tkjCfgSnap.data().config, serializedCfg.config)) {
+        await withCloudRetry(
+          () =>
+            updateDoc(tkjCfgRef, {
+              config: serializedCfg.config,
+              updatedAt: serverTimestamp(),
+            }),
+          'full_tkj_config_update'
+        );
+      }
+    } else {
+      await withCloudRetry(
+        () =>
+          setDoc(tkjCfgRef, {
+            ...serializedCfg,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }),
+        'full_tkj_config_create'
+      );
+    }
+
+    if (Array.isArray(payload.tkjRecords) && payload.tkjRecords.length > 0) {
+      const existingTkjSnap = await getDocs(
+        query(collection(db, 'tkj_records'), where('ownerUid', '==', ownerUid))
+      );
+      const existingTkjMap = new Map(
+        existingTkjSnap.docs.map((d) => [d.id, d.data()])
+      );
+      const tkjQueue = createSmartBatchQueue('full_tkj_records_batch');
+      const stuGenderMap = new Map(migratedStudents.map((s) => [s.id, s.gender]));
+      for (const rawRec of payload.tkjRecords) {
+        const recomputedRec = recomputeTkjRecordScores(
+          rawRec,
+          stuGenderMap.get(rawRec.studentId) ?? 'L',
+          cleanTkjConfig
+        );
+        const serializedRec = serializeTkjRecordForFirestore(recomputedRec, ownerUid);
+        if (!targetStudentIds.has(serializedRec.studentId)) continue;
+        const ref = doc(db, 'tkj_records', serializedRec.id);
+        const existingRec = existingTkjMap.get(serializedRec.id);
+        if (existingRec) {
+          const {
+            id: _id,
+            studentId: _sid,
+            semester: _sem,
+            ownerUid: _owner,
+            ...updatable
+          } = serializedRec;
+          const changed = Object.entries(updatable).some(
+            ([k, v]) => !stableEqual(existingRec[k], v)
+          );
+          if (changed) {
+            tkjQueue.addUpdate(ref, { ...updatable, updatedAt: serverTimestamp() });
+          }
+        } else {
+          tkjQueue.addSet(ref, {
+            ...serializedRec,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+      await tkjQueue.commitAll();
+    }
+  } catch (tkjErr) {
+    console.warn('TKJ cloud full sync skipped:', tkjErr);
+  }
+
   return {
     ...payload,
     settings: cleanSettings,
@@ -4291,6 +5231,7 @@ async function syncFullDatabaseToCloudInternal(
     examSettings: syncedExam.settings,
     examQuestions: syncedExam.questions,
     lmsModules: syncedLms,
+    tkjConfig: cleanTkjConfig,
   };
 }
 
@@ -4325,6 +5266,8 @@ export async function loadAdminDashboardFromCloud(
     reportsSnap,
     lmsProgressSnap,
     futsalSnap,
+    tkjConfigSnap,
+    tkjRecordsSnap,
   ] = await Promise.all([
     getDocs(
       query(collection(db, 'students'), where('ownerUid', '==', ownerUid))
@@ -4356,6 +5299,10 @@ export async function loadAdminDashboardFromCloud(
         collection(db, 'futsal_registrations'),
         where('source', 'in', ['public_form', 'admin'])
       )
+    ).catch(() => null),
+    getDoc(doc(db, 'tkj_config', 'main')).catch(() => null),
+    getDocs(
+      query(collection(db, 'tkj_records'), where('ownerUid', '==', ownerUid))
     ).catch(() => null),
   ]);
 
@@ -4746,6 +5693,101 @@ export async function loadAdminDashboardFromCloud(
   const strippedCloudAtt = stripSeedDefaultAttendance(effectiveBaseAttendance);
   const effectiveAttendance = strippedCloudAtt.attendance;
 
+  const effectiveTkjConfig = normalizeTkjConfig(
+    (tkjConfigSnap && tkjConfigSnap.exists()
+      ? (tkjConfigSnap.data().config as Partial<TkjConfig> | undefined)
+      : undefined) ?? fallbackPayload?.tkjConfig
+  );
+
+  const cloudTkjRecordsMap = new Map<string, TkjAssessmentRecord>();
+  if (tkjRecordsSnap) {
+    tkjRecordsSnap.docs.forEach((docSnap) => {
+      const data = docSnap.data();
+      const stuId = String(data.studentId ?? '');
+      const sem = String(data.semester ?? '');
+      if (!stuId || !sem) return;
+      const stuGender =
+        effectiveRawStudents.find((s) => s.id === stuId)?.gender ?? 'L';
+      cloudTkjRecordsMap.set(
+        docSnap.id,
+        recomputeTkjRecordScores(
+          {
+            id: docSnap.id,
+            studentId: stuId,
+            semester: sem,
+            edcMethod:
+              data.edcMethod === 'beep_test' ? 'beep_test' : 'run_1200m',
+            edcRunSeconds:
+              typeof data.edcRunSeconds === 'number'
+                ? data.edcRunSeconds
+                : null,
+            edcBeepLevel:
+              typeof data.edcBeepLevel === 'number' ? data.edcBeepLevel : null,
+            edcScore: typeof data.edcScore === 'number' ? data.edcScore : null,
+            stgPushUpReps:
+              typeof data.stgPushUpReps === 'number'
+                ? data.stgPushUpReps
+                : null,
+            stgSitUpReps:
+              typeof data.stgSitUpReps === 'number' ? data.stgSitUpReps : null,
+            stgPushUpScore:
+              typeof data.stgPushUpScore === 'number'
+                ? data.stgPushUpScore
+                : null,
+            stgSitUpScore:
+              typeof data.stgSitUpScore === 'number'
+                ? data.stgSitUpScore
+                : null,
+            stgScore: typeof data.stgScore === 'number' ? data.stgScore : null,
+            spdSprintSeconds:
+              typeof data.spdSprintSeconds === 'number'
+                ? data.spdSprintSeconds
+                : null,
+            spdScore: typeof data.spdScore === 'number' ? data.spdScore : null,
+            agtShuttleReps:
+              typeof data.agtShuttleReps === 'number'
+                ? data.agtShuttleReps
+                : null,
+            agtScore: typeof data.agtScore === 'number' ? data.agtScore : null,
+            flxVsitCm:
+              typeof data.flxVsitCm === 'number' ? data.flxVsitCm : null,
+            flxScore: typeof data.flxScore === 'number' ? data.flxScore : null,
+            expJumpCm:
+              typeof data.expJumpCm === 'number' ? data.expJumpCm : null,
+            expScore: typeof data.expScore === 'number' ? data.expScore : null,
+            notes: typeof data.notes === 'string' ? data.notes : '',
+            ...(typeof data.testedAt === 'string' && data.testedAt
+              ? { testedAt: data.testedAt }
+              : {}),
+            updatedAt:
+              typeof data.clientUpdatedAt === 'string'
+                ? data.clientUpdatedAt
+                : firestoreTimestampToIso(data.updatedAt, new Date().toISOString()),
+          },
+          stuGender,
+          effectiveTkjConfig
+        )
+      );
+    });
+  }
+  (fallbackPayload?.tkjRecords ?? []).forEach((localRec) => {
+    const existingCloud = cloudTkjRecordsMap.get(localRec.id);
+    const localTs = localRec.updatedAt ? Date.parse(localRec.updatedAt) || 0 : 0;
+    const cloudTs = existingCloud?.updatedAt
+      ? Date.parse(existingCloud.updatedAt) || 0
+      : 0;
+    if (!existingCloud || localTs > cloudTs) {
+      const stuGender =
+        effectiveRawStudents.find((s) => s.id === localRec.studentId)?.gender ??
+        'L';
+      cloudTkjRecordsMap.set(
+        localRec.id,
+        recomputeTkjRecordScores(localRec, stuGender, effectiveTkjConfig)
+      );
+    }
+  });
+  const effectiveTkjRecords = Array.from(cloudTkjRecordsMap.values());
+
   const students: AdminStudentSummary[] = effectiveRawStudents
     .map((stu) => {
       const sGrades = effectiveGrades.filter((g) => g.studentId === stu.id);
@@ -4755,7 +5797,9 @@ export async function loadAdminDashboardFromCloud(
         sGrades,
         sAtt,
         settings.activeSemester,
-        availableMaterials
+        availableMaterials,
+        effectiveTkjRecords,
+        effectiveTkjConfig
       );
       const activeSemGrades = sGrades.filter(
         (g) => g.semester === settings.activeSemester
@@ -4978,6 +6022,8 @@ export async function loadAdminDashboardFromCloud(
     lmsModules: finalLmsModules,
     studentLmsProgress,
     futsalRegistrations: mergedFutsalRegistrations,
+    tkjConfig: effectiveTkjConfig,
+    tkjRecords: effectiveTkjRecords,
     defaultSnapshotInfo: fallbackPayload?.defaultSnapshotInfo,
   };
 

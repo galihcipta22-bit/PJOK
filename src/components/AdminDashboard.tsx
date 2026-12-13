@@ -1,6 +1,7 @@
 import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
 import QRCode from 'qrcode';
 import {
+  Activity,
   AlertTriangle,
   BarChart3,
   BookOpen,
@@ -22,8 +23,10 @@ import {
   FileSpreadsheet,
   FileText,
   GraduationCap,
+  HeartPulse,
   ImagePlus,
   Lock,
+  Menu,
   MessageCircle,
   Nfc,
   Pencil,
@@ -64,6 +67,7 @@ import {
   applyDeleteMaterialCloudLocal,
   applyDeleteSemesterCloudLocal,
   applyDeleteStudentCloudLocal,
+  applyDeleteTkjRecordCloudLocal,
   applyImportExamQuestionsCloudLocal,
   applyImportGradesCloudLocal,
   applyImportLmsProgressCloudLocal,
@@ -83,6 +87,8 @@ import {
   applySaveSemesterCloudLocal,
   applySaveSettingsCloudLocal,
   applySaveStudentCloudLocal,
+  applySaveTkjConfigCloudLocal,
+  applySaveTkjRecordsBatchCloudLocal,
   applySetFutsalMenuVisibilityCloudLocal,
   applySetLmsMenuVisibilityCloudLocal,
   applySingleGradeCloudLocal,
@@ -96,12 +102,14 @@ import {
   fetchFutsalRegistrationsFromCloud,
   fetchLmsRecapShardsFromCloud,
   fetchPublicPresenceShardsFromCloud,
+  fetchPublicVisitorStatsFromCloud,
   isCloudAdminToken,
   isFirebaseAdminReady,
   saveStudentLmsProgressToCloud,
   subscribeAdminStudentLmsProgressFromCloud,
   subscribePublicLmsShardsFromCloud,
   subscribePublicPresenceShardsFromCloud,
+  subscribePublicVisitorStatsFromCloud,
   uploadMediaAssetIfDataUrl,
 } from '../lib/cloudStore.ts';
 import type {
@@ -122,11 +130,20 @@ import type {
   NotificationRecord,
   SchoolSettings,
   StudentPresenceRecord,
+  TkjAssessmentRecord,
+  TkjConfig,
+  VisitorStatsSummary,
 } from '../types.ts';
 import {
+  DEFAULT_TKJ_CONFIG,
+  normalizeTkjConfig,
+} from '../utils/tkjAssessment.ts';
+import {
+  createEmptyVisitorStatsSummary,
   describeStudentPresence,
   isStudentCurrentlyOnline,
   mergeStudentPresenceMaps,
+  mergeVisitorStatsSummaries,
 } from '../utils/presence.ts';
 import {
   downloadExamImportTemplate,
@@ -192,6 +209,8 @@ import {
   matchesTextColumnFilter,
 } from '../utils/tableFilter.ts';
 import { AdminFutsalTab } from './AdminFutsalTab.tsx';
+import { AdminTkjTab } from './AdminTkjTab.tsx';
+import { AdminVisitorStatsTab } from './AdminVisitorStatsTab.tsx';
 import { CloudImage, useResolvedMediaUrl } from './CloudImage.tsx';
 import { FutAthleteCard } from './FutAthleteCard.tsx';
 import { StudentIdCardModal } from './StudentIdCardModal.tsx';
@@ -215,6 +234,7 @@ export type AdminRefreshScope =
   | 'lms'
   | 'lms_progress'
   | 'futsal'
+  | 'tkj'
   | 'pull'
   | 'sync';
 
@@ -236,8 +256,14 @@ interface AdminDashboardProps {
       | 'lms_progress'
       | 'lms_progress_overwrite'
       | 'futsal'
+      | 'tkj_config'
+      | 'tkj_records'
       | 'full',
-    targetStudentIds?: string[]
+    targetStudentIds?: string[],
+    extraMeta?: {
+      affectedTkjRecordIds?: string[];
+      deletedTkjRecordIds?: string[];
+    }
   ) => Promise<{ cloudSynced: boolean; warning?: string }>;
   onLmsProgressSync?: (
     nextProgress: Record<string, Record<string, LmsModuleProgress>>,
@@ -252,9 +278,11 @@ interface AdminDashboardProps {
 type AdminTab =
   | 'analytics'
   | 'grades'
+  | 'tkj'
   | 'curriculum'
   | 'attendance'
   | 'students'
+  | 'visitors'
   | 'exam'
   | 'lms'
   | 'futsal'
@@ -395,8 +423,20 @@ export function AdminDashboard({
     examQuestions: rawExamQuestions,
     lmsModules: rawLmsModules,
     studentLmsProgress: rawStudentLmsProgress,
+    tkjConfig: rawTkjConfig,
+    tkjRecords: rawTkjRecords,
     defaultSnapshotInfo,
   } = payload;
+
+  const tkjConfig = useMemo(
+    () => normalizeTkjConfig(rawTkjConfig ?? DEFAULT_TKJ_CONFIG),
+    [rawTkjConfig]
+  );
+
+  const tkjRecords = useMemo(
+    () => rawTkjRecords ?? [],
+    [rawTkjRecords]
+  );
 
   const examSettings = useMemo(
     () => normalizeExamSettings(rawExamSettings ?? DEFAULT_EXAM_SETTINGS),
@@ -429,6 +469,7 @@ export function AdminDashboard({
   );
 
   const [activeTab, setActiveTab] = useState<AdminTab>('analytics');
+  const [mobileMoreMenuOpen, setMobileMoreMenuOpen] = useState(false);
   const [classFilter, setClassFilter] = useState<string>('Semua Kelas');
   const [semesterFilter, setSemesterFilter] = useState<string>(
     settings.activeSemester
@@ -494,6 +535,12 @@ export function AdminDashboard({
     Record<string, { praktik: string; pengetahuan: string }>
   >({});
   const [savingBatchGrades, setSavingBatchGrades] = useState(false);
+  const [jumpAbsenInput, setJumpAbsenInput] = useState<string>('');
+  const [showMobileAbsenGrid, setShowMobileAbsenGrid] = useState<boolean>(false);
+  const [highlightedMobileGradeKey, setHighlightedMobileGradeKey] = useState<
+    string | null
+  >(null);
+  const [mobileJumpHint, setMobileJumpHint] = useState<string>('');
   const [exportingRecapPdf, setExportingRecapPdf] = useState(false);
   const [exportingLmsPdf, setExportingLmsPdf] = useState(false);
 
@@ -807,6 +854,12 @@ export function AdminDashboard({
   const [cloudOnlineStudents, setCloudOnlineStudents] = useState<
     Record<string, StudentPresenceRecord>
   >({});
+  const [serverVisitorStats, setServerVisitorStats] =
+    useState<VisitorStatsSummary>(
+      () => payload.visitorStats ?? createEmptyVisitorStatsSummary()
+    );
+  const [cloudVisitorStats, setCloudVisitorStats] =
+    useState<VisitorStatsSummary>(() => createEmptyVisitorStatsSummary());
   const [refreshingOnlineStatus, setRefreshingOnlineStatus] = useState(false);
 
   // Curriculum & Semester State
@@ -978,6 +1031,10 @@ export function AdminDashboard({
     [payload.futsalRegistrations]
   );
 
+  // TKJ State
+  const [savingTkjRecords, setSavingTkjRecords] = useState(false);
+  const [savingTkjConfig, setSavingTkjConfig] = useState(false);
+
   useEffect(() => {
     const timer = window.setInterval(() => {
       setLiveNow(new Date());
@@ -1138,27 +1195,40 @@ export function AdminDashboard({
     });
   }, [cloudConnected, onLmsProgressSync]);
 
-  // Sync payload.onlineStudents + live Cloud Firestore presence shards + server polling
+  // Sync payload.onlineStudents + payload.visitorStats + live Cloud Firestore + server polling
   useEffect(() => {
     if (payload.onlineStudents) {
       setServerOnlineStudents((prev) =>
         mergeStudentPresenceMaps(payload.onlineStudents, prev)
       );
     }
-  }, [payload.onlineStudents]);
+    if (payload.visitorStats) {
+      setServerVisitorStats((prev) =>
+        mergeVisitorStatsSummaries(payload.visitorStats, prev)
+      );
+    }
+  }, [payload.onlineStudents, payload.visitorStats]);
 
   const fetchLatestOnlineStudents = useCallback(async () => {
     if (isCloudAdminToken(token)) return;
     const res = await tryJsonApiFetchWithRetry<{
       onlineStudents?: Record<string, StudentPresenceRecord>;
+      visitorStats?: VisitorStatsSummary;
     }>(
       '/api/admin/online-students',
       { headers: { Authorization: `Bearer ${token}` } },
       false,
       0
     );
-    if (res.reachable && res.ok && res.data.onlineStudents) {
-      setServerOnlineStudents(res.data.onlineStudents);
+    if (res.reachable && res.ok) {
+      if (res.data.onlineStudents) {
+        setServerOnlineStudents(res.data.onlineStudents);
+      }
+      if (res.data.visitorStats) {
+        setServerVisitorStats((prev) =>
+          mergeVisitorStatsSummaries(res.data.visitorStats, prev)
+        );
+      }
     }
   }, [token]);
 
@@ -1178,17 +1248,37 @@ export function AdminDashboard({
         setCloudOnlineStudents((prev) => mergeStudentPresenceMaps(res, prev));
       }
     });
-    return subscribePublicPresenceShardsFromCloud(
+    const unsubPresence = subscribePublicPresenceShardsFromCloud(
       studentIdentityList,
       (presenceByStudent) => {
         setCloudOnlineStudents(presenceByStudent);
       }
     );
+
+    void fetchPublicVisitorStatsFromCloud(studentIdentityList).then((stats) => {
+      setCloudVisitorStats((prev) => mergeVisitorStatsSummaries(stats, prev));
+    });
+    const unsubVisitors = subscribePublicVisitorStatsFromCloud(
+      studentIdentityList,
+      (stats) => {
+        setCloudVisitorStats(stats);
+      }
+    );
+
+    return () => {
+      unsubPresence();
+      unsubVisitors();
+    };
   }, [studentIdentityList]);
 
   const mergedOnlineStudents = useMemo(
     () => mergeStudentPresenceMaps(serverOnlineStudents, cloudOnlineStudents),
     [serverOnlineStudents, cloudOnlineStudents]
+  );
+
+  const mergedVisitorStats = useMemo(
+    () => mergeVisitorStatsSummaries(serverVisitorStats, cloudVisitorStats),
+    [serverVisitorStats, cloudVisitorStats]
   );
 
   const presenceTick = Math.floor(liveNow.getTime() / 10_000);
@@ -1222,6 +1312,15 @@ export function AdminDashboard({
                 );
               }
             })
+          : Promise.resolve(),
+        studentIdentityList.length > 0
+          ? fetchPublicVisitorStatsFromCloud(studentIdentityList).then(
+              (stats) => {
+                setCloudVisitorStats((prev) =>
+                  mergeVisitorStatsSummaries(stats, prev)
+                );
+              }
+            )
           : Promise.resolve(),
       ]);
     } finally {
@@ -1293,12 +1392,22 @@ export function AdminDashboard({
       sGrades,
       sAtt,
       previewSemester,
-      availableMaterials
+      availableMaterials,
+      tkjRecords,
+      tkjConfig
     );
     const semGrades = sGrades.filter((g) => g.semester === previewSemester);
     const talent = analyzeTalent(previewStudent, semGrades, sAtt, futStats);
     return { futStats, talent };
-  }, [previewStudent, grades, attendance, previewSemester, availableMaterials]);
+  }, [
+    previewStudent,
+    grades,
+    attendance,
+    previewSemester,
+    availableMaterials,
+    tkjRecords,
+    tkjConfig,
+  ]);
 
   const detailFutData = useMemo(() => {
     if (!detailStudent) return null;
@@ -1309,12 +1418,22 @@ export function AdminDashboard({
       sGrades,
       sAtt,
       detailSemester,
-      availableMaterials
+      availableMaterials,
+      tkjRecords,
+      tkjConfig
     );
     const semGrades = sGrades.filter((g) => g.semester === detailSemester);
     const talent = analyzeTalent(detailStudent, semGrades, sAtt, futStats);
     return { futStats, talent };
-  }, [detailStudent, grades, attendance, detailSemester, availableMaterials]);
+  }, [
+    detailStudent,
+    grades,
+    attendance,
+    detailSemester,
+    availableMaterials,
+    tkjRecords,
+    tkjConfig,
+  ]);
 
   const detailMaterialList = useMemo(() => {
     if (!detailStudent) return availableMaterials;
@@ -5812,6 +5931,273 @@ export function AdminDashboard({
     }
   }
 
+  async function handleSaveTkjConfig(
+    nextConfig: TkjConfig
+  ): Promise<{ ok: boolean; error?: string }> {
+    setSavingTkjConfig(true);
+    setFeedbackBanner(null);
+    try {
+      const apiRes = await tryJsonApiFetchWithRetry<{
+        ok?: boolean;
+        error?: string;
+        tkjConfig?: TkjConfig;
+      }>(
+        '/api/admin/tkj/config',
+        {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ tkjConfig: nextConfig }),
+        },
+        isCloudAdminToken(token)
+      );
+
+      let resolvedConfig = nextConfig;
+      if (apiRes.reachable) {
+        if (!apiRes.ok) {
+          return {
+            ok: false,
+            error:
+              apiRes.data?.error ||
+              'Gagal menyimpan panduan dan norma TKJ ke server.',
+          };
+        }
+        if (apiRes.data?.tkjConfig) {
+          resolvedConfig = apiRes.data.tkjConfig;
+        }
+      }
+
+      const localRes = applySaveTkjConfigCloudLocal(payload, resolvedConfig);
+      if (onCommitCloudPayload) {
+        const cloudRes = await onCommitCloudPayload(
+          localRes.nextPayload,
+          'tkj_config'
+        );
+        setFeedbackBanner({
+          type: cloudRes.cloudSynced ? 'success' : 'warning',
+          text: cloudRes.cloudSynced
+            ? 'Panduan TKJI & norma konversi Putra/Putri disimpan dan disinkronkan ke Cloud.'
+            : 'Panduan TKJI & norma konversi disimpan lokal (hubungkan Cloud Google untuk sinkronisasi).',
+        });
+      } else {
+        await onRefresh('tkj');
+      }
+      return { ok: true };
+    } catch {
+      return {
+        ok: false,
+        error: 'Terjadi kesalahan saat menyimpan pengaturan TKJ.',
+      };
+    } finally {
+      setSavingTkjConfig(false);
+    }
+  }
+
+  async function handleSaveTkjRecordsBatch(
+    entries: Array<
+      Partial<TkjAssessmentRecord> & { studentId: string; semester: string }
+    >
+  ): Promise<{ ok: boolean; error?: string }> {
+    setSavingTkjRecords(true);
+    setFeedbackBanner(null);
+    try {
+      const apiRes = await tryJsonApiFetchWithRetry<{
+        ok?: boolean;
+        error?: string;
+        savedRecords?: TkjAssessmentRecord[];
+        deletedRecordIds?: string[];
+        affectedStudentIds?: string[];
+      }>(
+        '/api/admin/tkj/records/batch',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ entries }),
+        },
+        isCloudAdminToken(token)
+      );
+
+      if (apiRes.reachable && !apiRes.ok) {
+        return {
+          ok: false,
+          error: apiRes.data?.error || 'Gagal menyimpan data tes TKJ ke server.',
+        };
+      }
+
+      const localRes = applySaveTkjRecordsBatchCloudLocal(payload, entries);
+      const affectedIds =
+        apiRes.reachable && Array.isArray(apiRes.data?.affectedStudentIds)
+          ? apiRes.data.affectedStudentIds
+          : localRes.affectedStudentIds;
+      const savedRecordIds = localRes.savedRecords.map((r) => r.id);
+      const deletedIds =
+        apiRes.reachable && Array.isArray(apiRes.data?.deletedRecordIds)
+          ? apiRes.data.deletedRecordIds
+          : localRes.deletedRecordIds;
+
+      if (onCommitCloudPayload) {
+        await onCommitCloudPayload(
+          localRes.nextPayload,
+          'tkj_records',
+          affectedIds,
+          {
+            affectedTkjRecordIds: savedRecordIds,
+            deletedTkjRecordIds: deletedIds,
+          }
+        );
+      } else {
+        await onRefresh('tkj');
+      }
+      return { ok: true };
+    } catch {
+      return {
+        ok: false,
+        error: 'Terjadi kesalahan saat menyimpan hasil tes TKJ.',
+      };
+    } finally {
+      setSavingTkjRecords(false);
+    }
+  }
+
+  async function handleDeleteTkjRecord(
+    recordId: string
+  ): Promise<{ ok: boolean; error?: string }> {
+    setSavingTkjRecords(true);
+    setFeedbackBanner(null);
+    try {
+      const apiRes = await tryJsonApiFetchWithRetry<{
+        ok?: boolean;
+        error?: string;
+      }>(
+        `/api/admin/tkj/records/${encodeURIComponent(recordId)}`,
+        {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${token}` },
+        },
+        isCloudAdminToken(token)
+      );
+
+      if (apiRes.reachable && !apiRes.ok) {
+        return {
+          ok: false,
+          error: apiRes.data?.error || 'Gagal menghapus catatan TKJ.',
+        };
+      }
+
+      const localRes = applyDeleteTkjRecordCloudLocal(payload, recordId);
+      if (onCommitCloudPayload) {
+        await onCommitCloudPayload(
+          localRes.nextPayload,
+          'tkj_records',
+          localRes.affectedStudentIds,
+          {
+            deletedTkjRecordIds: [recordId],
+          }
+        );
+      } else {
+        await onRefresh('tkj');
+      }
+      return { ok: true };
+    } catch {
+      return {
+        ok: false,
+        error: 'Terjadi kesalahan saat menghapus catatan TKJ.',
+      };
+    } finally {
+      setSavingTkjRecords(false);
+    }
+  }
+
+  async function handleSyncTkjToPraktikGrade(input: {
+    semester: string;
+    classFilter: string;
+    entries: Array<{ studentId: string; score: number }>;
+  }): Promise<{ ok: boolean; error?: string }> {
+    try {
+      const targetMat =
+        availableMaterials.find(
+          (m) =>
+            m.code.toUpperCase() === 'KEBUGARAN_TKJ' ||
+            m.code.toUpperCase() === 'KEBUGARAN'
+        ) ?? availableMaterials[0];
+      if (!targetMat) {
+        return {
+          ok: false,
+          error: 'Belum ada materi inti PJOK untuk target nilai praktik.',
+        };
+      }
+      const items = input.entries.map((e) => {
+        const existingGrade = payload.grades.find(
+          (g) =>
+            g.studentId === e.studentId &&
+            g.semester === input.semester &&
+            g.materialCode === targetMat.code
+        );
+        return {
+          studentId: e.studentId,
+          semester: input.semester,
+          materialCode: targetMat.code,
+          praktikScore: e.score,
+          pengetahuanScore: existingGrade?.pengetahuanScore ?? null,
+        };
+      });
+      const apiRes = await tryJsonApiFetchWithRetry<{
+        ok?: boolean;
+        error?: string;
+        savedGrades?: GradeRecord[];
+        createdNotifications?: NotificationRecord[];
+      }>(
+        '/api/admin/grades/batch',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ items }),
+        },
+        isCloudAdminToken(token)
+      );
+
+      let savedGrades: GradeRecord[] = [];
+      let createdNotifications: NotificationRecord[] = [];
+      if (apiRes.reachable) {
+        if (!apiRes.ok) {
+          return {
+            ok: false,
+            error:
+              apiRes.data?.error ||
+              'Gagal menerapkan nilai TKJ ke nilai praktik.',
+          };
+        }
+        savedGrades = apiRes.data?.savedGrades ?? [];
+        createdNotifications = apiRes.data?.createdNotifications ?? [];
+      } else {
+        const localRes = applyBatchGradesCloudLocal(payload, items);
+        if (!localRes.ok) {
+          return { ok: false, error: localRes.error };
+        }
+        savedGrades = localRes.savedGrades;
+        createdNotifications = localRes.createdNotifications;
+      }
+
+      if (savedGrades.length > 0 && onApplyGradeMutations) {
+        await onApplyGradeMutations({ savedGrades, createdNotifications });
+      }
+      return { ok: true };
+    } catch {
+      return {
+        ok: false,
+        error: 'Terjadi kesalahan saat menyinkronkan nilai TKJ ke nilai praktik.',
+      };
+    }
+  }
+
   async function handleImportExamSpreadsheet(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -6392,6 +6778,29 @@ export function AdminDashboard({
     classKkm,
   ]);
 
+  const studentAbsenNumberMap = useMemo(() => {
+    const byClass = new Map<string, AdminStudentSummary[]>();
+    students.forEach((stu) => {
+      const cls = stu.className || 'Umum';
+      const list = byClass.get(cls);
+      if (list) {
+        list.push(stu);
+      } else {
+        byClass.set(cls, [stu]);
+      }
+    });
+    const map = new Map<string, number>();
+    byClass.forEach((list) => {
+      list
+        .slice()
+        .sort((a, b) => a.name.localeCompare(b.name, 'id'))
+        .forEach((stu, idx) => {
+          map.set(stu.id, idx + 1);
+        });
+    });
+    return map;
+  }, [students]);
+
   const dirtyInlineCount = Object.keys(inlineEdits).length;
 
   const followUpIssues = useMemo(() => {
@@ -6462,15 +6871,15 @@ export function AdminDashboard({
       <div id="qr-file-temp" className="hidden" />
 
       {/* Admin Header */}
-      <section className="flex flex-col gap-4 rounded-2xl border border-slate-200 bg-slate-900 p-6 text-white sm:flex-row sm:items-center sm:justify-between">
-        <div>
+      <section className="flex flex-col gap-4 rounded-2xl border border-slate-200 bg-slate-900 p-4 text-white sm:p-5 lg:flex-row lg:items-center lg:justify-between lg:p-6">
+        <div className="min-w-0">
           <p className="text-xs font-medium text-emerald-400">
             Dashboard Guru Mapel PJOK · {settings.schoolName}
           </p>
-          <h1 className="mt-1 font-display text-2xl font-bold tracking-tight">
+          <h1 className="mt-1 font-display text-xl font-bold tracking-tight sm:text-2xl">
             {settings.teacherName}
           </h1>
-          <p className="mt-0.5 font-mono text-xs text-slate-300 tabular-nums">
+          <p className="mt-0.5 font-mono text-xs text-slate-300 tabular-nums leading-relaxed">
             NIP {settings.teacherNip} · Semester {settings.activeSemester} ·{' '}
             {liveNow.toLocaleDateString('id-ID', {
               weekday: 'short',
@@ -6482,17 +6891,13 @@ export function AdminDashboard({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 lg:justify-end xl:flex-nowrap">
           <button
             type="button"
-            onClick={() => {
-              setActiveTab('students');
-              setStudentDirOnlineFilter(
-                onlineStudentStats.onlineCount > 0 ? 'ONLINE' : 'ALL'
-              );
-            }}
-            title="Lihat daftar siswa yang sedang login / online"
-            className={`inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+            onClick={() => setActiveTab('visitors')}
+            title={`Buka statistik pengunjung & ${onlineStudentStats.onlineCount} siswa online`}
+            aria-label={`${onlineStudentStats.onlineCount} Siswa Online`}
+            className={`inline-flex items-center justify-center gap-1.5 rounded-lg border px-2.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 sm:gap-2 sm:px-3 ${
               onlineStudentStats.onlineCount > 0
                 ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/30'
                 : 'border-slate-700 bg-slate-800 text-slate-300 hover:bg-slate-700'
@@ -6505,14 +6910,38 @@ export function AdminDashboard({
                   : 'bg-slate-500'
               }`}
             />
-            <span>{onlineStudentStats.onlineCount} Siswa Online</span>
+            <Users className="h-4 w-4 sm:hidden" />
+            <span className="font-mono tabular-nums sm:hidden">
+              {onlineStudentStats.onlineCount}
+            </span>
+            <span className="hidden sm:inline">
+              {onlineStudentStats.onlineCount} Siswa Online
+            </span>
           </button>
 
           <button
             type="button"
             disabled={cloudActionBusy}
             onClick={handleCloudHeaderAction}
-            className={`inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+            title={
+              cloudActionBusy
+                ? 'Menyinkronkan...'
+                : cloudConnected
+                  ? cloudWarning
+                    ? 'Sinkronkan Ulang Cloud'
+                    : 'Cloud Tersinkron'
+                  : 'Hubungkan Cloud Google'
+            }
+            aria-label={
+              cloudActionBusy
+                ? 'Menyinkronkan Cloud'
+                : cloudConnected
+                  ? cloudWarning
+                    ? 'Sinkronkan Ulang Cloud'
+                    : 'Cloud Tersinkron'
+                  : 'Hubungkan Cloud Google'
+            }
+            className={`inline-flex items-center justify-center gap-2 rounded-lg border px-2.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 sm:px-3 ${
               cloudConnected && !cloudWarning
                 ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
                 : 'border-amber-400/50 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
@@ -6525,7 +6954,7 @@ export function AdminDashboard({
             ) : (
               <CloudOff className="h-4 w-4" />
             )}
-            <span>
+            <span className="hidden sm:inline">
               {cloudActionBusy
                 ? 'Menyinkronkan...'
                 : cloudConnected
@@ -6541,7 +6970,7 @@ export function AdminDashboard({
             value={pdfMonth}
             onChange={(e) => setPdfMonth(e.target.value)}
             aria-label="Pilih Bulan Laporan PDF"
-            className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 font-mono text-xs text-white focus:border-emerald-500 focus:outline-none"
+            className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-2 font-mono text-xs text-white focus:border-emerald-500 focus:outline-none sm:flex-initial sm:px-3"
           />
           <button
             type="button"
@@ -6564,10 +6993,12 @@ export function AdminDashboard({
                 classKkm,
               })
             }
-            className="inline-flex items-center gap-2 rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-slate-950 transition-colors hover:bg-emerald-400 whitespace-nowrap shrink-0"
+            title="Laporan Bulanan PDF"
+            aria-label="Laporan Bulanan PDF"
+            className="inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-500 px-2.5 py-2 text-xs font-semibold text-slate-950 transition-colors hover:bg-emerald-400 whitespace-nowrap shrink-0 sm:px-4"
           >
             <FileText className="h-4 w-4" />
-            <span>Laporan Bulanan PDF</span>
+            <span className="hidden sm:inline">Laporan Bulanan PDF</span>
           </button>
         </div>
       </section>
@@ -6576,43 +7007,271 @@ export function AdminDashboard({
       <div
         role="navigation"
         aria-label="Menu Utama Dashboard Admin"
-        className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-9 items-center gap-0.5 border-t border-slate-200/90 bg-white/95 px-1.5 py-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))] shadow-[0_-6px_24px_-6px_rgba(15,23,42,0.12)] backdrop-blur-md md:static md:z-auto md:mt-6 md:flex md:flex-wrap md:items-center md:gap-1 md:rounded-xl md:border md:border-slate-200 md:bg-white md:p-1.5 md:shadow-none md:backdrop-blur-none"
+        className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 items-end gap-1 border-t border-slate-200/90 bg-white/95 px-2 pt-1.5 pb-[calc(0.45rem+env(safe-area-inset-bottom))] shadow-[0_-6px_24px_-6px_rgba(15,23,42,0.12)] backdrop-blur-md md:static md:z-auto md:mt-6 md:flex md:flex-wrap md:items-center md:gap-1 md:rounded-xl md:border md:border-slate-200 md:bg-white md:p-1.5 md:shadow-none md:backdrop-blur-none"
       >
+        {/* Mobile Order: Analitik | Nilai | [ABSENSI CENTER] | Pengunjung | Hamburger */}
         {(
           [
-            { id: 'analytics', label: 'Analitik & Bakat', icon: BarChart3 },
-            { id: 'grades', label: 'Nilai & Excel/CSV', icon: FileSpreadsheet },
-            { id: 'curriculum', label: 'Materi & Semester', icon: BookOpen },
-            { id: 'attendance', label: 'Absensi QR & RFID', icon: QrCode },
-            { id: 'students', label: 'Data Siswa & Foto', icon: Users },
-            { id: 'exam', label: 'Bank Soal Ujian', icon: ClipboardList },
-            { id: 'lms', label: 'LMS & LK Materi', icon: GraduationCap },
-            { id: 'futsal', label: 'Ekskul Futsal', icon: Trophy },
-            { id: 'settings', label: 'Pengaturan & Logo', icon: Settings },
+            {
+              id: 'analytics',
+              label: 'Analitik & Bakat',
+              mobileLabel: 'Analitik',
+              icon: BarChart3,
+              mobilePrimary: true,
+              mobileCenter: false,
+            },
+            {
+              id: 'grades',
+              label: 'Nilai & Excel/CSV',
+              mobileLabel: 'Nilai',
+              icon: FileSpreadsheet,
+              mobilePrimary: true,
+              mobileCenter: false,
+            },
+            {
+              id: 'tkj',
+              label: '(TKJ) - Tes Kebugaran Jasmani',
+              mobileLabel: 'TKJ',
+              icon: HeartPulse,
+              mobilePrimary: false,
+              mobileCenter: false,
+            },
+            {
+              id: 'curriculum',
+              label: 'Materi & Semester',
+              mobileLabel: 'Materi',
+              icon: BookOpen,
+              mobilePrimary: false,
+              mobileCenter: false,
+            },
+            {
+              id: 'attendance',
+              label: 'Absensi QR & RFID',
+              mobileLabel: 'Absensi',
+              icon: QrCode,
+              mobilePrimary: true,
+              mobileCenter: true,
+            },
+            {
+              id: 'students',
+              label: 'Data Siswa & Foto',
+              mobileLabel: 'Siswa',
+              icon: Users,
+              mobilePrimary: false,
+              mobileCenter: false,
+            },
+            {
+              id: 'visitors',
+              label: 'Pengunjung & Online',
+              mobileLabel: 'Pengunjung',
+              icon: Activity,
+              mobilePrimary: true,
+              mobileCenter: false,
+            },
+            {
+              id: 'exam',
+              label: 'Bank Soal Ujian',
+              mobileLabel: 'Ujian',
+              icon: ClipboardList,
+              mobilePrimary: false,
+              mobileCenter: false,
+            },
+            {
+              id: 'lms',
+              label: 'LMS & LK Materi',
+              mobileLabel: 'LMS',
+              icon: GraduationCap,
+              mobilePrimary: false,
+              mobileCenter: false,
+            },
+            {
+              id: 'futsal',
+              label: 'Ekskul Futsal',
+              mobileLabel: 'Futsal',
+              icon: Trophy,
+              mobilePrimary: false,
+              mobileCenter: false,
+            },
+            {
+              id: 'settings',
+              label: 'Pengaturan & Logo',
+              mobileLabel: 'Pengaturan',
+              icon: Settings,
+              mobilePrimary: false,
+              mobileCenter: false,
+            },
           ] as const
         ).map((item) => {
           const Icon = item.icon;
           const active = activeTab === item.id;
+
+          if (item.mobileCenter) {
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setActiveTab(item.id);
+                  setMobileMoreMenuOpen(false);
+                }}
+                title={item.label}
+                aria-label={item.label}
+                aria-current={active ? 'page' : undefined}
+                className={`group flex flex-col items-center justify-end whitespace-nowrap shrink-0 md:inline-flex md:h-auto md:w-auto md:flex-row md:gap-2 md:rounded-lg md:px-4 md:py-2 md:text-xs md:font-semibold ${
+                  active
+                    ? 'md:bg-slate-900 md:text-white'
+                    : 'md:text-slate-600 md:hover:bg-slate-100 md:hover:text-slate-900'
+                }`}
+              >
+                <span
+                  className={`-mt-6 flex h-14 w-14 items-center justify-center rounded-full border-4 border-white shadow-lg transition-transform active:scale-95 md:mt-0 md:h-auto md:w-auto md:rounded-none md:border-0 md:bg-transparent md:shadow-none ${
+                    active
+                      ? 'bg-emerald-600 text-white ring-2 ring-emerald-500/30 md:ring-0 md:bg-transparent md:text-white'
+                      : 'bg-slate-900 text-white md:bg-transparent md:text-current'
+                  }`}
+                >
+                  <Icon className="h-6 w-6 md:h-4 md:w-4" />
+                </span>
+                <span
+                  className={`mt-1 text-[10px] font-bold leading-none md:mt-0 md:text-xs md:font-semibold ${
+                    active ? 'text-emerald-700 md:text-white' : 'text-slate-700 md:text-current'
+                  }`}
+                >
+                  <span className="md:hidden">{item.mobileLabel}</span>
+                  <span className="hidden md:inline">{item.label}</span>
+                </span>
+              </button>
+            );
+          }
+
           return (
             <button
               key={item.id}
               type="button"
-              onClick={() => setActiveTab(item.id)}
+              onClick={() => {
+                setActiveTab(item.id);
+                setMobileMoreMenuOpen(false);
+              }}
               title={item.label}
               aria-label={item.label}
               aria-current={active ? 'page' : undefined}
-              className={`flex h-11 w-full items-center justify-center rounded-xl transition-colors whitespace-nowrap shrink-0 md:inline-flex md:h-auto md:w-auto md:gap-2 md:rounded-lg md:px-4 md:py-2 md:text-xs md:font-semibold ${
+              className={`${
+                item.mobilePrimary ? 'flex' : 'hidden'
+              } h-12 w-full flex-col items-center justify-center gap-1 rounded-xl transition-colors whitespace-nowrap shrink-0 md:inline-flex md:h-auto md:w-auto md:flex-row md:gap-2 md:rounded-lg md:px-4 md:py-2 md:text-xs md:font-semibold ${
                 active
                   ? 'bg-slate-900 text-white shadow-xs md:shadow-none'
                   : 'text-slate-500 hover:bg-slate-100 hover:text-slate-900 md:text-slate-600'
               }`}
             >
-              <Icon className="h-5 w-5 md:h-4 md:w-4" />
+              <Icon className="h-4 w-4" />
+              <span className="text-[10px] font-semibold leading-none md:hidden">
+                {item.mobileLabel}
+              </span>
               <span className="hidden md:inline">{item.label}</span>
             </button>
           );
         })}
+
+        {/* Mobile Hamburger Menu Button */}
+        {(() => {
+          const isMoreTabActive =
+            activeTab === 'tkj' ||
+            activeTab === 'curriculum' ||
+            activeTab === 'students' ||
+            activeTab === 'exam' ||
+            activeTab === 'lms' ||
+            activeTab === 'futsal' ||
+            activeTab === 'settings';
+          return (
+            <button
+              type="button"
+              onClick={() => setMobileMoreMenuOpen((prev) => !prev)}
+              aria-label="Menu Lainnya"
+              aria-expanded={mobileMoreMenuOpen}
+              className={`relative flex h-12 w-full flex-col items-center justify-center gap-1 rounded-xl transition-colors whitespace-nowrap shrink-0 md:hidden ${
+                mobileMoreMenuOpen || isMoreTabActive
+                  ? 'bg-slate-900 text-white shadow-xs'
+                  : 'text-slate-500 hover:bg-slate-100 hover:text-slate-900'
+              }`}
+            >
+              {isMoreTabActive && !mobileMoreMenuOpen && (
+                <span className="absolute top-1.5 right-2.5 h-1.5 w-1.5 rounded-full bg-emerald-400" />
+              )}
+              {mobileMoreMenuOpen ? (
+                <X className="h-4 w-4" />
+              ) : (
+                <Menu className="h-4 w-4" />
+              )}
+              <span className="text-[10px] font-semibold leading-none">
+                Menu
+              </span>
+            </button>
+          );
+        })()}
       </div>
+
+      {/* Mobile Hamburger Drawer for Hidden Admin Menus */}
+      {mobileMoreMenuOpen && (
+        <>
+          <div
+            className="fixed inset-0 z-40 bg-slate-950/40 backdrop-blur-[1px] md:hidden"
+            onClick={() => setMobileMoreMenuOpen(false)}
+          />
+          <div
+            role="dialog"
+            aria-label="Menu Admin Lainnya"
+            className="fixed inset-x-3 bottom-[calc(4.75rem+env(safe-area-inset-bottom))] z-50 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-2xl md:hidden"
+          >
+            <div className="mb-2.5 flex items-center justify-between border-b border-slate-100 pb-2">
+              <span className="font-display text-xs font-bold text-slate-900">
+                Menu Admin Lainnya
+              </span>
+              <button
+                type="button"
+                onClick={() => setMobileMoreMenuOpen(false)}
+                aria-label="Tutup menu lainnya"
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              {(
+                [
+                  { id: 'tkj', label: '(TKJ) - Tes Kebugaran Jasmani', icon: HeartPulse },
+                  { id: 'curriculum', label: 'Materi & Semester', icon: BookOpen },
+                  { id: 'students', label: 'Data Siswa & Foto', icon: Users },
+                  { id: 'exam', label: 'Bank Soal Ujian', icon: ClipboardList },
+                  { id: 'lms', label: 'LMS & LK Materi', icon: GraduationCap },
+                  { id: 'futsal', label: 'Ekskul Futsal', icon: Trophy },
+                  { id: 'settings', label: 'Pengaturan & Logo', icon: Settings },
+                ] as const
+              ).map((item) => {
+                const Icon = item.icon;
+                const active = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveTab(item.id);
+                      setMobileMoreMenuOpen(false);
+                    }}
+                    className={`flex items-center gap-2.5 rounded-xl border px-3 py-2.5 text-left text-xs font-semibold transition-colors ${
+                      active
+                        ? 'border-slate-900 bg-slate-900 text-white'
+                        : 'border-slate-200 bg-slate-50 text-slate-800 hover:bg-slate-100'
+                    }`}
+                  >
+                    <Icon className="h-4 w-4 shrink-0" />
+                    <span className="truncate">{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </>
+      )}
 
       {/* Cloud Fallback Notice */}
       {cloudWarning && (
@@ -8283,7 +8942,7 @@ export function AdminDashboard({
             </form>
 
             {/* Excel / CSV Batch Tools */}
-            <div className="mt-6 border-t border-slate-200 pt-5 space-y-2.5">
+            <div className="mt-6 hidden border-t border-slate-200 pt-5 space-y-2.5 md:block">
               <h3 className="text-xs font-bold text-slate-800">
                 Manajemen Massal Excel & CSV
               </h3>
@@ -8560,17 +9219,200 @@ export function AdminDashboard({
             </div>
 
             {/* Mobile Vertical Card Layout */}
-            <div className="mt-4 max-h-[600px] space-y-3 overflow-y-auto pr-0.5 md:hidden">
-              <div className="flex items-center justify-between px-0.5 text-[11px] font-semibold text-slate-500">
-                <span>Daftar Siswa ({filteredQuickGradeRows.length})</span>
-                <span>Tata Letak Vertikal</span>
-              </div>
+            <div className="mt-4 space-y-3 md:hidden">
+              {/* Navigator Kelas & Grid Nomor Absen (Khusus Tampilan HP) */}
+              {students.length > 0 && (() => {
+                const scrollToMobileRow = (targetIdx: number) => {
+                  const targetRow = filteredQuickGradeRows[targetIdx];
+                  if (!targetRow) return;
+                  const targetAbsen =
+                    studentAbsenNumberMap.get(targetRow.student.id) ??
+                    targetIdx + 1;
+                  setHighlightedMobileGradeKey(targetRow.key);
+                  setJumpAbsenInput(String(targetAbsen));
+                  setMobileJumpHint('');
+                  const el = document.getElementById(
+                    `mobile-grade-card-${targetIdx}`
+                  );
+                  if (el) {
+                    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                  }
+                };
+
+                const handleJumpByNumber = () => {
+                  const num = Number.parseInt(jumpAbsenInput.trim(), 10);
+                  if (!Number.isFinite(num) || num <= 0) {
+                    setMobileJumpHint('Isi no. absen valid');
+                    return;
+                  }
+                  const curIdx = highlightedMobileGradeKey
+                    ? filteredQuickGradeRows.findIndex(
+                        (r) => r.key === highlightedMobileGradeKey
+                      )
+                    : -1;
+                  const matchingIndices: number[] = [];
+                  filteredQuickGradeRows.forEach((r, idx) => {
+                    const absNo = studentAbsenNumberMap.get(r.student.id) ?? idx + 1;
+                    if (absNo === num) matchingIndices.push(idx);
+                  });
+                  if (matchingIndices.length === 0) {
+                    setMobileJumpHint(`No. ${num} tidak ada`);
+                    return;
+                  }
+                  const nextMatch =
+                    matchingIndices.find((idx) => idx > curIdx) ??
+                    matchingIndices[0];
+                  scrollToMobileRow(nextMatch);
+                  setShowMobileAbsenGrid(false);
+                };
+
+                return (
+                  <div className="sticky top-[68px] z-30 rounded-xl border border-slate-200 bg-white/95 p-2.5 shadow-md backdrop-blur-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold text-slate-800">
+                        {classFilter === 'Semua Kelas'
+                          ? `Semua (${filteredQuickGradeRows.length})`
+                          : `${classFilter} (${filteredQuickGradeRows.length})`}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="number"
+                          min={1}
+                          value={jumpAbsenInput}
+                          onChange={(e) => {
+                            setJumpAbsenInput(e.target.value);
+                            if (mobileJumpHint) setMobileJumpHint('');
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleJumpByNumber();
+                            }
+                          }}
+                          placeholder="No."
+                          aria-label="Masukkan nomor absen"
+                          className="w-12 rounded-lg border border-slate-300 bg-slate-50 px-1.5 py-1 text-center font-mono text-xs font-semibold text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleJumpByNumber}
+                          className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700"
+                        >
+                          Loncat
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setShowMobileAbsenGrid((prev) => !prev)
+                          }
+                          aria-label={
+                            showMobileAbsenGrid
+                              ? 'Tutup grid nomor absen'
+                              : 'Buka grid nomor absen'
+                          }
+                          title="Pilih nomor absen dari grid"
+                          className={`inline-flex items-center gap-0.5 rounded-lg border px-2 py-1 text-[11px] font-semibold transition-colors ${
+                            showMobileAbsenGrid
+                              ? 'border-slate-900 bg-slate-900 text-white'
+                              : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          <span>Grid</span>
+                          {showMobileAbsenGrid ? (
+                            <ChevronUp className="h-3.5 w-3.5" />
+                          ) : (
+                            <ChevronDown className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+
+                    {mobileJumpHint && (
+                      <p className="mt-1 text-[10px] font-semibold text-rose-600">
+                        {mobileJumpHint}
+                      </p>
+                    )}
+
+                    {/* Daftar Kelas yang Ada */}
+                    <div className="mt-2 flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                      {['Semua Kelas', ...activeClasses].map((cls) => {
+                        const isSelected = classFilter === cls;
+                        return (
+                          <button
+                            key={`mobile-cls-${cls}`}
+                            type="button"
+                            onClick={() => {
+                              setClassFilter(cls);
+                              setHighlightedMobileGradeKey(null);
+                              setJumpAbsenInput('');
+                              setMobileJumpHint('');
+                            }}
+                            className={`shrink-0 whitespace-nowrap rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                              isSelected
+                                ? 'border-emerald-600 bg-emerald-600 text-white'
+                                : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                            }`}
+                          >
+                            {cls === 'Semua Kelas' ? 'Semua' : cls}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* Grid Nomor Absen (Hanya Tampil Saat Grid Dibuka) */}
+                    {showMobileAbsenGrid && filteredQuickGradeRows.length > 0 && (
+                      <div className="mt-2 grid max-h-44 grid-cols-6 gap-1.5 overflow-y-auto border-t border-slate-100 pt-2">
+                        {filteredQuickGradeRows.map((rowItem, idx) => {
+                          const absNo =
+                            studentAbsenNumberMap.get(rowItem.student.id) ??
+                            idx + 1;
+                          const isActiveJump =
+                            highlightedMobileGradeKey === rowItem.key;
+                          const rowDraft = inlineEdits[rowItem.key];
+                          const hasPraktik = rowDraft
+                            ? rowDraft.praktik.trim() !== ''
+                            : rowItem.grade?.praktikScore !== null &&
+                              rowItem.grade?.praktikScore !== undefined;
+                          const hasBothScores =
+                            hasPraktik &&
+                            (rowDraft
+                              ? rowDraft.pengetahuan.trim() !== ''
+                              : rowItem.grade?.pengetahuanScore !== null &&
+                                rowItem.grade?.pengetahuanScore !== undefined);
+
+                          return (
+                            <button
+                              key={`nav-grid-${rowItem.key}`}
+                              type="button"
+                              onClick={() => {
+                                scrollToMobileRow(idx);
+                                setShowMobileAbsenGrid(false);
+                              }}
+                              title={`No. ${absNo} · ${rowItem.student.name} (${rowItem.student.className})`}
+                              className={`w-full rounded-lg border px-1.5 py-1.5 text-center font-mono text-[11px] font-bold tabular-nums transition-colors ${
+                                isActiveJump
+                                  ? 'border-slate-900 bg-slate-900 text-white'
+                                  : hasBothScores
+                                    ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                                    : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                              }`}
+                            >
+                              {absNo}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
               {filteredQuickGradeRows.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 px-4 py-8 text-center text-xs text-slate-500">
                   Belum ada data siswa atau nilai untuk filter yang dipilih.
                 </div>
               ) : (
-                filteredQuickGradeRows.map((row) => {
+                filteredQuickGradeRows.map((row, rowIdx) => {
                   const {
                     key,
                     student: stu,
@@ -8578,6 +9420,9 @@ export function AdminDashboard({
                     materialName,
                     grade: g,
                   } = row;
+                  const absenNo =
+                    studentAbsenNumberMap.get(stu.id) ?? rowIdx + 1;
+                  const isJumpHighlighted = highlightedMobileGradeKey === key;
                   const draft = inlineEdits[key];
                   const isDirty = Boolean(draft);
                   const unifiedRowK =
@@ -8671,7 +9516,12 @@ export function AdminDashboard({
                   return (
                     <div
                       key={`mobile-${key}`}
-                      className={`rounded-2xl border p-4 shadow-xs transition-colors ${
+                      id={`mobile-grade-card-${rowIdx}`}
+                      className={`scroll-mt-44 rounded-2xl border p-4 shadow-xs transition-colors ${
+                        isJumpHighlighted
+                          ? 'ring-2 ring-emerald-500 ring-offset-1 '
+                          : ''
+                      }${
                         isDirty
                           ? 'border-emerald-300 bg-emerald-50/50'
                           : pBelow || kBelow || avgBelow
@@ -8683,6 +9533,9 @@ export function AdminDashboard({
                       <div className="flex items-start justify-between gap-3">
                         <div className="min-w-0">
                           <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="rounded bg-emerald-600 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white tabular-nums">
+                              No. {absenNo}
+                            </span>
                             <span className="rounded bg-slate-900 px-1.5 py-0.5 text-[10px] font-semibold text-white">
                               {stu.className}
                             </span>
@@ -8842,37 +9695,56 @@ export function AdminDashboard({
                       </div>
 
                       {/* Aksi Baris */}
-                      <div className="mt-3 flex flex-wrap items-center gap-2">
-                        {isDirty && (
-                          <button
-                            type="button"
-                            onClick={saveCurrentRow}
-                            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
-                          >
-                            <Save className="h-3.5 w-3.5" />
-                            <span>Simpan</span>
-                          </button>
-                        )}
+                      <div className="mt-3 flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={
+                            savingBatchGrades ||
+                            (!isDirty && p === null && k === null)
+                          }
+                          onClick={saveCurrentRow}
+                          title={
+                            savingBatchGrades
+                              ? 'Menyimpan...'
+                              : isDirty
+                                ? 'Simpan nilai yang diubah'
+                                : 'Simpan nilai siswa ini'
+                          }
+                          aria-label={`Simpan nilai ${stu.name}`}
+                          className={`inline-flex flex-1 items-center justify-center rounded-lg px-3 py-2 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                            isDirty
+                              ? 'bg-emerald-600 text-white shadow-xs hover:bg-emerald-700'
+                              : 'border border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                          }`}
+                        >
+                          {savingBatchGrades ? (
+                            <RefreshCw className="h-4 w-4 shrink-0 animate-spin" />
+                          ) : (
+                            <Save className="h-4 w-4 shrink-0" />
+                          )}
+                        </button>
                         <button
                           type="button"
                           onClick={() => {
                             setGradeStudentId(stu.id);
                             setGradeMaterial(materialCode);
                           }}
-                          className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+                          title="Edit catatan atau detail nilai"
+                          aria-label={`Edit detail nilai ${stu.name}`}
+                          className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50"
                         >
-                          <Pencil className="h-3.5 w-3.5" />
-                          <span>Edit Detail</span>
+                          <Pencil className="h-4 w-4 shrink-0" />
+                          <span>Detail</span>
                         </button>
                         {g && (
                           <button
                             type="button"
                             onClick={() => handleDeleteGrade(g.id)}
-                            aria-label="Hapus nilai"
-                            className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+                            title="Hapus nilai"
+                            aria-label={`Hapus nilai ${stu.name}`}
+                            className="inline-flex items-center justify-center rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100"
                           >
-                            <Trash2 className="h-3.5 w-3.5" />
-                            <span>Hapus</span>
+                            <Trash2 className="h-4 w-4 shrink-0" />
                           </button>
                         )}
                       </div>
@@ -8883,7 +9755,7 @@ export function AdminDashboard({
             </div>
 
             {/* Desktop Table Layout */}
-            <div className="mt-3 hidden max-h-[540px] overflow-y-auto md:block">
+            <div className="mt-3 hidden max-h-[75vh] overflow-y-auto md:block">
               {(() => {
                 const hasGradeTableColFilter =
                   gradeTableColFilters.student.trim() !== '' ||
@@ -9278,7 +10150,7 @@ export function AdminDashboard({
             </div>
 
             {/* Perlu Tindak Lanjut: Materi Kosong & Di Bawah KKM */}
-            <div className="mt-6 flex flex-1 flex-col border-t border-slate-200 pt-5 min-h-0">
+            <div className="mt-6 hidden flex-1 flex-col border-t border-slate-200 pt-5 min-h-0 md:flex">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h3 className="font-display text-sm font-bold text-slate-900">
@@ -11888,6 +12760,29 @@ export function AdminDashboard({
             </div>
           </div>
         </div>
+      )}
+
+      {/* TAB: VISITOR ANALYTICS & LIVE STUDENT ONLINE MONITORING */}
+      {activeTab === 'visitors' && (
+        <AdminVisitorStatsTab
+          students={students}
+          onlineStudents={mergedOnlineStudents}
+          visitorStats={mergedVisitorStats}
+          availableClasses={activeClasses}
+          liveNow={liveNow}
+          refreshing={refreshingOnlineStatus}
+          schoolName={settings.schoolName}
+          onRefresh={handleRefreshOnlineStudentsNow}
+          onOpenStudentDetail={(stu) => {
+            setDetailStudent(stu);
+            setDetailSemester(semesterFilter);
+            setInlineMatEditor(null);
+          }}
+          onPreviewStudentFut={(stu) => {
+            setPreviewStudent(stu);
+            setPreviewSemester(semesterFilter);
+          }}
+        />
       )}
 
       {/* TAB 5: SCHOOL SETTINGS & WELCOME SITE LOGO CUSTOMIZATION */}
@@ -15050,6 +15945,25 @@ export function AdminDashboard({
           onRefresh={handleRefreshFutsalRegistrations}
           onSaveRegistration={handleSaveFutsalRegistration}
           onDeleteRegistration={handleDeleteFutsalRegistration}
+        />
+      )}
+
+      {/* Tab: (TKJ) - Tes Kebugaran Jasmani */}
+      {activeTab === 'tkj' && (
+        <AdminTkjTab
+          settings={settings}
+          students={students}
+          availableClasses={activeClasses}
+          availableSemesters={availableSemesters}
+          activeSemester={settings.activeSemester}
+          tkjConfig={tkjConfig}
+          tkjRecords={tkjRecords}
+          savingRecords={savingTkjRecords}
+          savingConfig={savingTkjConfig}
+          onSaveConfig={handleSaveTkjConfig}
+          onSaveRecordsBatch={handleSaveTkjRecordsBatch}
+          onDeleteRecord={handleDeleteTkjRecord}
+          onSyncTkjToPraktikGrade={handleSyncTkjToPraktikGrade}
         />
       )}
 

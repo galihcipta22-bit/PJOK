@@ -58,11 +58,14 @@ const ACCENT_PALETTE: Record<
   },
 };
 
-function sanitizePdfText(value: string | undefined | null): string {
+export function sanitizePdfText(value: string | undefined | null): string {
   return String(value ?? '')
     .replace(/[\u2013\u2014]/g, '-')
     .replace(/[\u2018\u2019]/g, "'")
     .replace(/[\u201C\u201D]/g, '"')
+    .replace(/\u2265/g, '>=')
+    .replace(/\u2264/g, '<=')
+    .replace(/\u00B1/g, '+/-')
     .replace(/\u00B7/g, ' | ')
     .trim();
 }
@@ -77,7 +80,7 @@ function fitTextToWidth(doc: jsPDF, text: string, maxWidth: number): string {
   return `${out}...`;
 }
 
-async function loadLogoPngDataUrl(rawUrl?: string): Promise<string | null> {
+export async function loadLogoPngDataUrl(rawUrl?: string): Promise<string | null> {
   if (!rawUrl || typeof document === 'undefined') return null;
   try {
     const resolved = await resolveCloudMediaUrl(rawUrl);

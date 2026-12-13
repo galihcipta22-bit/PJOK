@@ -16,8 +16,17 @@ import type {
   MaterialDefinition,
   NotificationRecord,
   SchoolSettings,
+  StudentPresenceRecord,
   StudentRecord,
+  TkjAssessmentRecord,
+  TkjConfig,
+  VisitorStatsSummary,
 } from '../types.ts';
+import {
+  cloneDefaultTkjConfig,
+  normalizeTkjConfig,
+  recomputeTkjRecordScores,
+} from '../utils/tkjAssessment.ts';
 import {
   DEFAULT_CLASSES,
   DEFAULT_CLASS_KKM,
@@ -73,6 +82,10 @@ export interface DatabaseState {
   studentLmsProgress?: Record<string, Record<string, LmsModuleProgress>>;
   attendanceUpdatedAtByStudent?: Record<string, string>;
   futsalRegistrations?: FutsalRegistrationRecord[];
+  tkjConfig?: TkjConfig;
+  tkjRecords?: TkjAssessmentRecord[];
+  visitorStats?: VisitorStatsSummary;
+  studentPresenceHistory?: Record<string, StudentPresenceRecord>;
 }
 
 export const DEFAULT_KKM = 78;
@@ -1096,6 +1109,22 @@ export function getFutsalRegistrations(
     : [];
   return [...list].sort((a, b) =>
     (b.createdAt || '').localeCompare(a.createdAt || '')
+  );
+}
+
+export function getTkjConfig(db: DatabaseState): TkjConfig {
+  return db.tkjConfig
+    ? normalizeTkjConfig(db.tkjConfig)
+    : cloneDefaultTkjConfig();
+}
+
+export function getTkjRecords(db: DatabaseState): TkjAssessmentRecord[] {
+  const list = Array.isArray(db.tkjRecords) ? db.tkjRecords : [];
+  if (list.length === 0) return [];
+  const cfg = getTkjConfig(db);
+  const stuMap = new Map(db.students.map((s) => [s.id, s]));
+  return list.map((rec) =>
+    recomputeTkjRecordScores(rec, stuMap.get(rec.studentId)?.gender ?? 'L', cfg)
   );
 }
 

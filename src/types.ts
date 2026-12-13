@@ -98,6 +98,101 @@ export interface FutMaterialScoreItem {
   scoreSource?: 'praktik' | 'pengetahuan' | null;
 }
 
+export type TkjAttributeKey = 'EDC' | 'STG' | 'SPD' | 'AGT' | 'FLX' | 'EXP';
+
+export type TkjCategoryId =
+  | 'cardio'
+  | 'strength'
+  | 'speed'
+  | 'agility'
+  | 'flexibility'
+  | 'explosive';
+
+export interface TkjNormBand {
+  score100: number;
+  score90: number;
+  score80: number;
+  score70: number;
+  score60: number;
+  scoreMin: number;
+}
+
+export interface TkjCategoryGuide {
+  id: TkjCategoryId;
+  abbr: TkjAttributeKey;
+  attributeName: string;
+  title: string;
+  testMethodsLabel: string;
+  ageRangeNote: string;
+  purpose: string;
+  equipment: string[];
+  steps: string[];
+  notes: string;
+}
+
+export interface TkjNormsConfig {
+  run1200Putra: TkjNormBand;
+  run1200Putri: TkjNormBand;
+  beepPutra: TkjNormBand;
+  beepPutri: TkjNormBand;
+  pushUpPutra: TkjNormBand;
+  pushUpPutri: TkjNormBand;
+  sitUpPutra: TkjNormBand;
+  sitUpPutri: TkjNormBand;
+  sprint60Putra: TkjNormBand;
+  sprint60Putri: TkjNormBand;
+  shuttlePutra: TkjNormBand;
+  shuttlePutri: TkjNormBand;
+  vsitPutra: TkjNormBand;
+  vsitPutri: TkjNormBand;
+  jumpPutra: TkjNormBand;
+  jumpPutri: TkjNormBand;
+}
+
+export interface TkjConfig {
+  ageGroupLabel: string;
+  guides: Record<TkjCategoryId, TkjCategoryGuide>;
+  norms: TkjNormsConfig;
+  updatedAt?: string;
+}
+
+export type TkjCardioMethod = 'run_1200m' | 'beep_test';
+
+export interface TkjAssessmentRecord {
+  id: string;
+  studentId: string;
+  semester: string;
+  edcMethod: TkjCardioMethod;
+  edcRunSeconds: number | null;
+  edcBeepLevel: number | null;
+  edcScore: number | null;
+  stgPushUpReps: number | null;
+  stgSitUpReps: number | null;
+  stgPushUpScore?: number | null;
+  stgSitUpScore?: number | null;
+  stgScore: number | null;
+  spdSprintSeconds: number | null;
+  spdScore: number | null;
+  agtShuttleReps: number | null;
+  agtScore: number | null;
+  flxVsitCm: number | null;
+  flxScore: number | null;
+  expJumpCm: number | null;
+  expScore: number | null;
+  notes?: string;
+  testedAt?: string;
+  updatedAt: string;
+}
+
+export interface FutTkjAttributeItem {
+  abbr: TkjAttributeKey;
+  name: string;
+  categoryTitle: string;
+  score: number | null;
+  rawSummary: string;
+  methodLabel: string;
+}
+
 export interface FutCardStats {
   ovr: number;
   tier: 'GOLD' | 'SILVER' | 'BRONZE';
@@ -110,6 +205,15 @@ export interface FutCardStats {
   tak: number; // Taktik (Nilai Pengetahuan)
   dis: number; // Disiplin (Kedisiplinan Kehadiran)
   spo: number; // Sportivitas (Sikap & Olahraga Tim)
+  edc: number | null; // Daya tahan (EDC)
+  stg: number | null; // Kekuatan (STG)
+  spd: number | null; // Kecepatan (SPD)
+  agt: number | null; // Kelincahan (AGT)
+  flx: number | null; // Fleksibilitas (FLX)
+  exp: number | null; // Daya Ledak (EXP)
+  tkjAttributes?: FutTkjAttributeItem[];
+  tkjOverallScore?: number | null;
+  tkjPredicate?: string;
   attendanceRate: number;
   avgPraktik: number;
   avgPengetahuan: number;
@@ -278,6 +382,8 @@ export interface StudentPortalPayload {
   lmsProgress?: Record<string, LmsModuleProgress>;
   lmsQuestions?: ExamQuestion[];
   attendanceUpdatedAt?: string;
+  tkjConfig?: TkjConfig;
+  tkjRecords?: TkjAssessmentRecord[];
 }
 
 export interface AdminStudentSummary extends StudentRecord {
@@ -304,6 +410,10 @@ export interface FutsalRegistrationRecord {
 
 export type StudentOnlineActivity = 'Rapor' | 'LMS' | 'Ekskul Futsal' | 'Portal';
 
+export type DeviceCategory = 'Mobile' | 'Desktop';
+
+export type VisitorPageKey = 'dashboard' | 'exam' | 'futsal' | 'student_portal';
+
 export interface StudentPresenceRecord {
   studentId: string;
   isOnline: boolean;
@@ -311,6 +421,47 @@ export interface StudentPresenceRecord {
   loggedInAt?: string;
   loggedOutAt?: string;
   activity?: StudentOnlineActivity;
+  loginCount?: number;
+  deviceType?: DeviceCategory;
+  lastDurationSec?: number;
+  totalOnlineSeconds?: number;
+}
+
+export interface VisitorDailyStats {
+  date: string;
+  visits: number;
+  pageViews: number;
+  uniqueVisitors: number;
+  studentLogins: number;
+  mobileVisits: number;
+  desktopVisits: number;
+  byPage: Record<VisitorPageKey, number>;
+  byHour: Record<string, number>;
+}
+
+export interface VisitorLogEvent {
+  id: string;
+  timestamp: string;
+  kind: 'public_visit' | 'student_login' | 'student_logout' | 'student_activity';
+  page: string;
+  deviceType: DeviceCategory;
+  studentId?: string;
+  studentRef?: string;
+}
+
+export interface VisitorStatsSummary {
+  totalVisits: number;
+  totalPageViews: number;
+  totalStudentLogins: number;
+  deviceBreakdown: {
+    mobile: number;
+    desktop: number;
+  };
+  pageBreakdown: Record<VisitorPageKey, number>;
+  dailyStats: Record<string, VisitorDailyStats>;
+  recentEvents: VisitorLogEvent[];
+  activePublicVisitors: number;
+  updatedAt: string;
 }
 
 export interface AdminDashboardPayload {
@@ -332,6 +483,7 @@ export interface AdminDashboardPayload {
   attendanceUpdatedAtByStudent?: Record<string, string>;
   futsalRegistrations?: FutsalRegistrationRecord[];
   onlineStudents?: Record<string, StudentPresenceRecord>;
+  visitorStats?: VisitorStatsSummary;
+  tkjConfig?: TkjConfig;
+  tkjRecords?: TkjAssessmentRecord[];
 }
-
-

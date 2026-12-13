@@ -8,6 +8,8 @@ import type {
   LmsModule,
   LmsModuleProgress,
   MaterialDefinition,
+  TkjAssessmentRecord,
+  TkjConfig,
 } from '../types.ts';
 import { PJOK_MATERIALS } from './athleteAnalytics.ts';
 import {
@@ -19,6 +21,12 @@ import {
   computeStudentLmsSummary,
   normalizeLmsModuleList,
 } from './lmsDefaults.ts';
+import {
+  computeTkjOverallScore,
+  formatSecondsToMmSs,
+  getTkjClassification,
+  recomputeTkjRecordScores,
+} from './tkjAssessment.ts';
 
 export interface GradeExportRow {
   NISN: string;
@@ -1487,5 +1495,156 @@ export function exportFutsalRegistrationsToFile(params: {
     XLSX.writeFile(workbook, filename, { bookType: 'xlsx' });
   }
 }
+
+export function exportTkjRecapToFile(params: {
+  students: AdminStudentSummary[];
+  tkjRecords: TkjAssessmentRecord[];
+  tkjConfig?: TkjConfig;
+  semester: string;
+  classFilter?: string;
+  format?: 'xlsx' | 'csv';
+}) {
+  const {
+    students,
+    tkjRecords,
+    tkjConfig,
+    semester,
+    classFilter = 'Semua Kelas',
+    format = 'xlsx',
+  } = params;
+
+  const sortedStudents = (
+    classFilter && classFilter !== 'Semua Kelas'
+      ? students.filter((s) => s.className === classFilter)
+      : [...students]
+  ).sort((a, b) => {
+    const clsCmp = a.className.localeCompare(b.className, 'id', {
+      numeric: true,
+    });
+    if (clsCmp !== 0) return clsCmp;
+    return a.name.localeCompare(b.name, 'id');
+  });
+
+  const recordByStudent = new Map<string, TkjAssessmentRecord>();
+  tkjRecords.forEach((rec) => {
+    if (rec.semester === semester) {
+      recordByStudent.set(rec.studentId, rec);
+    }
+  });
+
+  const recapRows = sortedStudents.map((stu, idx) => {
+    const rawRec = recordByStudent.get(stu.id);
+    const computed = rawRec
+      ? recomputeTkjRecordScores(rawRec, stu.gender, tkjConfig)
+      : null;
+    const overall = computeTkjOverallScore(computed);
+    return {
+      No: idx + 1,
+      NISN: stu.nis,
+      Nama_Siswa: stu.name,
+      Kelas: stu.className,
+      JK: stu.gender,
+      Semester: semester,
+      EDC_Daya_Tahan: computed?.edcScore ?? '',
+      STG_Kekuatan: computed?.stgScore ?? '',
+      SPD_Kecepatan: computed?.spdScore ?? '',
+      AGT_Kelincahan: computed?.agtScore ?? '',
+      FLX_Fleksibilitas: computed?.flxScore ?? '',
+      EXP_Daya_Ledak: computed?.expScore ?? '',
+      Skor_Rata_TKJ: overall ?? '',
+      Predikat_TKJI:
+        overall !== null
+          ? getTkjClassification(overall).label
+          : 'Belum Diuji',
+      Metode_Kardio:
+        computed?.edcMethod === 'beep_test' ? 'Beep Test' : 'Lari 1,2 km',
+      Lari_1200m:
+        computed?.edcRunSeconds !== null && computed?.edcRunSeconds !== undefined
+          ? formatSecondsToMmSs(computed.edcRunSeconds)
+          : '',
+      Beep_Test: computed?.edcBeepLevel ?? '',
+      Push_Up_60s: computed?.stgPushUpReps ?? '',
+      Sit_Up_60s: computed?.stgSitUpReps ?? '',
+      Sprint_60m_Detik: computed?.spdSprintSeconds ?? '',
+      Shuttle_Run_Balikan: computed?.agtShuttleReps ?? '',
+      V_Sit_Cm: computed?.flxVsitCm ?? '',
+      Vertical_Jump_Cm: computed?.expJumpCm ?? '',
+      Catatan: computed?.notes ?? '',
+    };
+  });
+
+  const sheet = XLSX.utils.json_to_sheet(
+    recapRows.length > 0
+      ? recapRows
+      : [
+          {
+            No: '',
+            NISN: '',
+            Nama_Siswa: 'Belum ada data siswa',
+            Kelas: '',
+            JK: '',
+            Semester: semester,
+            EDC_Daya_Tahan: '',
+            STG_Kekuatan: '',
+            SPD_Kecepatan: '',
+            AGT_Kelincahan: '',
+            FLX_Fleksibilitas: '',
+            EXP_Daya_Ledak: '',
+            Skor_Rata_TKJ: '',
+            Predikat_TKJI: '',
+            Metode_Kardio: '',
+            Lari_1200m: '',
+            Beep_Test: '',
+            Push_Up_60s: '',
+            Sit_Up_60s: '',
+            Sprint_60m_Detik: '',
+            Shuttle_Run_Balikan: '',
+            V_Sit_Cm: '',
+            Vertical_Jump_Cm: '',
+            Catatan: '',
+          },
+        ]
+  );
+  sheet['!cols'] = [
+    { wch: 5 },
+    { wch: 14 },
+    { wch: 28 },
+    { wch: 10 },
+    { wch: 5 },
+    { wch: 16 },
+    { wch: 14 },
+    { wch: 14 },
+    { wch: 14 },
+    { wch: 14 },
+    { wch: 15 },
+    { wch: 14 },
+    { wch: 14 },
+    { wch: 18 },
+    { wch: 14 },
+    { wch: 12 },
+    { wch: 11 },
+    { wch: 12 },
+    { wch: 11 },
+    { wch: 15 },
+    { wch: 18 },
+    { wch: 11 },
+    { wch: 16 },
+    { wch: 24 },
+  ];
+
+  const safeClass = (classFilter || 'Semua_Kelas').replace(/[^A-Za-z0-9_-]+/g, '_');
+  const safeSem = (semester || 'Semester').replace(/[^A-Za-z0-9_-]+/g, '_');
+  const today = new Date().toISOString().slice(0, 10);
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, sheet, 'Rekap TKJ');
+
+  const filename = `Rekap_TKJ_PJOK_SMPN2Ciamis_${safeClass}_${safeSem}_${today}.${format}`;
+  if (format === 'csv') {
+    XLSX.writeFile(workbook, filename, { bookType: 'csv' });
+  } else {
+    XLSX.writeFile(workbook, filename, { bookType: 'xlsx' });
+  }
+}
+
 
 

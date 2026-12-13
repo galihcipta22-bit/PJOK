@@ -1,11 +1,9 @@
 import { Shield, User } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { MouseEvent } from 'react';
-import type { FutCardStats, StudentRecord } from '../types.ts';
-import {
-  getPraktikDescription,
-  getScorePredicateInfo,
-} from '../utils/gradeDescription.ts';
+import type { FutCardStats, FutTkjAttributeItem, StudentRecord } from '../types.ts';
+import { getScorePredicateInfo } from '../utils/gradeDescription.ts';
+import { getTkjClassification } from '../utils/tkjAssessment.ts';
 import { useResolvedMediaUrl } from './CloudImage.tsx';
 
 interface FutAthleteCardProps {
@@ -13,6 +11,57 @@ interface FutAthleteCardProps {
   futStats: FutCardStats;
   logoUrl: string;
 }
+
+const FALLBACK_TKJ_ATTRIBUTES: FutTkjAttributeItem[] = [
+  {
+    abbr: 'EDC',
+    name: 'Daya Tahan',
+    categoryTitle: 'Daya Tahan Jantung & Paru-Paru (Kardiorespirasi)',
+    score: null,
+    rawSummary: 'Belum diisi',
+    methodLabel: 'Lari 1,2 km / Beep Test',
+  },
+  {
+    abbr: 'STG',
+    name: 'Kekuatan',
+    categoryTitle: 'Kekuatan & Daya Tahan Otot',
+    score: null,
+    rawSummary: 'Belum diisi',
+    methodLabel: 'Push-up & Sit-up 60 detik',
+  },
+  {
+    abbr: 'SPD',
+    name: 'Kecepatan',
+    categoryTitle: 'Kecepatan Gerak (Sprint 60m)',
+    score: null,
+    rawSummary: 'Belum diisi',
+    methodLabel: 'Lari Cepat 60 meter',
+  },
+  {
+    abbr: 'AGT',
+    name: 'Kelincahan',
+    categoryTitle: 'Kelincahan & Keseimbangan',
+    score: null,
+    rawSummary: 'Belum diisi',
+    methodLabel: 'Shuttle Run (Balikan)',
+  },
+  {
+    abbr: 'FLX',
+    name: 'Fleksibilitas',
+    categoryTitle: 'Kelenturan Tubuh (V-Sit)',
+    score: null,
+    rawSummary: 'Belum diisi',
+    methodLabel: 'V-Sit & Reach (cm)',
+  },
+  {
+    abbr: 'EXP',
+    name: 'Daya Ledak',
+    categoryTitle: 'Daya Ledak Otot Tungkai',
+    score: null,
+    rawSummary: 'Belum diisi',
+    methodLabel: 'Vertical Jump (cm)',
+  },
+];
 
 export function FutAthleteCard({
   student,
@@ -68,22 +117,38 @@ export function FutAthleteCard({
     .join('')
     .toUpperCase();
 
-  const materialScoresList =
-    futStats.materialScores && futStats.materialScores.length > 0
-      ? futStats.materialScores
-      : [
-          { code: 'ATLETIK', abbr: 'ATL', name: 'Atletik & Lari Sprint', score: null },
-          { code: 'BOLA_BASKET', abbr: 'PBB', name: 'Permainan Bola Basket', score: null },
-          { code: 'BOLA_VOLI', abbr: 'PBV', name: 'Permainan Bola Voli', score: null },
-          { code: 'SEPAK_BOLA_FUTSAL', abbr: 'PBS', name: 'Permainan Bola Sepak', score: null },
-          { code: 'KEBUGARAN_TKJ', abbr: 'TKJ', name: 'Kebugaran Jasmani', score: null },
-          { code: 'SENAM_IRAMA', abbr: 'SNI', name: 'Senam Irama', score: null },
-          { code: 'BULU_TANGKIS', abbr: 'BLT', name: 'Bulu Tangkis', score: null },
-          { code: 'AKTIFITAS_AKUATIK', abbr: 'RNG', name: 'Aktifitas Aquatik', score: null },
-        ];
+  const tkjAttributeList: FutTkjAttributeItem[] =
+    futStats.tkjAttributes && futStats.tkjAttributes.length === 6
+      ? futStats.tkjAttributes
+      : FALLBACK_TKJ_ATTRIBUTES.map((item) => {
+          const directMap: Record<string, number | null | undefined> = {
+            EDC: futStats.edc,
+            STG: futStats.stg,
+            SPD: futStats.spd,
+            AGT: futStats.agt,
+            FLX: futStats.flx,
+            EXP: futStats.exp,
+          };
+          const scoreVal = directMap[item.abbr];
+          return {
+            ...item,
+            score: typeof scoreVal === 'number' ? scoreVal : null,
+          };
+        });
+
+  // Order for 2-column classic FUT layout: [left, right] pairs ->
+  // Row 1: EDC | AGT, Row 2: STG | FLX, Row 3: SPD | EXP
+  const orderedAttributePairs: FutTkjAttributeItem[] = [
+    tkjAttributeList[0],
+    tkjAttributeList[3],
+    tkjAttributeList[1],
+    tkjAttributeList[4],
+    tkjAttributeList[2],
+    tkjAttributeList[5],
+  ];
 
   const avrgPredicate = getScorePredicateInfo(futStats.avgTotal);
-  const hoveredMaterial = materialScoresList.find(
+  const hoveredAttribute = tkjAttributeList.find(
     (m) => m.abbr === hoveredTarget
   );
 
@@ -110,7 +175,7 @@ export function FutAthleteCard({
       : cursorPos?.x ?? 0;
   const tooltipTop =
     cursorPos && typeof window !== 'undefined'
-      ? Math.min(cursorPos.y + 14, window.innerHeight - 110)
+      ? Math.min(cursorPos.y + 14, window.innerHeight - 125)
       : (cursorPos?.y ?? 0) + 14;
 
   return (
@@ -203,38 +268,26 @@ export function FutAthleteCard({
           <div className={`mx-auto mt-3 h-px w-full ${tierTheme.divider}`} />
         </div>
 
-        {/* Core Material Scores Grid */}
+        {/* 6 Core Physical Attributes (FUT TKJ Grid) */}
         <div className="mt-3 grid grid-cols-2 gap-x-4 gap-y-1.5 px-2">
-          {materialScoresList.map((stat) => {
-            const pVal =
-              typeof stat.praktikScore === 'number'
-                ? stat.praktikScore
-                : stat.score;
-            const kVal =
-              typeof stat.pengetahuanScore === 'number'
-                ? stat.pengetahuanScore
-                : null;
-            const displayVal = pVal !== null ? pVal : kVal;
-            const isKnowledgeOnly = pVal === null && kVal !== null;
-            return (
-              <div
-                key={stat.code || stat.abbr}
-                onMouseEnter={() => setHoveredTarget(stat.abbr)}
-                onMouseLeave={() => setHoveredTarget(null)}
-                onClick={(e) => handleTargetTap(stat.abbr, e)}
-                className="flex cursor-pointer items-center justify-center gap-1.5 rounded-md px-1 py-0.5 text-sm font-bold transition-colors hover:bg-black/10"
-              >
-                <span className="font-mono text-base tabular-nums">
-                  {displayVal !== null ? displayVal : '--'}
-                </span>
-                <span className={`font-mono text-xs ${tierTheme.subtext}`}>-</span>
-                <span className={`font-display text-xs tracking-wider ${tierTheme.subtext}`}>
-                  {stat.abbr}
-                  {isKnowledgeOnly ? '*' : ''}
-                </span>
-              </div>
-            );
-          })}
+          {orderedAttributePairs.map((attr) => (
+            <div
+              key={attr.abbr}
+              onMouseEnter={() => setHoveredTarget(attr.abbr)}
+              onMouseLeave={() => setHoveredTarget(null)}
+              onClick={(e) => handleTargetTap(attr.abbr, e)}
+              title={`${attr.name} (${attr.abbr})`}
+              className="flex cursor-pointer items-center justify-center gap-1.5 rounded-md px-1 py-0.5 text-sm font-bold transition-colors hover:bg-black/10"
+            >
+              <span className="font-mono text-base tabular-nums">
+                {attr.score !== null ? attr.score : '--'}
+              </span>
+              <span className={`font-mono text-xs ${tierTheme.subtext}`}>-</span>
+              <span className={`font-display text-xs tracking-wider ${tierTheme.subtext}`}>
+                {attr.abbr}
+              </span>
+            </div>
+          ))}
         </div>
 
         {/* Direct Praktik, Pengetahuan & Kehadiran Strip */}
@@ -274,13 +327,15 @@ export function FutAthleteCard({
           onClick={(e) => handleTargetTap('BEST', e)}
           className={`mt-3 cursor-pointer border-t pt-2.5 text-center font-mono text-[11px] font-semibold leading-snug tabular-nums ${tierTheme.subtext} border-current/15`}
         >
-          {futStats.bestMaterialName
-            ? `Materi Terbaik: ${futStats.bestMaterialName}${
-                typeof futStats.bestMaterialScore === 'number'
-                  ? ` (${futStats.bestMaterialScore})`
-                  : ''
-              }`
-            : 'Materi Terbaik: Belum ada nilai'}
+          {typeof futStats.tkjOverallScore === 'number'
+            ? `Skor TKJ: ${futStats.tkjOverallScore} (${getTkjClassification(futStats.tkjOverallScore).shortLabel})`
+            : futStats.bestMaterialName
+              ? `Materi Terbaik: ${futStats.bestMaterialName}${
+                  typeof futStats.bestMaterialScore === 'number'
+                    ? ` (${futStats.bestMaterialScore})`
+                    : ''
+                }`
+              : 'Materi Terbaik: Belum ada nilai'}
         </div>
       </div>
 
@@ -308,7 +363,7 @@ export function FutAthleteCard({
                 SMPN 2 Ciamis
               </p>
               <p className="mt-0.5 text-[11px] leading-snug text-slate-200">
-                Kartu Profil Siswa (FUT) resmi mata pelajaran PJOK.
+                Kartu Profil Siswa (FUT) resmi mata pelajaran PJOK · Atribut kebugaran TKJI SMP.
               </p>
             </>
           )}
@@ -324,41 +379,29 @@ export function FutAthleteCard({
             </>
           )}
 
-          {hoveredMaterial && (() => {
-            const pVal =
-              typeof hoveredMaterial.praktikScore === 'number'
-                ? hoveredMaterial.praktikScore
-                : hoveredMaterial.score;
-            const kVal =
-              typeof hoveredMaterial.pengetahuanScore === 'number'
-                ? hoveredMaterial.pengetahuanScore
-                : null;
+          {hoveredAttribute && (() => {
+            const tkjClass = getTkjClassification(hoveredAttribute.score);
             return (
               <>
                 <p className="font-semibold text-emerald-400">
-                  {hoveredMaterial.abbr} — {hoveredMaterial.name}
+                  {hoveredAttribute.abbr} — {hoveredAttribute.name}
                 </p>
-                <p className="mt-0.5 text-[11px] leading-snug text-slate-200">
-                  {pVal !== null || kVal !== null ? (
+                <p className="mt-0.5 text-[10px] font-medium text-slate-400">
+                  {hoveredAttribute.categoryTitle}
+                </p>
+                <p className="mt-1 text-[11px] leading-snug text-slate-200">
+                  {hoveredAttribute.score !== null ? (
                     <>
-                      Praktik:{' '}
+                      Nilai Konversi:{' '}
                       <strong className="font-mono text-white">
-                        {pVal !== null ? pVal : 'Kosong'}
+                        {hoveredAttribute.score}
                       </strong>{' '}
-                      · Pengetahuan:{' '}
-                      <strong className="font-mono text-white">
-                        {kVal !== null ? kVal : 'Kosong'}
-                      </strong>
-                      {pVal !== null && (
-                        <>
-                          {' '}
-                          · {getScorePredicateInfo(pVal).label} (
-                          {getPraktikDescription(pVal, hoveredMaterial.name)}).
-                        </>
-                      )}
+                      · {tkjClass.label}
+                      <br />
+                      Hasil Tes: {hoveredAttribute.rawSummary}
                     </>
                   ) : (
-                    'Belum ada nilai yang diinput untuk materi inti ini.'
+                    `Belum ada data tes ${hoveredAttribute.methodLabel} pada semester ini.`
                   )}
                 </p>
               </>
@@ -368,12 +411,20 @@ export function FutAthleteCard({
           {hoveredTarget === 'BEST' && (
             <>
               <p className="font-semibold text-amber-400">
-                Materi Terbaik
+                {typeof futStats.tkjOverallScore === 'number'
+                  ? 'Rekap Kebugaran Jasmani (TKJ)'
+                  : 'Materi Terbaik'}
               </p>
               <p className="mt-0.5 text-[11px] leading-snug text-slate-200">
-                {futStats.bestMaterialName
-                  ? `${futStats.bestMaterialName} dengan nilai tertinggi (${futStats.bestMaterialScore ?? '-'}).`
-                  : 'Belum ada nilai materi inti pada semester ini.'}
+                {typeof futStats.tkjOverallScore === 'number'
+                  ? `Rata-rata atribut TKJ: ${futStats.tkjOverallScore} (${futStats.tkjPredicate}).${
+                      futStats.bestMaterialName
+                        ? ` Materi PJOK terbaik: ${futStats.bestMaterialName} (${futStats.bestMaterialScore ?? '-'}).`
+                        : ''
+                    }`
+                  : futStats.bestMaterialName
+                    ? `${futStats.bestMaterialName} dengan nilai tertinggi (${futStats.bestMaterialScore ?? '-'}).`
+                    : 'Belum ada nilai materi inti pada semester ini.'}
               </p>
             </>
           )}

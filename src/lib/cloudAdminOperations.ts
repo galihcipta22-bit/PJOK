@@ -16,7 +16,15 @@ import type {
   NotificationRecord,
   SchoolSettings,
   StudentRecord,
+  TkjAssessmentRecord,
+  TkjConfig,
 } from '../types.ts';
+import {
+  buildTkjRecordId,
+  hasAnyTkjMeasurement,
+  normalizeTkjConfig,
+  recomputeTkjRecordScores,
+} from '../utils/tkjAssessment.ts';
 import {
   DEFAULT_EXAM_QUESTIONS,
   DEFAULT_EXAM_SETTINGS,
@@ -152,7 +160,9 @@ export function recomputeStudentSummaries(
   grades: GradeRecord[],
   attendance: AttendanceRecord[],
   activeSemester: string,
-  availableMaterials: { code: MaterialCode; name: string }[]
+  availableMaterials: { code: MaterialCode; name: string }[],
+  tkjRecords?: TkjAssessmentRecord[],
+  tkjConfig?: TkjConfig
 ): AdminStudentSummary[] {
   return students.map((stu) => {
     const sGrades = grades.filter((g) => g.studentId === stu.id);
@@ -165,7 +175,9 @@ export function recomputeStudentSummaries(
       sGrades,
       sAtt,
       activeSemester,
-      availableMaterials
+      availableMaterials,
+      tkjRecords,
+      tkjConfig
     );
     const talent = analyzeTalent(stu, sGrades, sAtt, futStats);
     return {
@@ -684,7 +696,9 @@ export function applyImportGradesCloudLocal(
           [],
           [],
           payload.settings.activeSemester,
-          availableMaterials
+          availableMaterials,
+          payload.tkjRecords,
+          payload.tkjConfig
         ),
         talent: analyzeTalent(
           newStu,
@@ -695,7 +709,9 @@ export function applyImportGradesCloudLocal(
             [],
             [],
             payload.settings.activeSemester,
-            availableMaterials
+            availableMaterials,
+            payload.tkjRecords,
+            payload.tkjConfig
           )
         ),
         gradesCount: 0,
@@ -838,7 +854,9 @@ export function applyImportGradesCloudLocal(
     workingGrades,
     payload.attendance,
     payload.settings.activeSemester,
-    availableMaterials
+    availableMaterials,
+    payload.tkjRecords,
+    payload.tkjConfig
   );
 
   return {
@@ -955,7 +973,9 @@ export function applySaveStudentCloudLocal(
     payload.grades,
     payload.attendance,
     payload.settings.activeSemester,
-    payload.availableMaterials
+    payload.availableMaterials,
+    payload.tkjRecords,
+    payload.tkjConfig
   );
   const savedStudent = nextStudents.find((s) => s.id === targetId)!;
 
@@ -1157,7 +1177,9 @@ export function applyImportStudentsCloudLocal(
     nextGrades,
     nextAttendance,
     payload.settings.activeSemester,
-    payload.availableMaterials
+    payload.availableMaterials,
+    payload.tkjRecords,
+    payload.tkjConfig
   );
 
   return {
@@ -1339,7 +1361,9 @@ export function applyAttendanceScanCloudLocal(
     payload.grades,
     nextAttendance,
     payload.settings.activeSemester,
-    payload.availableMaterials
+    payload.availableMaterials,
+    payload.tkjRecords,
+    payload.tkjConfig
   );
 
   return {
@@ -1429,7 +1453,9 @@ export function applyMarkAbsentCloudLocal(
     payload.grades,
     nextAttendance,
     payload.settings.activeSemester,
-    payload.availableMaterials
+    payload.availableMaterials,
+    payload.tkjRecords,
+    payload.tkjConfig
   );
 
   const stampedMap = { ...(payload.attendanceUpdatedAtByStudent ?? {}) };
@@ -1584,7 +1610,9 @@ export function applyManualAttendanceBatchCloudLocal(
     payload.grades,
     nextAttendance,
     payload.settings.activeSemester,
-    payload.availableMaterials
+    payload.availableMaterials,
+    payload.tkjRecords,
+    payload.tkjConfig
   );
 
   const manualStampMap = { ...(payload.attendanceUpdatedAtByStudent ?? {}) };
@@ -1629,7 +1657,9 @@ export function applyResetAttendanceCloudLocal(
       payload.grades,
       nextAttendance,
       payload.settings.activeSemester,
-      payload.availableMaterials
+      payload.availableMaterials,
+      payload.tkjRecords,
+      payload.tkjConfig
     );
     return {
       removedCount,
@@ -1659,7 +1689,9 @@ export function applyResetAttendanceCloudLocal(
     payload.grades,
     nextAttendance,
     payload.settings.activeSemester,
-    payload.availableMaterials
+    payload.availableMaterials,
+    payload.tkjRecords,
+    payload.tkjConfig
   );
 
   return {
@@ -1779,7 +1811,9 @@ export function applySaveMaterialCloudLocal(
     nextGrades,
     payload.attendance,
     payload.settings.activeSemester,
-    materials
+    materials,
+    payload.tkjRecords,
+    payload.tkjConfig
   );
 
   return {
@@ -1819,7 +1853,9 @@ export function applyDeleteMaterialCloudLocal(
     payload.grades,
     payload.attendance,
     payload.settings.activeSemester,
-    filtered
+    filtered,
+    payload.tkjRecords,
+    payload.tkjConfig
   );
   return {
     ok: true,
@@ -1922,7 +1958,9 @@ export function applySaveSemesterCloudLocal(
     nextGrades,
     payload.attendance,
     nextActiveSemester,
-    payload.availableMaterials
+    payload.availableMaterials,
+    payload.tkjRecords,
+    payload.tkjConfig
   );
 
   return {
@@ -2013,7 +2051,9 @@ export function applyResetDefaultCurriculumCloudLocal(
     payload.grades,
     payload.attendance,
     payload.settings.activeSemester,
-    defaultMaterials
+    defaultMaterials,
+    payload.tkjRecords,
+    payload.tkjConfig
   );
   return {
     ...payload,
@@ -2883,6 +2923,170 @@ export function applyDeleteFutsalRegistrationCloudLocal(
     },
   };
 }
+
+export function applySaveTkjConfigCloudLocal(
+  payload: AdminDashboardPayload,
+  nextConfigInput: TkjConfig
+): {
+  ok: true;
+  tkjConfig: TkjConfig;
+  nextPayload: AdminDashboardPayload;
+} {
+  const cleanConfig = normalizeTkjConfig({
+    ...nextConfigInput,
+    updatedAt: new Date().toISOString(),
+  });
+  const studentById = new Map(payload.students.map((s) => [s.id, s]));
+  const nextTkjRecords = (payload.tkjRecords ?? []).map((rec) => {
+    const stu = studentById.get(rec.studentId);
+    return recomputeTkjRecordScores(rec, stu?.gender ?? 'L', cleanConfig);
+  });
+  const nextStudents = recomputeStudentSummaries(
+    payload.students,
+    payload.grades,
+    payload.attendance,
+    payload.settings.activeSemester,
+    payload.availableMaterials,
+    nextTkjRecords,
+    cleanConfig
+  );
+  return {
+    ok: true,
+    tkjConfig: cleanConfig,
+    nextPayload: {
+      ...payload,
+      tkjConfig: cleanConfig,
+      tkjRecords: nextTkjRecords,
+      students: nextStudents,
+    },
+  };
+}
+
+export function applySaveTkjRecordsBatchCloudLocal(
+  payload: AdminDashboardPayload,
+  entries: Array<
+    Partial<TkjAssessmentRecord> & { studentId: string; semester: string }
+  >
+): {
+  ok: true;
+  savedRecords: TkjAssessmentRecord[];
+  deletedRecordIds: string[];
+  affectedStudentIds: string[];
+  nextPayload: AdminDashboardPayload;
+} {
+  const cleanConfig = normalizeTkjConfig(payload.tkjConfig);
+  const studentById = new Map(payload.students.map((s) => [s.id, s]));
+  const map = new Map<string, TkjAssessmentRecord>();
+  (payload.tkjRecords ?? []).forEach((rec) => {
+    map.set(rec.id, rec);
+  });
+
+  const savedRecords: TkjAssessmentRecord[] = [];
+  const deletedRecordIds: string[] = [];
+  const affectedStudentIds = new Set<string>();
+
+  for (const item of entries) {
+    const sid = String(item.studentId ?? '').trim();
+    const sem = String(
+      item.semester ?? payload.settings.activeSemester
+    ).trim();
+    const stu = studentById.get(sid);
+    if (!stu || !sem) continue;
+
+    const recordId =
+      item.id && item.id.trim() ? item.id.trim() : buildTkjRecordId(sid, sem);
+    const existing = map.get(recordId);
+    const merged: Partial<TkjAssessmentRecord> & {
+      studentId: string;
+      semester: string;
+    } = {
+      ...(existing ?? {}),
+      ...item,
+      id: recordId,
+      studentId: sid,
+      semester: sem,
+    };
+
+    if (!hasAnyTkjMeasurement(merged)) {
+      if (existing) {
+        map.delete(recordId);
+        deletedRecordIds.push(recordId);
+        affectedStudentIds.add(sid);
+      }
+      continue;
+    }
+
+    const recomputed = recomputeTkjRecordScores(
+      merged,
+      stu.gender,
+      cleanConfig
+    );
+    map.set(recordId, recomputed);
+    savedRecords.push(recomputed);
+    affectedStudentIds.add(sid);
+  }
+
+  const nextTkjRecords = Array.from(map.values());
+  const nextStudents = recomputeStudentSummaries(
+    payload.students,
+    payload.grades,
+    payload.attendance,
+    payload.settings.activeSemester,
+    payload.availableMaterials,
+    nextTkjRecords,
+    cleanConfig
+  );
+
+  return {
+    ok: true,
+    savedRecords,
+    deletedRecordIds,
+    affectedStudentIds: Array.from(affectedStudentIds),
+    nextPayload: {
+      ...payload,
+      tkjConfig: cleanConfig,
+      tkjRecords: nextTkjRecords,
+      students: nextStudents,
+    },
+  };
+}
+
+export function applyDeleteTkjRecordCloudLocal(
+  payload: AdminDashboardPayload,
+  recordId: string
+): {
+  ok: true;
+  deletedRecordId: string;
+  affectedStudentIds: string[];
+  nextPayload: AdminDashboardPayload;
+} {
+  const existing = (payload.tkjRecords ?? []).find((r) => r.id === recordId);
+  const nextTkjRecords = (payload.tkjRecords ?? []).filter(
+    (r) => r.id !== recordId
+  );
+  const cleanConfig = normalizeTkjConfig(payload.tkjConfig);
+  const nextStudents = recomputeStudentSummaries(
+    payload.students,
+    payload.grades,
+    payload.attendance,
+    payload.settings.activeSemester,
+    payload.availableMaterials,
+    nextTkjRecords,
+    cleanConfig
+  );
+  return {
+    ok: true,
+    deletedRecordId: recordId,
+    affectedStudentIds: existing ? [existing.studentId] : [],
+    nextPayload: {
+      ...payload,
+      tkjConfig: cleanConfig,
+      tkjRecords: nextTkjRecords,
+      students: nextStudents,
+    },
+  };
+}
+
 
 
 

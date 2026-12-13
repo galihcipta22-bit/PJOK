@@ -29,6 +29,7 @@ import {
   isCloudAdminToken,
   isFirebaseAdminReady,
   loadAdminDashboardFromCloud,
+  recordVisitorStatsInCloud,
   signInAdminWithGoogle,
   signOutFirebase,
   subscribePublicExamFromCloud,
@@ -44,7 +45,9 @@ import {
   syncLmsModulesToCloud,
   syncStudentLmsProgressDeltaToCloud,
   syncStudentsDeltaToCloud,
+  syncTkjRecordsDeltaToCloud,
   updateStudentPresenceInCloud,
+  upsertTkjConfigToCloud,
 } from './lib/cloudStore.ts';
 import { auth } from './lib/firebase.ts';
 import type {
@@ -54,6 +57,7 @@ import type {
   PublicOverviewResponse,
   SchoolSettings,
   StudentPortalPayload,
+  VisitorPageKey,
 } from './types.ts';
 import {
   DEFAULT_LMS_MODULES,
@@ -72,6 +76,7 @@ import {
   normalizeExamQuestionList,
   normalizeExamSettings,
 } from './utils/examBank.ts';
+import { detectClientDeviceType } from './utils/presence.ts';
 
 const PENDING_CLOUD_SYNC_KEY = 'pjok_pending_cloud_sync';
 
@@ -97,6 +102,26 @@ function clearPendingCloudSync(): void {
   } catch {
     // ignore storage errors
   }
+}
+
+function getOrCreateVisitorSessionId(): string {
+  try {
+    const existing = sessionStorage.getItem('pjok_visit_session_id');
+    if (existing) return existing;
+    const generated = `vis_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    sessionStorage.setItem('pjok_visit_session_id', generated);
+    return generated;
+  } catch {
+    return `vis_${Date.now()}`;
+  }
+}
+
+function getClientLocalDateKey(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
 }
 
 const FALLBACK_SETTINGS: SchoolSettings = {
@@ -595,7 +620,107 @@ export default function App() {
     fetchAdminDashboard,
   ]);
 
-  function handleStudentLoginSuccess(newToken: string, nis: string) {
+  // Record public visitor telemetry & keep active browser session alive
+  useEffect(() => {
+    if (role !== 'public') return;
+    const sessionId = getOrCreateVisitorSessionId();
+    const deviceType = detectClientDeviceType();
+    const pageKey: VisitorPageKey = publicView;
+
+    let alreadyVisitedView = false;
+    let isNewSession = false;
+    let isNewDayVisitor = false;
+    try {
+      const rawViews = sessionStorage.getItem('pjok_visit_recorded_views');
+      const recordedViews: string[] = rawViews ? JSON.parse(rawViews) : [];
+      alreadyVisitedView = recordedViews.includes(pageKey);
+      if (!alreadyVisitedView) {
+        sessionStorage.setItem(
+          'pjok_visit_recorded_views',
+          JSON.stringify([...recordedViews, pageKey])
+        );
+      }
+      isNewSession = !sessionStorage.getItem('pjok_visit_counted_session');
+      if (isNewSession) {
+        sessionStorage.setItem('pjok_visit_counted_session', '1');
+      }
+      const todayKey = getClientLocalDateKey();
+      isNewDayVisitor =
+        localStorage.getItem('pjok_visitor_last_day') !== todayKey;
+      if (isNewDayVisitor) {
+        localStorage.setItem('pjok_visitor_last_day', todayKey);
+      }
+    } catch {
+      alreadyVisitedView = false;
+      isNewSession = true;
+    }
+
+    if (!alreadyVisitedView) {
+      const eventId = `pub_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      void fetch('/api/public/visit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sessionId,
+          page: pageKey,
+          deviceType,
+          isNewSession,
+          isNewDayVisitor,
+          eventId,
+        }),
+      }).catch(() => {
+        // ignore transient errors
+      });
+
+      void recordVisitorStatsInCloud({
+        sessionId,
+        kind: 'public_visit',
+        page: pageKey,
+        deviceType,
+        isNewSession,
+        isNewDayVisitor,
+        eventId,
+      });
+    } else {
+      void fetch('/api/public/visit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sessionId,
+          page: pageKey,
+          deviceType,
+          pingOnly: true,
+        }),
+      }).catch(() => {
+        // ignore transient errors
+      });
+    }
+
+    const pingInterval = window.setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      void fetch('/api/public/visit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sessionId,
+          page: publicView,
+          deviceType: detectClientDeviceType(),
+          pingOnly: true,
+        }),
+      }).catch(() => {
+        // ignore transient errors
+      });
+    }, 45_000);
+
+    return () => window.clearInterval(pingInterval);
+  }, [role, publicView]);
+
+  function handleStudentLoginSuccess(
+    newToken: string,
+    nis: string,
+    eventId?: string
+  ) {
+    const deviceType = detectClientDeviceType();
     sessionStorage.setItem('pjok_role', 'student');
     sessionStorage.setItem('pjok_token', newToken);
     sessionStorage.setItem('pjok_student_nis', nis);
@@ -605,7 +730,16 @@ export default function App() {
       nis,
       isOnline: true,
       activity: 'Portal',
+      deviceType,
       markLogin: true,
+    });
+    void recordVisitorStatsInCloud({
+      sessionId: getOrCreateVisitorSessionId(),
+      kind: 'student_login',
+      page: 'student_portal',
+      deviceType,
+      studentNis: nis,
+      eventId,
     });
   }
 
@@ -680,7 +814,9 @@ export default function App() {
           sGrades,
           sAtt,
           prev.settings.activeSemester,
-          prev.availableMaterials
+          prev.availableMaterials,
+          prev.tkjRecords,
+          prev.tkjConfig
         );
         const talent = analyzeTalent(stu, sGrades, sAtt, futStats);
         return { ...stu, futStats, talent };
@@ -763,8 +899,14 @@ export default function App() {
         | 'lms_progress'
         | 'lms_progress_overwrite'
         | 'futsal'
+        | 'tkj_config'
+        | 'tkj_records'
         | 'full' = 'full',
-      targetStudentIds?: string[]
+      targetStudentIds?: string[],
+      extraMeta?: {
+        affectedTkjRecordIds?: string[];
+        deletedTkjRecordIds?: string[];
+      }
     ): Promise<{ cloudSynced: boolean; warning?: string }> => {
       adminDataRef.current = nextPayload;
       setAdminData(nextPayload);
@@ -798,6 +940,14 @@ export default function App() {
             );
           } else if (scope === 'futsal') {
             await syncFutsalRegistrationsToCloud(nextPayload);
+          } else if (scope === 'tkj_config') {
+            await upsertTkjConfigToCloud(nextPayload);
+          } else if (scope === 'tkj_records') {
+            await syncTkjRecordsDeltaToCloud(nextPayload, {
+              affectedRecordIds: extraMeta?.affectedTkjRecordIds,
+              deletedRecordIds: extraMeta?.deletedTkjRecordIds,
+              affectedStudentIds: targetStudentIds,
+            });
           } else {
             await syncFullDatabaseToCloud(nextPayload);
           }
@@ -806,7 +956,9 @@ export default function App() {
           if (
             scope !== 'lms_progress' &&
             scope !== 'lms_progress_overwrite' &&
-            scope !== 'futsal'
+            scope !== 'futsal' &&
+            scope !== 'tkj_config' &&
+            scope !== 'tkj_records'
           ) {
             void fetchPublicOverview(selectedClass, selectedSemester);
             void fetchPublicExam();
@@ -898,6 +1050,8 @@ export default function App() {
     const prevToken = token;
     const prevNis = sessionStorage.getItem('pjok_student_nis') || '';
     if (prevRole === 'student') {
+      const deviceType = detectClientDeviceType();
+      const logoutEventId = `logout_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
       if (prevToken && !prevToken.startsWith('cloud-student:')) {
         void fetch('/api/student/logout', {
           method: 'POST',
@@ -905,7 +1059,11 @@ export default function App() {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${prevToken}`,
           },
-          body: JSON.stringify({ token: prevToken }),
+          body: JSON.stringify({
+            token: prevToken,
+            deviceType,
+            eventId: logoutEventId,
+          }),
           keepalive: true,
         }).catch(() => {
           // ignore network errors on logout
@@ -915,7 +1073,16 @@ export default function App() {
         void updateStudentPresenceInCloud({
           nis: prevNis,
           isOnline: false,
+          deviceType,
           markLogout: true,
+        });
+        void recordVisitorStatsInCloud({
+          sessionId: getOrCreateVisitorSessionId(),
+          kind: 'student_logout',
+          page: 'student_portal',
+          deviceType,
+          studentNis: prevNis,
+          eventId: logoutEventId,
         });
       }
     }
