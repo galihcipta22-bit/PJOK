@@ -371,7 +371,8 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly([
           'schoolName', 'teacherName', 'teacherNip', 'schoolAddress',
           'activeSemester', 'logoUrl', 'heroImageUrl', 'whatsappGatewayUrl', 'whatsappGatewayToken',
-          'socialLinks', 'materials', 'semesters', 'semesterKkm', 'classKkm', 'lmsMenuEnabled', 'futsalMenuEnabled', 'updatedAt'
+          'socialLinks', 'materials', 'semesters', 'semesterKkm', 'classKkm',
+          'lmsMenuEnabled', 'futsalMenuEnabled', 'pjokScheduleMenuEnabled', 'updatedAt'
         ]);
       allow delete: if isValidId(configId) && isAdmin();
     }
