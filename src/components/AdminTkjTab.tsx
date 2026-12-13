@@ -20,10 +20,12 @@ import {
   SlidersHorizontal,
   Sparkles,
   Trash2,
+  Upload,
   X,
   Zap,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import type { ChangeEvent } from 'react';
 import type {
   AdminStudentSummary,
   Gender,
@@ -36,7 +38,11 @@ import type {
   TkjNormBand,
   TkjNormsConfig,
 } from '../types.ts';
-import { exportTkjRecapToFile } from '../utils/excelHelper.ts';
+import {
+  type ParsedTkjImportResult,
+  exportTkjRecapToFile,
+  parseTkjSpreadsheetFile,
+} from '../utils/excelHelper.ts';
 import { exportTkjSelfAssessmentPdf } from '../utils/tkjPdfExport.ts';
 import {
   TKJ_ATTRIBUTE_META,
@@ -349,6 +355,19 @@ export function AdminTkjTab({
   // Sync-to-grade loading state
   const [syncingToPraktik, setSyncingToPraktik] = useState<boolean>(false);
 
+  // Active cardio method applied across all students in the Daya Tahan input list
+  const [globalCardioMethod, setGlobalCardioMethod] =
+    useState<TkjCardioMethod>('run_1200m');
+
+  // Import Excel modal state
+  const [showImportModal, setShowImportModal] = useState<boolean>(false);
+  const [importParsing, setImportParsing] = useState<boolean>(false);
+  const [importError, setImportError] = useState<string>('');
+  const [importFileName, setImportFileName] = useState<string>('');
+  const [importPreview, setImportPreview] =
+    useState<ParsedTkjImportResult | null>(null);
+  const importFileInputRef = useRef<HTMLInputElement | null>(null);
+
   const rowRefs = useRef<Record<string, HTMLDivElement | HTMLTableRowElement | null>>({});
 
   const openPdfExportModal = () => {
@@ -380,6 +399,80 @@ export function AdminTkjTab({
     setPdfClassName('');
     setPdfNis('');
     setPdfGender('');
+  };
+
+  const openImportModal = () => {
+    setImportError('');
+    setImportFileName('');
+    setImportPreview(null);
+    if (importFileInputRef.current) {
+      importFileInputRef.current.value = '';
+    }
+    setShowImportModal(true);
+  };
+
+  const handleImportFileSelected = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setImportParsing(true);
+    setImportError('');
+    setImportFileName(file.name);
+    setImportPreview(null);
+    try {
+      const parsed = await parseTkjSpreadsheetFile({
+        file,
+        students,
+        defaultSemester: selectedSemester,
+        availableSemesters,
+        tkjConfig: normalizedConfig,
+      });
+      if (parsed.totalRowsScanned === 0) {
+        setImportError(
+          'File Excel kosong atau header kolom TKJ (NISN / Nama_Siswa / Kelas) tidak ditemukan.'
+        );
+      } else {
+        setImportPreview(parsed);
+      }
+    } catch {
+      setImportError(
+        'Gagal membaca file Excel/CSV. Pastikan format file valid (.xlsx, .xls, atau .csv).'
+      );
+    } finally {
+      setImportParsing(false);
+    }
+  };
+
+  const handleConfirmImportTkj = async () => {
+    if (!importPreview || importPreview.readyItems.length === 0) return;
+    setLocalBanner(null);
+    setImportError('');
+    const recordsToSave = importPreview.readyItems.map((item) => item.record);
+    const res = await onSaveRecordsBatch(recordsToSave);
+    if (res.ok) {
+      setDraftsByKey((prev) => {
+        const next = { ...prev };
+        recordsToSave.forEach((rec) => {
+          delete next[`${rec.semester}::${rec.studentId}`];
+        });
+        return next;
+      });
+      setDirtyStudentIds((prev) => {
+        const next = new Set(prev);
+        recordsToSave.forEach((rec) => next.delete(rec.studentId));
+        return next;
+      });
+      setShowImportModal(false);
+      setLocalBanner({
+        type: 'success',
+        text: `Berhasil mengimpor ${recordsToSave.length} data hasil tes TKJ dari Excel dan langsung memperbarui kartu FUT siswa.${
+          importPreview.skippedEmptyCount > 0
+            ? ` (${importPreview.skippedEmptyCount} baris kosong dilewati)`
+            : ''
+        }`,
+      });
+    } else {
+      setImportError(res.error || 'Gagal menyimpan data hasil impor TKJ.');
+    }
   };
 
   const handleExportSelfAssessmentPdf = async () => {
@@ -502,10 +595,72 @@ export function AdminTkjTab({
     setModalStudentId(null);
   }, [selectedSemester]);
 
+  const lastCardioScopeRef = useRef<string>('');
+  useEffect(() => {
+    const scopeKey = `${selectedSemester}::${selectedClass}`;
+    if (lastCardioScopeRef.current === scopeKey) return;
+    lastCardioScopeRef.current = scopeKey;
+
+    const hasBeep = classStudents.some(
+      (s) => recordByStudentId.get(s.id)?.edcMethod === 'beep_test'
+    );
+    const hasRun = classStudents.some(
+      (s) => recordByStudentId.get(s.id)?.edcMethod === 'run_1200m'
+    );
+    if (hasBeep && !hasRun) {
+      setGlobalCardioMethod('beep_test');
+    } else if (hasRun) {
+      setGlobalCardioMethod('run_1200m');
+    }
+  }, [selectedSemester, selectedClass, classStudents, recordByStudentId]);
+
   const getDraft = (studentId: string): DraftTkjValues => {
     const key = `${selectedSemester}::${studentId}`;
     if (draftsByKey[key]) return draftsByKey[key];
-    return recordToDraft(recordByStudentId.get(studentId));
+    const existing = recordByStudentId.get(studentId);
+    if (existing) return recordToDraft(existing);
+    return {
+      ...recordToDraft(undefined),
+      cardioMethod: globalCardioMethod,
+    };
+  };
+
+  const applyCardioMethodToAllStudents = (method: TkjCardioMethod) => {
+    setGlobalCardioMethod(method);
+    const changedExistingIds: string[] = [];
+    const nextDraftUpdates: Record<string, DraftTkjValues> = {};
+
+    classStudents.forEach((stu) => {
+      const key = `${selectedSemester}::${stu.id}`;
+      const existingRec = recordByStudentId.get(stu.id);
+      const current = draftsByKey[key] ?? recordToDraft(existingRec);
+      nextDraftUpdates[key] = { ...current, cardioMethod: method };
+
+      const hadMeasurement =
+        Boolean(existingRec && hasAnyTkjMeasurement(existingRec)) ||
+        Boolean(
+          current.run1200Text.trim() ||
+            current.beepTestText.trim() ||
+            current.pushUpText.trim() ||
+            current.sitUpText.trim() ||
+            current.sprint60mText.trim() ||
+            current.shuttleRunText.trim() ||
+            current.vSitText.trim() ||
+            current.verticalJumpText.trim()
+        );
+      if (hadMeasurement && current.cardioMethod !== method) {
+        changedExistingIds.push(stu.id);
+      }
+    });
+
+    setDraftsByKey((prev) => ({ ...prev, ...nextDraftUpdates }));
+    if (changedExistingIds.length > 0) {
+      setDirtyStudentIds((prev) => {
+        const next = new Set(prev);
+        changedExistingIds.forEach((id) => next.add(id));
+        return next;
+      });
+    }
   };
 
   const updateDraft = (
@@ -814,14 +969,20 @@ export function AdminTkjTab({
     const isPutri = student.gender === 'P';
 
     if (category === 'cardio') {
+      const handleSelectCardioMethod = (method: TkjCardioMethod) => {
+        if (compact) {
+          updateDraft(student.id, { cardioMethod: method });
+        } else {
+          applyCardioMethodToAllStudents(method);
+        }
+      };
+
       return (
         <div className="space-y-2">
           <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-[11px] font-semibold">
             <button
               type="button"
-              onClick={() =>
-                updateDraft(student.id, { cardioMethod: 'run_1200m' })
-              }
+              onClick={() => handleSelectCardioMethod('run_1200m')}
               className={`rounded-md px-2.5 py-1 transition-colors ${
                 draft.cardioMethod === 'run_1200m'
                   ? 'bg-slate-900 text-white'
@@ -832,9 +993,7 @@ export function AdminTkjTab({
             </button>
             <button
               type="button"
-              onClick={() =>
-                updateDraft(student.id, { cardioMethod: 'beep_test' })
-              }
+              onClick={() => handleSelectCardioMethod('beep_test')}
               className={`rounded-md px-2.5 py-1 transition-colors ${
                 draft.cardioMethod === 'beep_test'
                   ? 'bg-slate-900 text-white'
@@ -1084,76 +1243,101 @@ export function AdminTkjTab({
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <select
-              value={selectedSemester}
-              onChange={(e) => setSelectedSemester(e.target.value)}
-              aria-label="Filter semester TKJ"
-              className="min-h-[42px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 focus:border-emerald-600 focus:outline-none"
-            >
-              {availableSemesters.map((sem) => (
-                <option key={sem} value={sem}>
-                  {sem}
-                </option>
-              ))}
-            </select>
+          <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:flex-wrap sm:items-center">
+            <div className="grid w-full grid-cols-2 gap-1.5 sm:contents">
+              <select
+                value={selectedSemester}
+                onChange={(e) => setSelectedSemester(e.target.value)}
+                aria-label="Filter semester TKJ"
+                className="min-h-[40px] w-full min-w-0 rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs font-semibold text-slate-800 focus:border-emerald-600 focus:outline-none sm:min-h-[42px] sm:w-auto sm:px-3"
+              >
+                {availableSemesters.map((sem) => (
+                  <option key={sem} value={sem}>
+                    {sem}
+                  </option>
+                ))}
+              </select>
 
-            <select
-              value={selectedClass}
-              onChange={(e) => setSelectedClass(e.target.value)}
-              aria-label="Filter kelas TKJ"
-              className="min-h-[42px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 focus:border-emerald-600 focus:outline-none"
-            >
-              <option value="Semua Kelas">Semua Kelas</option>
-              {availableClasses.map((cls) => (
-                <option key={cls} value={cls}>
-                  Kelas {cls}
-                </option>
-              ))}
-            </select>
+              <select
+                value={selectedClass}
+                onChange={(e) => setSelectedClass(e.target.value)}
+                aria-label="Filter kelas TKJ"
+                className="min-h-[40px] w-full min-w-0 rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs font-semibold text-slate-800 focus:border-emerald-600 focus:outline-none sm:min-h-[42px] sm:w-auto sm:px-3"
+              >
+                <option value="Semua Kelas">Semua Kelas</option>
+                {availableClasses.map((cls) => (
+                  <option key={cls} value={cls}>
+                    Kelas {cls}
+                  </option>
+                ))}
+              </select>
+            </div>
 
-            <button
-              type="button"
-              onClick={() =>
-                exportTkjRecapToFile({
-                  students,
-                  tkjRecords,
-                  tkjConfig: normalizedConfig,
-                  semester: selectedSemester,
-                  classFilter: selectedClass,
-                  format: 'xlsx',
-                })
-              }
-              className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            <div
+              className={`grid w-full gap-1.5 sm:contents ${
+                onSyncTkjToPraktikGrade ? 'grid-cols-4' : 'grid-cols-3'
+              }`}
             >
-              <FileSpreadsheet className="h-4 w-4 text-emerald-700" />
-              <span>Ekspor Excel</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={openPdfExportModal}
-              className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
-            >
-              <FileText className="h-4 w-4 text-emerald-700" />
-              <span>Ekspor PDF Mandiri</span>
-            </button>
-
-            {onSyncTkjToPraktikGrade && (
               <button
                 type="button"
-                disabled={syncingToPraktik}
-                onClick={handleSyncToPraktik}
-                className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
+                title="Ekspor Excel"
+                aria-label="Ekspor Excel"
+                onClick={() =>
+                  exportTkjRecapToFile({
+                    students,
+                    tkjRecords,
+                    tkjConfig: normalizedConfig,
+                    semester: selectedSemester,
+                    classFilter: selectedClass,
+                    format: 'xlsx',
+                  })
+                }
+                className="inline-flex h-10 w-full items-center justify-center rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 sm:h-auto sm:min-h-[42px] sm:w-auto sm:gap-1.5 sm:px-3.5 sm:py-2"
               >
-                <Sparkles className="h-4 w-4 text-amber-400" />
-                <span>
-                  {syncingToPraktik
-                    ? 'Menerapkan...'
-                    : 'Terapkan Skor ke Nilai Praktik'}
-                </span>
+                <FileSpreadsheet className="h-4 w-4 shrink-0 text-emerald-700" />
+                <span className="hidden sm:inline">Ekspor Excel</span>
               </button>
-            )}
+
+              <button
+                type="button"
+                title="Impor Excel"
+                aria-label="Impor Excel"
+                onClick={openImportModal}
+                className="inline-flex h-10 w-full items-center justify-center rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-50 sm:h-auto sm:min-h-[42px] sm:w-auto sm:gap-1.5 sm:px-3.5 sm:py-2"
+              >
+                <Upload className="h-4 w-4 shrink-0 text-emerald-700" />
+                <span className="hidden sm:inline">Impor Excel</span>
+              </button>
+
+              <button
+                type="button"
+                title="Ekspor PDF Mandiri"
+                aria-label="Ekspor PDF Mandiri"
+                onClick={openPdfExportModal}
+                className="inline-flex h-10 w-full items-center justify-center rounded-xl border border-emerald-300 bg-emerald-50 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 sm:h-auto sm:min-h-[42px] sm:w-auto sm:gap-1.5 sm:px-3.5 sm:py-2"
+              >
+                <FileText className="h-4 w-4 shrink-0 text-emerald-700" />
+                <span className="hidden sm:inline">Ekspor PDF Mandiri</span>
+              </button>
+
+              {onSyncTkjToPraktikGrade && (
+                <button
+                  type="button"
+                  title="Terapkan Skor ke Nilai Praktik"
+                  aria-label="Terapkan Skor ke Nilai Praktik"
+                  disabled={syncingToPraktik}
+                  onClick={handleSyncToPraktik}
+                  className="inline-flex h-10 w-full items-center justify-center rounded-xl bg-slate-900 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60 sm:h-auto sm:min-h-[42px] sm:w-auto sm:gap-1.5 sm:px-3.5 sm:py-2"
+                >
+                  <Sparkles className="h-4 w-4 shrink-0 text-amber-400" />
+                  <span className="hidden sm:inline">
+                    {syncingToPraktik
+                      ? 'Menerapkan...'
+                      : 'Terapkan Skor ke Nilai Praktik'}
+                  </span>
+                </button>
+              )}
+            </div>
           </div>
         </div>
 
@@ -2032,6 +2216,43 @@ export function AdminTkjTab({
       ) : (
         /* Per-Category Input Form List */
         <div className="space-y-3">
+          {subTab === 'cardio' && (
+            <div className="flex flex-col gap-2.5 rounded-2xl border border-emerald-200 bg-emerald-50/70 p-3.5 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <p className="text-xs font-bold text-slate-900">
+                  Metode Tes Daya Tahan (Otomatis Mengikuti ke Semua Siswa)
+                </p>
+                <p className="text-[11px] text-slate-600">
+                  Pilih Lari 1,2 km atau Beep Test sekali saja — form seluruh siswa pada kelas ini langsung mengikuti.
+                </p>
+              </div>
+              <div className="inline-flex shrink-0 self-start rounded-xl border border-slate-300 bg-white p-1 text-xs font-semibold sm:self-auto">
+                <button
+                  type="button"
+                  onClick={() => applyCardioMethodToAllStudents('run_1200m')}
+                  className={`min-h-[36px] rounded-lg px-3.5 py-1.5 transition-colors ${
+                    globalCardioMethod === 'run_1200m'
+                      ? 'bg-slate-900 text-white'
+                      : 'text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  Lari 1,2 km
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyCardioMethodToAllStudents('beep_test')}
+                  className={`min-h-[36px] rounded-lg px-3.5 py-1.5 transition-colors ${
+                    globalCardioMethod === 'beep_test'
+                      ? 'bg-emerald-700 text-white'
+                      : 'text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  Beep Test
+                </button>
+              </div>
+            </div>
+          )}
+
           {filteredIndexedStudents.length === 0 ? (
             <div className="rounded-2xl border border-slate-200 bg-white py-10 text-center text-xs text-slate-500">
               Tidak ada siswa yang sesuai dengan filter saat ini.
@@ -2503,6 +2724,261 @@ export function AdminTkjTab({
                 <FileText className="h-4 w-4" />
                 <span>
                   {exportingPdf ? 'Menyiapkan PDF...' : 'Unduh PDF Format TKJ (A4)'}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Impor Hasil Tes TKJ dari File Excel */}
+      {showImportModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-3 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="tkj-import-modal-title"
+        >
+          <div className="max-h-[92vh] w-full max-w-3xl overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl sm:p-6">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-200 pb-3">
+              <div>
+                <p className="text-[11px] font-semibold text-emerald-700">
+                  Sinkronisasi Batch · Format Sesuai Ekspor Excel TKJ
+                </p>
+                <h3
+                  id="tkj-import-modal-title"
+                  className="mt-0.5 font-display text-base font-bold text-slate-900 sm:text-lg"
+                >
+                  Impor Hasil Tes TKJ dari Excel (.xlsx / .csv)
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowImportModal(false)}
+                aria-label="Tutup modal impor Excel TKJ"
+                className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-4 text-xs">
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-[11px] text-slate-600">
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                  <div>
+                    <p className="font-semibold text-slate-800">
+                      Gunakan file hasil <span className="text-emerald-700">Ekspor Excel</span> yang sudah Anda isi / edit:
+                    </p>
+                    <p className="mt-1">
+                      Sistem membaca kolom hasil tes mentah (<span className="font-mono text-slate-800">Metode_Kardio, Lari_1200m, Beep_Test, Push_Up_60s, Sit_Up_60s, Sprint_60m_Detik, Shuttle_Run_Balikan, V_Sit_Cm, Vertical_Jump_Cm, Catatan</span>) dan otomatis mengonversi ke nilai 0–100 sesuai norma Putra/Putri.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      exportTkjRecapToFile({
+                        students,
+                        tkjRecords,
+                        tkjConfig: normalizedConfig,
+                        semester: selectedSemester,
+                        classFilter: selectedClass,
+                        format: 'xlsx',
+                      })
+                    }
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-[11px] font-semibold text-slate-800 hover:bg-slate-100"
+                  >
+                    <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-700" />
+                    <span>Unduh Format Excel</span>
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="tkj-import-file-input"
+                  className="block font-semibold text-slate-700"
+                >
+                  Pilih File Excel / CSV Hasil Tes TKJ
+                </label>
+                <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                  <input
+                    ref={importFileInputRef}
+                    id="tkj-import-file-input"
+                    type="file"
+                    accept=".xlsx,.xls,.csv"
+                    onChange={handleImportFileSelected}
+                    className="block w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-700 file:mr-3 file:rounded-lg file:border-0 file:bg-emerald-50 file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-emerald-800 hover:file:bg-emerald-100"
+                  />
+                </div>
+                {importFileName && (
+                  <p className="mt-1 font-mono text-[11px] text-slate-500">
+                    File dipilih: {importFileName}
+                  </p>
+                )}
+              </div>
+
+              {importParsing && (
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-center text-xs font-medium text-slate-600">
+                  Membaca dan mengonversi data hasil tes TKJ...
+                </div>
+              )}
+
+              {importError && (
+                <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-xs font-medium text-red-800">
+                  {importError}
+                </div>
+              )}
+
+              {importPreview && (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-3 gap-2.5">
+                    <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3">
+                      <p className="text-[11px] font-medium text-emerald-800">
+                        Siap Diimpor
+                      </p>
+                      <p className="mt-0.5 font-mono text-lg font-bold text-emerald-900 tabular-nums">
+                        {importPreview.readyItems.length} Siswa
+                      </p>
+                    </div>
+                    <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                      <p className="text-[11px] font-medium text-slate-600">
+                        Baris Kosong Dilewati
+                      </p>
+                      <p className="mt-0.5 font-mono text-lg font-bold text-slate-900 tabular-nums">
+                        {importPreview.skippedEmptyCount}
+                      </p>
+                    </div>
+                    <div
+                      className={`rounded-xl border p-3 ${
+                        importPreview.unmatchedRows.length > 0
+                          ? 'border-amber-200 bg-amber-50'
+                          : 'border-slate-200 bg-slate-50'
+                      }`}
+                    >
+                      <p className="text-[11px] font-medium text-slate-600">
+                        Siswa Tidak Ditemukan
+                      </p>
+                      <p className="mt-0.5 font-mono text-lg font-bold text-slate-900 tabular-nums">
+                        {importPreview.unmatchedRows.length}
+                      </p>
+                    </div>
+                  </div>
+
+                  {importPreview.unmatchedRows.length > 0 && (
+                    <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-[11px] text-amber-900">
+                      <p className="font-semibold">
+                        Beberapa baris berisi nilai tidak cocok dengan daftar siswa (periksa NISN / Nama Siswa):
+                      </p>
+                      <p className="mt-1 font-mono">
+                        {importPreview.unmatchedRows
+                          .slice(0, 6)
+                          .map(
+                            (u) =>
+                              `Baris ${u.rowNumber}: ${u.name || '-'} (${u.nis || 'tanpa NISN'})`
+                          )
+                          .join(' · ')}
+                        {importPreview.unmatchedRows.length > 6
+                          ? ` (+${importPreview.unmatchedRows.length - 6} lainnya)`
+                          : ''}
+                      </p>
+                    </div>
+                  )}
+
+                  {importPreview.readyItems.length > 0 ? (
+                    <div className="overflow-x-auto rounded-xl border border-slate-200">
+                      <table className="w-full text-left text-[11px]">
+                        <thead className="bg-slate-900 text-white">
+                          <tr>
+                            <th className="px-2.5 py-2">Siswa</th>
+                            <th className="px-2 py-2">Kelas</th>
+                            <th className="px-2 py-2">Semester</th>
+                            <th className="px-2 py-2 text-center">EDC</th>
+                            <th className="px-2 py-2 text-center">STG</th>
+                            <th className="px-2 py-2 text-center">SPD</th>
+                            <th className="px-2 py-2 text-center">AGT</th>
+                            <th className="px-2 py-2 text-center">FLX</th>
+                            <th className="px-2 py-2 text-center">EXP</th>
+                            <th className="px-2.5 py-2 text-center">Skor</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 bg-white">
+                          {importPreview.readyItems.slice(0, 12).map((item) => (
+                            <tr key={`${item.student.id}-${item.rowNumber}`}>
+                              <td className="px-2.5 py-1.5 font-semibold text-slate-900">
+                                {item.student.name}
+                              </td>
+                              <td className="px-2 py-1.5 font-mono text-slate-600">
+                                {item.student.className}
+                              </td>
+                              <td className="px-2 py-1.5 text-slate-600">
+                                {item.record.semester}
+                              </td>
+                              <td className="px-2 py-1.5 text-center font-mono tabular-nums">
+                                {item.record.edcScore ?? '-'}
+                              </td>
+                              <td className="px-2 py-1.5 text-center font-mono tabular-nums">
+                                {item.record.stgScore ?? '-'}
+                              </td>
+                              <td className="px-2 py-1.5 text-center font-mono tabular-nums">
+                                {item.record.spdScore ?? '-'}
+                              </td>
+                              <td className="px-2 py-1.5 text-center font-mono tabular-nums">
+                                {item.record.agtScore ?? '-'}
+                              </td>
+                              <td className="px-2 py-1.5 text-center font-mono tabular-nums">
+                                {item.record.flxScore ?? '-'}
+                              </td>
+                              <td className="px-2 py-1.5 text-center font-mono tabular-nums">
+                                {item.record.expScore ?? '-'}
+                              </td>
+                              <td className="px-2.5 py-1.5 text-center font-mono font-bold text-emerald-700 tabular-nums">
+                                {item.overallScore ?? '-'}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                      {importPreview.readyItems.length > 12 && (
+                        <p className="border-t border-slate-200 bg-slate-50 px-3 py-1.5 text-center text-[11px] text-slate-500">
+                          Menampilkan 12 dari {importPreview.readyItems.length} siswa siap diimpor.
+                        </p>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                      Belum ada baris yang berisi hasil pengukuran TKJ pada file ini.
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="mt-5 flex flex-wrap items-center justify-end gap-2 border-t border-slate-200 pt-4">
+              <button
+                type="button"
+                onClick={() => setShowImportModal(false)}
+                className="min-h-[42px] rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={
+                  savingRecords ||
+                  importParsing ||
+                  !importPreview ||
+                  importPreview.readyItems.length === 0
+                }
+                onClick={handleConfirmImportTkj}
+                className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-emerald-700 px-5 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+              >
+                <Upload className="h-4 w-4" />
+                <span>
+                  {savingRecords
+                    ? 'Menyimpan Impor...'
+                    : importPreview && importPreview.readyItems.length > 0
+                      ? `Impor & Simpan (${importPreview.readyItems.length} Siswa)`
+                      : 'Impor & Simpan'}
                 </span>
               </button>
             </div>

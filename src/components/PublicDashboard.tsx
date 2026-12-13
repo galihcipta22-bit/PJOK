@@ -2,6 +2,7 @@ import {
   ArrowUpRight,
   Award,
   BarChart3,
+  CalendarDays,
   ClipboardList,
   Clock,
   Lock,
@@ -24,12 +25,13 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import type { PublicOverviewResponse } from '../types.ts';
+import type { PjokScheduleEntry, PublicOverviewResponse } from '../types.ts';
 import {
   formatKkmSummaryLabel,
   resolveEffectiveKkm,
 } from '../utils/athleteAnalytics.ts';
 import { useResolvedMediaUrl } from './CloudImage.tsx';
+import { PjokScheduleShowcase } from './PjokScheduleShowcase.tsx';
 
 const DEFAULT_HERO_IMAGE_URL =
   '/src/assets/images/hero_sports_arena_1794923888842.jpg';
@@ -45,6 +47,8 @@ interface PublicDashboardProps {
   onOpenExam: () => void;
   onOpenFutsal: () => void;
   showFutsalMenu?: boolean;
+  showScheduleMenu?: boolean;
+  pjokSchedules?: PjokScheduleEntry[];
   examSummary?: {
     title: string;
     questionCount: number;
@@ -65,6 +69,8 @@ export function PublicDashboard({
   onOpenExam,
   onOpenFutsal,
   showFutsalMenu = true,
+  showScheduleMenu = true,
+  pjokSchedules = [],
   examSummary,
 }: PublicDashboardProps) {
   const [heroImgError, setHeroImgError] = useState(false);
@@ -134,6 +140,10 @@ export function PublicDashboard({
   const showExamMenu = examSummary?.isPublished ?? true;
   const isFutsalMenuVisible =
     showFutsalMenu && settings.futsalMenuEnabled !== false;
+  const isScheduleMenuVisible =
+    showScheduleMenu &&
+    settings.pjokScheduleMenuEnabled !== false &&
+    pjokSchedules.length > 0;
 
   return (
     <main id="top" className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
@@ -185,6 +195,20 @@ export function PublicDashboard({
               >
                 <Trophy className="h-4 w-4 text-emerald-700" />
                 <span>Daftar Ekskul Futsal</span>
+              </button>
+            )}
+            {isScheduleMenuVisible && (
+              <button
+                type="button"
+                onClick={() =>
+                  document
+                    .getElementById('jadwal-pjok')
+                    ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                }
+                className="inline-flex items-center gap-2 rounded-lg border border-sky-600 bg-sky-50 px-5 py-2.5 text-sm font-semibold text-sky-900 transition-colors hover:bg-sky-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-600 whitespace-nowrap shrink-0"
+              >
+                <CalendarDays className="h-4 w-4 text-sky-700" />
+                <span>Jadwal Pelajaran PJOK</span>
               </button>
             )}
             <button
@@ -368,6 +392,15 @@ export function PublicDashboard({
           </label>
         </div>
       </section>
+
+      {/* Jadwal Jam Pelajaran PJOK Per Kelas (Public, controllable via Admin Hide/Show) */}
+      {isScheduleMenuVisible && (
+        <PjokScheduleShowcase
+          entries={pjokSchedules}
+          settings={settings}
+          highlightedClass={selectedClass}
+        />
+      )}
 
       {/* Full-Width 4-Column KPI Strip */}
       <section

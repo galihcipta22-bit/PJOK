@@ -25,6 +25,7 @@ import {
   formatCloudSyncWarning,
   getPublicExamFromCloud,
   getPublicOverviewFromCloud,
+  getPublicScheduleFromCloud,
   getStudentReportFromCloudByNis,
   isCloudAdminToken,
   isFirebaseAdminReady,
@@ -34,6 +35,7 @@ import {
   signOutFirebase,
   subscribePublicExamFromCloud,
   subscribePublicOverviewFromCloud,
+  subscribePublicScheduleFromCloud,
   subscribeStudentReportFromCloudByNis,
   syncAdminCloudBidirectional,
   syncAttendanceDeltaToCloud,
@@ -43,6 +45,7 @@ import {
   syncFutsalRegistrationsToCloud,
   syncGradeDeltaToCloud,
   syncLmsModulesToCloud,
+  syncPjokScheduleToCloud,
   syncStudentLmsProgressDeltaToCloud,
   syncStudentsDeltaToCloud,
   syncTkjRecordsDeltaToCloud,
@@ -55,6 +58,7 @@ import type {
   LmsModuleProgress,
   PublicExamPayload,
   PublicOverviewResponse,
+  PublicSchedulePayload,
   SchoolSettings,
   StudentPortalPayload,
   VisitorPageKey,
@@ -76,6 +80,12 @@ import {
   normalizeExamQuestionList,
   normalizeExamSettings,
 } from './utils/examBank.ts';
+import {
+  createDefaultPjokSchedules,
+  normalizePjokScheduleList,
+  readLocalPublicSchedule,
+  saveLocalPublicSchedule,
+} from './utils/pjokSchedule.ts';
 import { detectClientDeviceType } from './utils/presence.ts';
 
 const PENDING_CLOUD_SYNC_KEY = 'pjok_pending_cloud_sync';
@@ -143,6 +153,7 @@ const FALLBACK_SETTINGS: SchoolSettings = {
   },
   lmsMenuEnabled: true,
   futsalMenuEnabled: true,
+  pjokScheduleMenuEnabled: true,
 };
 
 export default function App() {
@@ -178,6 +189,8 @@ export default function App() {
     questions: DEFAULT_EXAM_QUESTIONS,
   });
   const [publicExamLoading, setPublicExamLoading] = useState(true);
+  const [publicSchedule, setPublicSchedule] =
+    useState<PublicSchedulePayload | null>(() => readLocalPublicSchedule());
 
   const [studentData, setStudentData] = useState<StudentPortalPayload | null>(
     null
@@ -288,6 +301,30 @@ export default function App() {
       console.warn('Public exam fetch failed:', err);
     } finally {
       setPublicExamLoading(false);
+    }
+  }, []);
+
+  const fetchPublicSchedule = useCallback(async () => {
+    try {
+      const cloudSchedule = await getPublicScheduleFromCloud();
+      if (cloudSchedule) {
+        setPublicSchedule(cloudSchedule);
+        return;
+      }
+      const apiRes = await tryJsonApiFetch<PublicSchedulePayload>(
+        '/api/public/schedule'
+      );
+      if (apiRes.reachable && apiRes.ok) {
+        const normalized: PublicSchedulePayload = {
+          entries: normalizePjokScheduleList(apiRes.data.entries),
+          publicEnabled: apiRes.data.publicEnabled !== false,
+          updatedAt: apiRes.data.updatedAt || new Date().toISOString(),
+        };
+        setPublicSchedule(normalized);
+        saveLocalPublicSchedule(normalized);
+      }
+    } catch (err) {
+      console.warn('Public schedule fetch failed:', err);
     }
   }, []);
 
@@ -434,6 +471,8 @@ export default function App() {
                     await syncStudentLmsProgressDeltaToCloud(serverPayload);
                 } else if (effectiveSyncScope === 'futsal') {
                   synced = await syncFutsalRegistrationsToCloud(serverPayload);
+                } else if (effectiveSyncScope === 'schedule') {
+                  synced = await syncPjokScheduleToCloud(serverPayload);
                 } else {
                   synced = await syncFullDatabaseToCloud(serverPayload);
                 }
@@ -453,6 +492,7 @@ export default function App() {
                   setAdminData(syncedWithDefault);
                   void fetchPublicOverview(selectedClass, selectedSemester);
                   void fetchPublicExam();
+                  void fetchPublicSchedule();
                 }
               } else {
                 const cloudPayload =
@@ -486,9 +526,11 @@ export default function App() {
             if (
               effectiveSyncScope === 'config' ||
               effectiveSyncScope === 'attendance' ||
+              effectiveSyncScope === 'schedule' ||
               effectiveSyncScope === 'full'
             ) {
               void fetchPublicOverview(selectedClass, selectedSemester);
+              void fetchPublicSchedule();
             }
             if (hasPendingCloudSync()) {
               setAdminCloudWarning(
@@ -533,6 +575,8 @@ export default function App() {
             } else if (syncScope === 'futsal') {
               loadedCloud =
                 await syncFutsalRegistrationsToCloud(existingPayload);
+            } else if (syncScope === 'schedule') {
+              loadedCloud = await syncPjokScheduleToCloud(existingPayload);
             } else {
               loadedCloud = await syncFullDatabaseToCloud(existingPayload);
             }
@@ -545,6 +589,7 @@ export default function App() {
             setAdminData(loadedCloud);
             void fetchPublicOverview(selectedClass, selectedSemester);
             void fetchPublicExam();
+            void fetchPublicSchedule();
           } else {
             setAdminLoadError(
               'Database Cloud Firestore belum memiliki data portal. Pastikan sudah melakukan sinkronisasi dari portal utama atau klik Muat Ulang.'
@@ -564,7 +609,13 @@ export default function App() {
         setAuthLoading(false);
       }
     },
-    [hydrateServerFromCloud, fetchPublicOverview, selectedClass, selectedSemester]
+    [
+      hydrateServerFromCloud,
+      fetchPublicOverview,
+      fetchPublicSchedule,
+      selectedClass,
+      selectedSemester,
+    ]
   );
 
   useEffect(() => {
@@ -574,6 +625,10 @@ export default function App() {
   useEffect(() => {
     void fetchPublicExam();
   }, [fetchPublicExam]);
+
+  useEffect(() => {
+    void fetchPublicSchedule();
+  }, [fetchPublicSchedule]);
 
   useEffect(() => {
     if (role !== 'public') return;
@@ -589,9 +644,13 @@ export default function App() {
       setPublicExam(exam);
       setPublicExamLoading(false);
     });
+    const unsubSchedule = subscribePublicScheduleFromCloud((schedule) => {
+      setPublicSchedule(schedule);
+    });
     return () => {
       unsubOverview();
       unsubExam();
+      unsubSchedule();
     };
   }, [role, selectedClass, selectedSemester]);
 
@@ -901,6 +960,7 @@ export default function App() {
         | 'futsal'
         | 'tkj_config'
         | 'tkj_records'
+        | 'schedule'
         | 'full' = 'full',
       targetStudentIds?: string[],
       extraMeta?: {
@@ -915,6 +975,15 @@ export default function App() {
           settings: normalizeExamSettings(nextPayload.examSettings),
           questions: normalizeExamQuestionList(nextPayload.examQuestions),
         });
+      }
+      if (scope === 'schedule') {
+        const localSched: PublicSchedulePayload = {
+          entries: normalizePjokScheduleList(nextPayload.pjokSchedules ?? []),
+          publicEnabled: nextPayload.settings.pjokScheduleMenuEnabled !== false,
+          updatedAt: new Date().toISOString(),
+        };
+        setPublicSchedule(localSched);
+        saveLocalPublicSchedule(localSched);
       }
 
       if (isFirebaseAdminReady()) {
@@ -948,6 +1017,8 @@ export default function App() {
               deletedRecordIds: extraMeta?.deletedTkjRecordIds,
               affectedStudentIds: targetStudentIds,
             });
+          } else if (scope === 'schedule') {
+            await syncPjokScheduleToCloud(nextPayload);
           } else {
             await syncFullDatabaseToCloud(nextPayload);
           }
@@ -962,6 +1033,9 @@ export default function App() {
           ) {
             void fetchPublicOverview(selectedClass, selectedSemester);
             void fetchPublicExam();
+            if (scope === 'schedule' || scope === 'config' || scope === 'full') {
+              void fetchPublicSchedule();
+            }
           }
           return { cloudSynced: true };
         } catch (err) {
@@ -979,7 +1053,13 @@ export default function App() {
       setAdminCloudWarning(offlineWarn);
       return { cloudSynced: false, warning: offlineWarn };
     },
-    [fetchPublicOverview, fetchPublicExam, selectedClass, selectedSemester]
+    [
+      fetchPublicOverview,
+      fetchPublicExam,
+      fetchPublicSchedule,
+      selectedClass,
+      selectedSemester,
+    ]
   );
 
   const handleLiveLmsProgressSync = useCallback(
@@ -1097,6 +1177,7 @@ export default function App() {
     void signOutFirebase();
     void fetchPublicOverview(selectedClass, selectedSemester);
     void fetchPublicExam();
+    void fetchPublicSchedule();
   }
 
   async function handleConnectCloud(): Promise<void> {
@@ -1109,6 +1190,7 @@ export default function App() {
     await fetchAdminDashboard(activeToken, 'sync');
     await fetchPublicOverview(selectedClass, selectedSemester);
     await fetchPublicExam();
+    await fetchPublicSchedule();
   }
 
   const activeSettings =
@@ -1118,6 +1200,15 @@ export default function App() {
     FALLBACK_SETTINGS;
 
   const showFutsalMenu = activeSettings.futsalMenuEnabled !== false;
+  const showScheduleMenu =
+    (publicSchedule ? publicSchedule.publicEnabled : true) &&
+    activeSettings.pjokScheduleMenuEnabled !== false;
+  const effectivePublicSchedules =
+    publicSchedule?.entries ??
+    createDefaultPjokSchedules(
+      activeSettings.teacherName,
+      publicData?.availableClasses
+    );
 
   useEffect(() => {
     if (role === 'public' && publicView === 'futsal' && !showFutsalMenu) {
@@ -1186,6 +1277,7 @@ export default function App() {
             publicView={publicView}
             showExamMenu={!publicExamLoading && publicExam.settings.isPublished}
             showFutsalMenu={showFutsalMenu}
+            showScheduleMenu={showScheduleMenu}
             onSelectPublicView={handleSelectPublicView}
             onOpenLogin={() => {
               setLoginTab('student');
@@ -1234,6 +1326,8 @@ export default function App() {
                 onOpenExam={() => handleSelectPublicView('exam')}
                 onOpenFutsal={() => handleSelectPublicView('futsal')}
                 showFutsalMenu={showFutsalMenu}
+                showScheduleMenu={showScheduleMenu}
+                pjokSchedules={effectivePublicSchedules}
                 examSummary={{
                   title: publicExam.settings.title,
                   questionCount: publicExam.settings.questionCount,

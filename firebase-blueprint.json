@@ -58,6 +58,7 @@
         "classKkm": { "type": "object" },
         "lmsMenuEnabled": { "type": "boolean" },
         "futsalMenuEnabled": { "type": "boolean" },
+        "pjokScheduleMenuEnabled": { "type": "boolean" },
         "ownerUid": {
           "type": "string",
           "maxLength": 128,
@@ -563,6 +564,28 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "studentId", "semester", "edcMethod", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "PublicScheduleDoc": {
+      "title": "PublicScheduleDoc",
+      "description": "Non-PII PJOK class lesson schedules and public visibility flag",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "entries": { "type": "array" },
+        "publicEnabled": { "type": "boolean" },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "entries", "publicEnabled", "ownerUid", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -637,6 +660,10 @@
     "/tkj_records/{recordId}": {
       "schema": { "$ref": "#/entities/TkjAssessmentRecord" },
       "description": "Student TKJ physical fitness raw measurements and 0-100 converted scores per semester (Admin only)"
+    },
+    "/public_schedule/{docId}": {
+      "schema": { "$ref": "#/entities/PublicScheduleDoc" },
+      "description": "Non-PII per-class PJOK lesson schedules and public dashboard display toggle"
     }
   }
 }

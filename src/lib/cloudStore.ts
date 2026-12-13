@@ -32,9 +32,11 @@ import type {
   MaterialCode,
   MaterialDefinition,
   NotificationRecord,
+  PjokScheduleEntry,
   PublicExamPayload,
   PublicLmsPayload,
   PublicOverviewResponse,
+  PublicSchedulePayload,
   SchoolSettings,
   StudentOnlineActivity,
   StudentPortalPayload,
@@ -48,6 +50,11 @@ import type {
   VisitorPageKey,
   VisitorStatsSummary,
 } from '../types.ts';
+import {
+  createDefaultPjokSchedules,
+  normalizePjokScheduleList,
+  saveLocalPublicSchedule,
+} from '../utils/pjokSchedule.ts';
 import {
   cloneDefaultTkjConfig,
   normalizeTkjConfig,
@@ -553,6 +560,7 @@ function buildPublicSettings(
     },
     lmsMenuEnabled: settings.lmsMenuEnabled !== false,
     futsalMenuEnabled: settings.futsalMenuEnabled !== false,
+    pjokScheduleMenuEnabled: settings.pjokScheduleMenuEnabled !== false,
   };
   if (includeHero) {
     base.heroImageUrl = settings.heroImageUrl?.trim() || DEFAULT_HERO_IMAGE_URL;
@@ -1382,6 +1390,120 @@ async function upsertPublicLmsDoc(params: {
     handleFirestoreError(err, OperationType.WRITE, 'public_lms/main');
   }
   return cleanModules;
+}
+
+export async function getPublicScheduleFromCloud(): Promise<PublicSchedulePayload | null> {
+  try {
+    const snap = await getDoc(doc(db, 'public_schedule', 'main'));
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    const payload: PublicSchedulePayload = {
+      entries: normalizePjokScheduleList(
+        data.entries as PjokScheduleEntry[] | undefined
+      ),
+      publicEnabled:
+        typeof data.publicEnabled === 'boolean' ? data.publicEnabled : true,
+    };
+    saveLocalPublicSchedule(payload);
+    return payload;
+  } catch (err) {
+    console.warn('Cloud public schedule fallback:', err);
+    return null;
+  }
+}
+
+export function subscribePublicScheduleFromCloud(
+  onUpdate: (schedule: PublicSchedulePayload) => void
+): Unsubscribe {
+  return onSnapshot(
+    doc(db, 'public_schedule', 'main'),
+    (snap) => {
+      if (!snap.exists()) return;
+      const data = snap.data();
+      const payload: PublicSchedulePayload = {
+        entries: normalizePjokScheduleList(
+          data.entries as PjokScheduleEntry[] | undefined
+        ),
+        publicEnabled:
+          typeof data.publicEnabled === 'boolean' ? data.publicEnabled : true,
+      };
+      saveLocalPublicSchedule(payload);
+      onUpdate(payload);
+    },
+    (error) => {
+      console.warn('Public schedule live subscription warning:', error.message);
+    }
+  );
+}
+
+function sanitizePjokSchedulesForCloud(
+  entries?: PjokScheduleEntry[]
+): PjokScheduleEntry[] {
+  return normalizePjokScheduleList(entries ?? [])
+    .slice(0, 200)
+    .map((entry) =>
+      sanitizeForFirestore(
+        stripUndefined({
+          ...entry,
+          id: sanitizeFirestoreId(entry.id, 'sch'),
+          updatedAt: entry.updatedAt ? entry.updatedAt.slice(0, 64) : undefined,
+        } as unknown as Record<string, unknown>)
+      ) as unknown as PjokScheduleEntry
+    );
+}
+
+async function upsertPublicScheduleDoc(params: {
+  ownerUid: string;
+  entries?: PjokScheduleEntry[];
+  publicEnabled?: boolean;
+  teacherName?: string;
+  availableClasses?: string[];
+}): Promise<PjokScheduleEntry[]> {
+  const { ownerUid, entries, publicEnabled, teacherName, availableClasses } =
+    params;
+  const resolvedEntries =
+    Array.isArray(entries)
+      ? entries
+      : createDefaultPjokSchedules(teacherName, availableClasses);
+  const cleanEntries = sanitizePjokSchedulesForCloud(resolvedEntries);
+  const cleanPublicEnabled = publicEnabled !== false;
+  const scheduleRef = doc(db, 'public_schedule', 'main');
+  try {
+    const existingSnap = await getDoc(scheduleRef);
+    if (existingSnap.exists()) {
+      const existingData = existingSnap.data();
+      const existingVisible =
+        typeof existingData.publicEnabled === 'boolean'
+          ? existingData.publicEnabled
+          : true;
+      if (
+        !stableEqual(existingData.entries, cleanEntries) ||
+        existingVisible !== cleanPublicEnabled
+      ) {
+        await updateDoc(scheduleRef, {
+          entries: cleanEntries,
+          publicEnabled: cleanPublicEnabled,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } else {
+      await setDoc(scheduleRef, {
+        id: 'main',
+        entries: cleanEntries,
+        publicEnabled: cleanPublicEnabled,
+        ownerUid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    saveLocalPublicSchedule({
+      entries: cleanEntries,
+      publicEnabled: cleanPublicEnabled,
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'public_schedule/main');
+  }
+  return cleanEntries;
 }
 
 export async function getStudentReportFromCloudByNis(
@@ -3527,6 +3649,7 @@ export async function syncConfigAndOverviewToCloud(
       classKkm,
       lmsMenuEnabled: cleanSettings.lmsMenuEnabled !== false,
       futsalMenuEnabled: cleanSettings.futsalMenuEnabled !== false,
+      pjokScheduleMenuEnabled: cleanSettings.pjokScheduleMenuEnabled !== false,
     };
 
     const existingCfg = configSnap.data();
@@ -3598,6 +3721,13 @@ export async function syncConfigAndOverviewToCloud(
       lmsModules: payload.lmsModules,
       studentMenuEnabled: cleanSettings.lmsMenuEnabled !== false,
     });
+    const syncedScheduleEntries = await upsertPublicScheduleDoc({
+      ownerUid,
+      entries: payload.pjokSchedules,
+      publicEnabled: cleanSettings.pjokScheduleMenuEnabled !== false,
+      teacherName: cleanSettings.teacherName,
+      availableClasses: payload.availableClasses,
+    });
 
     return {
       ...payload,
@@ -3606,6 +3736,7 @@ export async function syncConfigAndOverviewToCloud(
       examSettings: syncedExam.settings,
       examQuestions: syncedExam.questions,
       lmsModules: syncedLms,
+      pjokSchedules: syncedScheduleEntries,
     };
   });
 }
@@ -3667,6 +3798,50 @@ export async function syncLmsModulesToCloud(
         lmsMenuEnabled: studentMenuEnabled,
       },
       lmsModules: syncedModules,
+    };
+  });
+}
+
+export async function syncPjokScheduleToCloud(
+  payload: AdminDashboardPayload
+): Promise<AdminDashboardPayload> {
+  return enqueueCloudSync(async () => {
+    const user = auth.currentUser;
+    if (!user || !isFirebaseAdminReady()) return payload;
+    const publicEnabled = payload.settings.pjokScheduleMenuEnabled !== false;
+    const syncedEntries = await upsertPublicScheduleDoc({
+      ownerUid: user.uid,
+      entries: payload.pjokSchedules,
+      publicEnabled,
+      teacherName: payload.settings.teacherName,
+      availableClasses: payload.availableClasses,
+    });
+    try {
+      const configRef = doc(db, 'app_config', 'main');
+      const cfgSnap = await getDoc(configRef);
+      if (cfgSnap.exists()) {
+        const currentCfg = cfgSnap.data();
+        const prevVisible =
+          typeof currentCfg.pjokScheduleMenuEnabled === 'boolean'
+            ? currentCfg.pjokScheduleMenuEnabled
+            : true;
+        if (prevVisible !== publicEnabled) {
+          await updateDoc(configRef, {
+            pjokScheduleMenuEnabled: publicEnabled,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+    } catch (err) {
+      console.warn('Sync app_config pjokScheduleMenuEnabled skipped:', err);
+    }
+    return {
+      ...payload,
+      settings: {
+        ...payload.settings,
+        pjokScheduleMenuEnabled: publicEnabled,
+      },
+      pjokSchedules: syncedEntries,
     };
   });
 }
@@ -4745,6 +4920,7 @@ async function syncFullDatabaseToCloudInternal(
     classKkm,
     lmsMenuEnabled: cleanSettings.lmsMenuEnabled !== false,
     futsalMenuEnabled: cleanSettings.futsalMenuEnabled !== false,
+    pjokScheduleMenuEnabled: cleanSettings.pjokScheduleMenuEnabled !== false,
   };
   try {
     if (configSnap.exists()) {
@@ -5124,6 +5300,13 @@ async function syncFullDatabaseToCloudInternal(
     lmsModules: payload.lmsModules,
     studentMenuEnabled: cleanSettings.lmsMenuEnabled !== false,
   });
+  const syncedScheduleEntries = await upsertPublicScheduleDoc({
+    ownerUid,
+    entries: payload.pjokSchedules,
+    publicEnabled: cleanSettings.pjokScheduleMenuEnabled !== false,
+    teacherName: cleanSettings.teacherName,
+    availableClasses: payload.availableClasses,
+  });
 
   // 10. Sync /futsal_registrations when provided
   if (Array.isArray(payload.futsalRegistrations)) {
@@ -5231,6 +5414,7 @@ async function syncFullDatabaseToCloudInternal(
     examSettings: syncedExam.settings,
     examQuestions: syncedExam.questions,
     lmsModules: syncedLms,
+    pjokSchedules: syncedScheduleEntries,
     tkjConfig: cleanTkjConfig,
   };
 }
@@ -5346,6 +5530,10 @@ export async function loadAdminDashboardFromCloud(
       typeof cfg.lmsMenuEnabled === 'boolean' ? cfg.lmsMenuEnabled : true,
     futsalMenuEnabled:
       typeof cfg.futsalMenuEnabled === 'boolean' ? cfg.futsalMenuEnabled : true,
+    pjokScheduleMenuEnabled:
+      typeof cfg.pjokScheduleMenuEnabled === 'boolean'
+        ? cfg.pjokScheduleMenuEnabled
+        : true,
   };
 
   const rawMaterials: MaterialDefinition[] = Array.isArray(cfg.materials)
@@ -5894,6 +6082,40 @@ export async function loadAdminDashboardFromCloud(
     ? normalizeLmsModuleList(fallbackPayload?.lmsModules)
     : effectiveLmsModules;
 
+  const loadedPublicSchedule = await getPublicScheduleFromCloud().catch(() => null);
+  const cloudScheduleDocMissing = !loadedPublicSchedule;
+  if (
+    typeof cfg.pjokScheduleMenuEnabled !== 'boolean' &&
+    typeof loadedPublicSchedule?.publicEnabled === 'boolean'
+  ) {
+    settings.pjokScheduleMenuEnabled = loadedPublicSchedule.publicEnabled;
+  }
+  const effectiveScheduleEntries = normalizePjokScheduleList(
+    loadedPublicSchedule?.entries ??
+      fallbackPayload?.pjokSchedules ??
+      createDefaultPjokSchedules(
+        settings.teacherName,
+        extractActiveClasses(effectiveRawStudents)
+      )
+  );
+  const localScheduleDiffers =
+    Boolean(
+      options?.forcePushAfterMerge &&
+        Array.isArray(fallbackPayload?.pjokSchedules)
+    ) &&
+    Boolean(
+      loadedPublicSchedule &&
+        (!stableEqual(
+          loadedPublicSchedule.entries,
+          normalizePjokScheduleList(fallbackPayload!.pjokSchedules)
+        ) ||
+          loadedPublicSchedule.publicEnabled !==
+            (fallbackPayload!.settings?.pjokScheduleMenuEnabled !== false))
+    );
+  const finalScheduleEntries = localScheduleDiffers
+    ? normalizePjokScheduleList(fallbackPayload?.pjokSchedules)
+    : effectiveScheduleEntries;
+
   const cloudStudentLmsProgress: Record<
     string,
     Record<string, LmsModuleProgress>
@@ -6022,6 +6244,7 @@ export async function loadAdminDashboardFromCloud(
     lmsModules: finalLmsModules,
     studentLmsProgress,
     futsalRegistrations: mergedFutsalRegistrations,
+    pjokSchedules: finalScheduleEntries,
     tkjConfig: effectiveTkjConfig,
     tkjRecords: effectiveTkjRecords,
     defaultSnapshotInfo: fallbackPayload?.defaultSnapshotInfo,
@@ -6031,7 +6254,9 @@ export async function loadAdminDashboardFromCloud(
     cloudExamDocMissing ||
     localExamDiffers ||
     cloudLmsDocMissing ||
-    localLmsDiffers;
+    localLmsDiffers ||
+    cloudScheduleDocMissing ||
+    localScheduleDiffers;
   const alreadyWillAutoSync =
     rawTeacherNip === LEGACY_TEACHER_NIP ||
     legacyMaterialsDetected ||
@@ -6097,6 +6322,7 @@ export async function loadAdminDashboardFromCloud(
                 settings?: {
                   activeSemester?: string;
                   futsalMenuEnabled?: boolean;
+                  pjokScheduleMenuEnabled?: boolean;
                 };
               }
             | undefined;
@@ -6107,7 +6333,9 @@ export async function loadAdminDashboardFromCloud(
             ovTotalStudents !== students.length ||
             ov.settings?.activeSemester !== activeSem ||
             (ov.settings?.futsalMenuEnabled ?? true) !==
-              (settings.futsalMenuEnabled !== false)
+              (settings.futsalMenuEnabled !== false) ||
+            (ov.settings?.pjokScheduleMenuEnabled ?? true) !==
+              (settings.pjokScheduleMenuEnabled !== false)
           ) {
             needsSnapshotHeal = true;
             break;

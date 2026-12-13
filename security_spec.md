@@ -22,4 +22,4 @@
 12. Out-of-range grade score (`praktikScore: 150` or `-5`) on `/grades/{id}`: rejected by `0 <= score <= 100`.
 13. Unauthenticated or non-admin read/write on `/tkj_config/{configId}` or `/tkj_records/{recordId}`: rejected because TKJ configuration and individual fitness records require `isAdmin()`.
 14. Out-of-range TKJ scores (>100 or <0) or invalid `edcMethod` on `/tkj_records/{recordId}`: rejected by `isValidTkjRecord`.
-
+15. Unauthenticated `create`, `update`, `delete`, or `list` on `/public_schedule/{docId}`: rejected because only `get` is public (non-PII timetable) and all writes/lists require `isAdmin()`.

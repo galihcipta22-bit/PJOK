@@ -8,9 +8,17 @@ import type {
   LmsModule,
   LmsModuleProgress,
   MaterialDefinition,
+  PjokScheduleDay,
+  PjokScheduleEntry,
   TkjAssessmentRecord,
+  TkjCardioMethod,
   TkjConfig,
 } from '../types.ts';
+import {
+  normalizePjokScheduleDay,
+  normalizeScheduleTime,
+  sortPjokScheduleEntries,
+} from './pjokSchedule.ts';
 import { PJOK_MATERIALS } from './athleteAnalytics.ts';
 import {
   getPengetahuanDescription,
@@ -22,9 +30,12 @@ import {
   normalizeLmsModuleList,
 } from './lmsDefaults.ts';
 import {
+  buildTkjRecordId,
   computeTkjOverallScore,
   formatSecondsToMmSs,
   getTkjClassification,
+  hasAnyTkjMeasurement,
+  parseMmSsToSeconds,
   recomputeTkjRecordScores,
 } from './tkjAssessment.ts';
 
@@ -1646,5 +1657,788 @@ export function exportTkjRecapToFile(params: {
   }
 }
 
+function parseOptionalTkjFloat(
+  raw: unknown,
+  allowNegative = false
+): number | null {
+  if (raw === undefined || raw === null) return null;
+  const trimmed = String(raw).trim();
+  if (
+    !trimmed ||
+    trimmed === '-' ||
+    trimmed.toLowerCase() === 'kosong' ||
+    trimmed.toLowerCase() === 'null'
+  ) {
+    return null;
+  }
+  const normalized = trimmed.replace(',', '.');
+  const num = Number(normalized);
+  if (!Number.isFinite(num) || Number.isNaN(num)) return null;
+  if (!allowNegative && num < 0) return null;
+  return Math.round(num * 100) / 100;
+}
 
+function parseOptionalTkjRunSeconds(raw: unknown): number | null {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    if (raw < 0) return null;
+    // Excel serial time fraction (0 < raw < 1)
+    if (raw > 0 && raw < 1) {
+      const asSec = Math.round(raw * 86400);
+      if (asSec >= 60 && asSec <= 1800) {
+        return asSec;
+      }
+      // Excel often parses "05:20" as 05 hours 20 minutes -> raw * 1440 = 320 minutes => treat as 320s (05:20)
+      const asHmToMs = Math.round(raw * 1440);
+      if (asHmToMs >= 60 && asHmToMs <= 1800) {
+        return asHmToMs;
+      }
+    }
+    return Math.round(raw);
+  }
 
+  const trimmed = String(raw).trim();
+  if (
+    !trimmed ||
+    trimmed === '-' ||
+    trimmed.toLowerCase() === 'kosong' ||
+    trimmed.toLowerCase() === 'null'
+  ) {
+    return null;
+  }
+
+  if (trimmed.includes(':')) {
+    const parts = trimmed.split(':').map((p) => Number(p.trim()));
+    if (parts.length === 3 && parts.every((n) => Number.isFinite(n) && n >= 0)) {
+      const [h, m, s] = parts;
+      if (h === 0) return Math.round(m * 60 + s);
+      if (s === 0 && h >= 2 && h <= 25) return Math.round(h * 60 + m);
+      return Math.round(h * 3600 + m * 60 + s);
+    }
+    return parseMmSsToSeconds(trimmed);
+  }
+
+  return parseMmSsToSeconds(trimmed);
+}
+
+function parseOptionalTkjCardioMethod(raw: unknown): TkjCardioMethod | null {
+  if (raw === undefined || raw === null) return null;
+  const normalized = String(raw)
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '');
+  if (!normalized) return null;
+  if (
+    normalized.includes('beep') ||
+    normalized.includes('bleep')
+  ) {
+    return 'beep_test';
+  }
+  if (
+    normalized.includes('lari') ||
+    normalized.includes('run') ||
+    normalized.includes('1200') ||
+    normalized.includes('12km')
+  ) {
+    return 'run_1200m';
+  }
+  return null;
+}
+
+export interface ParsedTkjImportItem {
+  rowNumber: number;
+  student: AdminStudentSummary;
+  record: TkjAssessmentRecord;
+  overallScore: number | null;
+}
+
+export interface ParsedTkjImportResult {
+  readyItems: ParsedTkjImportItem[];
+  skippedEmptyCount: number;
+  unmatchedRows: Array<{
+    rowNumber: number;
+    nis: string;
+    name: string;
+    className: string;
+  }>;
+  totalRowsScanned: number;
+}
+
+export async function parseTkjSpreadsheetFile(params: {
+  file: File;
+  students: AdminStudentSummary[];
+  defaultSemester: string;
+  availableSemesters?: string[];
+  tkjConfig?: TkjConfig;
+}): Promise<ParsedTkjImportResult> {
+  const { file, students, defaultSemester, availableSemesters = [], tkjConfig } =
+    params;
+
+  const buffer = await file.arrayBuffer();
+  const workbook = readWorkbookFromBuffer(buffer, file.name);
+  const preferredSheetName =
+    workbook.SheetNames.find((n) => n.trim().toLowerCase() === 'rekap tkj') ||
+    workbook.SheetNames.find((n) => n.toLowerCase().includes('tkj')) ||
+    workbook.SheetNames[0];
+
+  if (!preferredSheetName) {
+    return {
+      readyItems: [],
+      skippedEmptyCount: 0,
+      unmatchedRows: [],
+      totalRowsScanned: 0,
+    };
+  }
+
+  const sheet = workbook.Sheets[preferredSheetName];
+  if (!sheet) {
+    return {
+      readyItems: [],
+      skippedEmptyCount: 0,
+      unmatchedRows: [],
+      totalRowsScanned: 0,
+    };
+  }
+
+  const rawRows = extractRowsDetectingHeader(sheet);
+
+  const studentByNis = new Map<string, AdminStudentSummary>();
+  const studentsByName = new Map<string, AdminStudentSummary[]>();
+  students.forEach((stu) => {
+    const cleanNis = cleanNisCell(stu.nis).toLowerCase();
+    if (cleanNis) studentByNis.set(cleanNis, stu);
+    const normName = stu.name.trim().toLowerCase().replace(/\s+/g, ' ');
+    if (normName) {
+      const list = studentsByName.get(normName);
+      if (list) list.push(stu);
+      else studentsByName.set(normName, [stu]);
+    }
+  });
+
+  const semesterLookup = new Map<string, string>();
+  availableSemesters.forEach((sem) => {
+    semesterLookup.set(sem.trim().toLowerCase(), sem);
+  });
+
+  const readyItems: ParsedTkjImportItem[] = [];
+  const unmatchedRows: ParsedTkjImportResult['unmatchedRows'] = [];
+  let skippedEmptyCount = 0;
+
+  rawRows.forEach((row, idx) => {
+    const rowNumber = idx + 2;
+    const lookup = buildNormalizedRowLookup(row);
+
+    const nis = cleanNisCell(
+      pickLookupValue(lookup, [
+        'nisn',
+        'nomorinduksiswanasional',
+        'nis',
+        'noinduk',
+        'nomorinduk',
+        'nomorinduksiswa',
+      ])
+    );
+    const name = String(
+      pickLookupValue(lookup, [
+        'namasiswa',
+        'nama',
+        'name',
+        'namalengkap',
+        'peserta',
+        'siswa',
+      ]) ?? ''
+    ).trim();
+    const className = String(
+      pickLookupValue(lookup, ['kelas', 'classname', 'class', 'rombel']) ?? ''
+    ).trim();
+
+    if (
+      (!nis && !name) ||
+      name.toLowerCase().includes('belum ada data siswa')
+    ) {
+      return;
+    }
+
+    const rawSemester = String(
+      pickLookupValue(lookup, ['semester', 'periode', 'smt']) ?? ''
+    ).trim();
+    const resolvedSemester =
+      (rawSemester && semesterLookup.get(rawSemester.toLowerCase())) ||
+      rawSemester ||
+      defaultSemester;
+
+    const edcRunSeconds = parseOptionalTkjRunSeconds(
+      pickLookupValue(lookup, [
+        'lari1200m',
+        'lari12km',
+        'lari12',
+        'lari',
+        'run1200m',
+        'edcrunseconds',
+      ])
+    );
+    const edcBeepLevel = parseOptionalTkjFloat(
+      pickLookupValue(lookup, [
+        'beeptest',
+        'bleeptest',
+        'beep',
+        'edcbeeplevel',
+        'levelbeep',
+      ]),
+      false
+    );
+    const explicitMethod = parseOptionalTkjCardioMethod(
+      pickLookupValue(lookup, ['metodekardio', 'metode', 'edcmethod', 'cardio'])
+    );
+    let edcMethod: TkjCardioMethod = explicitMethod ?? 'run_1200m';
+    if (edcBeepLevel !== null && edcRunSeconds === null) {
+      edcMethod = 'beep_test';
+    } else if (edcRunSeconds !== null && edcBeepLevel === null && !explicitMethod) {
+      edcMethod = 'run_1200m';
+    }
+
+    const stgPushUpReps = parseOptionalTkjFloat(
+      pickLookupValue(lookup, [
+        'pushup60s',
+        'pushup60detik',
+        'pushup',
+        'stgpushupreps',
+      ]),
+      false
+    );
+    const stgSitUpReps = parseOptionalTkjFloat(
+      pickLookupValue(lookup, [
+        'situp60s',
+        'situp60detik',
+        'situp',
+        'stgsitupreps',
+      ]),
+      false
+    );
+    const spdSprintSeconds = parseOptionalTkjFloat(
+      pickLookupValue(lookup, [
+        'sprint60mdetik',
+        'sprint60m',
+        'sprint60',
+        'sprint',
+        'laricepat60m',
+        'spdsprintseconds',
+      ]),
+      false
+    );
+    const agtShuttleReps = parseOptionalTkjFloat(
+      pickLookupValue(lookup, [
+        'shuttlerunbalikan',
+        'shuttlerun',
+        'shuttle',
+        'balikan',
+        'agtshuttlereps',
+      ]),
+      false
+    );
+    const flxVsitCm = parseOptionalTkjFloat(
+      pickLookupValue(lookup, [
+        'vsitcm',
+        'vsit',
+        'vsitreach',
+        'kelenturan',
+        'flxvsitcm',
+      ]),
+      true
+    );
+    const expJumpCm = parseOptionalTkjFloat(
+      pickLookupValue(lookup, [
+        'verticaljumpcm',
+        'verticaljump',
+        'loncattegak',
+        'expjumpcm',
+      ]),
+      false
+    );
+    const notes = String(
+      pickLookupValue(lookup, ['catatan', 'catatanpenguji', 'notes', 'keterangan']) ?? ''
+    ).trim();
+
+    // Find student by NISN first, then exact Name (+ Class if ambiguous)
+    let matchedStudent: AdminStudentSummary | undefined = nis
+      ? studentByNis.get(nis.toLowerCase())
+      : undefined;
+
+    if (!matchedStudent && name) {
+      const candidates =
+        studentsByName.get(name.toLowerCase().replace(/\s+/g, ' ')) ?? [];
+      if (candidates.length === 1) {
+        matchedStudent = candidates[0];
+      } else if (candidates.length > 1 && className) {
+        matchedStudent = candidates.find(
+          (c) => c.className.trim().toLowerCase() === className.toLowerCase()
+        );
+      }
+    }
+
+    if (!matchedStudent) {
+      // Only report unmatched if row actually contains any measurement or note
+      const probe: Partial<TkjAssessmentRecord> = {
+        edcRunSeconds,
+        edcBeepLevel,
+        stgPushUpReps,
+        stgSitUpReps,
+        spdSprintSeconds,
+        agtShuttleReps,
+        flxVsitCm,
+        expJumpCm,
+      };
+      if (hasAnyTkjMeasurement(probe) || notes) {
+        unmatchedRows.push({ rowNumber, nis, name, className });
+      }
+      return;
+    }
+
+    const partial: Partial<TkjAssessmentRecord> & {
+      studentId: string;
+      semester: string;
+    } = {
+      id: buildTkjRecordId(matchedStudent.id, resolvedSemester),
+      studentId: matchedStudent.id,
+      semester: resolvedSemester,
+      edcMethod,
+      edcRunSeconds,
+      edcBeepLevel,
+      stgPushUpReps,
+      stgSitUpReps,
+      spdSprintSeconds,
+      agtShuttleReps,
+      flxVsitCm,
+      expJumpCm,
+      notes,
+    };
+
+    if (!hasAnyTkjMeasurement(partial) && !notes) {
+      skippedEmptyCount += 1;
+      return;
+    }
+
+    const computed = recomputeTkjRecordScores(
+      partial,
+      matchedStudent.gender,
+      tkjConfig
+    );
+    readyItems.push({
+      rowNumber,
+      student: matchedStudent,
+      record: computed,
+      overallScore: computeTkjOverallScore(computed),
+    });
+  });
+
+  return {
+    readyItems,
+    skippedEmptyCount,
+    unmatchedRows,
+    totalRowsScanned: rawRows.length,
+  };
+}
+
+export interface PjokScheduleExportRow {
+  No: number;
+  Hari: PjokScheduleDay;
+  Kelas: string;
+  Jam_Ke: string;
+  Jam_Mulai: string;
+  Jam_Selesai: string;
+  Materi_Fokus: string;
+  Lokasi_Lapangan: string;
+  Guru_Pengajar: string;
+  Catatan: string;
+}
+
+export function exportPjokScheduleToFile(params: {
+  entries: PjokScheduleEntry[];
+  classFilter?: string;
+  dayFilter?: string;
+  schoolName?: string;
+  format?: 'xlsx' | 'csv';
+}) {
+  const {
+    entries,
+    classFilter = 'Semua Kelas',
+    dayFilter = 'ALL',
+    schoolName = 'SMPN 2 Ciamis',
+    format = 'xlsx',
+  } = params;
+
+  const filtered = sortPjokScheduleEntries(
+    entries.filter((item) => {
+      if (classFilter !== 'Semua Kelas' && item.className !== classFilter) {
+        return false;
+      }
+      if (dayFilter !== 'ALL' && item.day !== dayFilter) {
+        return false;
+      }
+      return true;
+    })
+  );
+
+  const rows: PjokScheduleExportRow[] =
+    filtered.length > 0
+      ? filtered.map((item, idx) => ({
+          No: idx + 1,
+          Hari: item.day,
+          Kelas: item.className,
+          Jam_Ke: item.periodLabel || 'Jam ke-1–2',
+          Jam_Mulai: item.startTime,
+          Jam_Selesai: item.endTime,
+          Materi_Fokus: item.materialTopic || '',
+          Lokasi_Lapangan: item.venue || '',
+          Guru_Pengajar: item.teacherName || '',
+          Catatan: item.notes || '',
+        }))
+      : [
+          {
+            No: 1,
+            Hari: 'Senin',
+            Kelas: classFilter !== 'Semua Kelas' ? classFilter : 'VII A',
+            Jam_Ke: 'Jam ke-1–2',
+            Jam_Mulai: '07:15',
+            Jam_Selesai: '08:35',
+            Materi_Fokus: 'Atletik & Kebugaran Jasmani (TKJ)',
+            Lokasi_Lapangan: 'Lapangan Utama Sekolah',
+            Guru_Pengajar: '',
+            Catatan: '',
+          },
+        ];
+
+  const sheet = XLSX.utils.json_to_sheet(rows);
+  sheet['!cols'] = [
+    { wch: 5 },
+    { wch: 11 },
+    { wch: 11 },
+    { wch: 14 },
+    { wch: 11 },
+    { wch: 12 },
+    { wch: 32 },
+    { wch: 24 },
+    { wch: 24 },
+    { wch: 34 },
+  ];
+
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, sheet, 'Jadwal PJOK');
+
+  if (format !== 'csv') {
+    const guideRows = [
+      {
+        Kolom: 'Hari',
+        Wajib: 'Ya',
+        Keterangan: 'Isi salah satu: Senin, Selasa, Rabu, Kamis, Jumat, Sabtu',
+      },
+      {
+        Kolom: 'Kelas',
+        Wajib: 'Ya',
+        Keterangan: 'Contoh: VII A, VIII B, IX C (sesuai nama rombel kelas)',
+      },
+      {
+        Kolom: 'Jam_Ke',
+        Wajib: 'Opsional',
+        Keterangan: 'Contoh: Jam ke-1–2 atau JP 3-4 (default: Jam ke-1–2)',
+      },
+      {
+        Kolom: 'Jam_Mulai',
+        Wajib: 'Ya',
+        Keterangan: 'Format 24 jam HH:MM, contoh: 07:00 atau 08:20',
+      },
+      {
+        Kolom: 'Jam_Selesai',
+        Wajib: 'Ya',
+        Keterangan: 'Format 24 jam HH:MM, contoh: 08:20 atau 09:40',
+      },
+      {
+        Kolom: 'Materi_Fokus',
+        Wajib: 'Opsional',
+        Keterangan: 'Fokus materi pembelajaran PJOK (misal: Bola Basket, TKJ)',
+      },
+      {
+        Kolom: 'Lokasi_Lapangan',
+        Wajib: 'Opsional',
+        Keterangan: 'Lokasi praktik (Lapangan Utama, GOR Sekolah, dll)',
+      },
+      {
+        Kolom: 'Guru_Pengajar',
+        Wajib: 'Opsional',
+        Keterangan: 'Nama guru mapel PJOK pengampu kelas tersebut',
+      },
+      {
+        Kolom: 'Catatan',
+        Wajib: 'Opsional',
+        Keterangan: 'Catatan perlengkapan/seragam olahraga untuk siswa',
+      },
+    ];
+    const guideSheet = XLSX.utils.json_to_sheet(guideRows);
+    guideSheet['!cols'] = [{ wch: 18 }, { wch: 10 }, { wch: 58 }];
+    XLSX.utils.book_append_sheet(workbook, guideSheet, 'Panduan Impor');
+  }
+
+  const safeSchool = schoolName.replace(/[^a-zA-Z0-9]+/g, '_');
+  const safeClass = classFilter.replace(/\s+/g, '_');
+  const safeDay = dayFilter === 'ALL' ? 'SemuaHari' : dayFilter;
+  const filename = `Jadwal_PJOK_${safeSchool}_${safeClass}_${safeDay}.${format}`;
+  if (format === 'csv') {
+    XLSX.writeFile(workbook, filename, { bookType: 'csv' });
+  } else {
+    XLSX.writeFile(workbook, filename, { bookType: 'xlsx' });
+  }
+}
+
+export function downloadPjokScheduleTemplate(params?: {
+  availableClasses?: string[];
+  teacherName?: string;
+}) {
+  const classes =
+    params?.availableClasses && params.availableClasses.length > 0
+      ? params.availableClasses.slice(0, 6)
+      : ['VII A', 'VII B', 'VIII A', 'VIII B', 'IX A', 'IX B'];
+  const teacher = params?.teacherName || 'Galih Cipta Setia, S.Pd.';
+  const sampleDays: PjokScheduleDay[] = [
+    'Senin',
+    'Selasa',
+    'Rabu',
+    'Kamis',
+    'Jumat',
+    'Sabtu',
+  ];
+  const sampleRows: PjokScheduleExportRow[] = classes.map((cls, idx) => ({
+    No: idx + 1,
+    Hari: sampleDays[idx % sampleDays.length],
+    Kelas: cls,
+    Jam_Ke: idx % 2 === 0 ? 'Jam ke-1–2' : 'Jam ke-3–4',
+    Jam_Mulai: idx % 2 === 0 ? '07:00' : '08:20',
+    Jam_Selesai: idx % 2 === 0 ? '08:20' : '09:40',
+    Materi_Fokus:
+      idx % 2 === 0
+        ? 'Atletik & Kebugaran Jasmani (TKJ)'
+        : 'Permainan Bola Besar (Basket & Voli)',
+    Lokasi_Lapangan:
+      idx % 2 === 0 ? 'Lapangan Utama Sekolah' : 'GOR / Lapangan Voli',
+    Guru_Pengajar: teacher,
+    Catatan: 'Wajib mengenakan seragam olahraga dan sepatu kets.',
+  }));
+
+  const sheet = XLSX.utils.json_to_sheet(sampleRows);
+  sheet['!cols'] = [
+    { wch: 5 },
+    { wch: 11 },
+    { wch: 11 },
+    { wch: 14 },
+    { wch: 11 },
+    { wch: 12 },
+    { wch: 32 },
+    { wch: 24 },
+    { wch: 24 },
+    { wch: 34 },
+  ];
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, sheet, 'Jadwal PJOK');
+  XLSX.writeFile(workbook, 'Template_Import_Jadwal_PJOK.xlsx', {
+    bookType: 'xlsx',
+  });
+}
+
+export interface ParsedPjokScheduleImportResult {
+  entries: PjokScheduleEntry[];
+  skippedEmptyCount: number;
+  invalidRows: Array<{
+    rowNumber: number;
+    dayRaw: string;
+    className: string;
+    reason: string;
+  }>;
+  totalRowsScanned: number;
+}
+
+function normalizeImportedClassName(
+  rawClass: string,
+  availableClasses: string[]
+): string {
+  const trimmed = rawClass.trim().replace(/\s+/g, ' ');
+  if (!trimmed) return '';
+  const exact = availableClasses.find(
+    (c) => c.trim().toLowerCase() === trimmed.toLowerCase()
+  );
+  if (exact) return exact;
+  const compact = trimmed.replace(/[\s-]+/g, '').toLowerCase();
+  const compactMatch = availableClasses.find(
+    (c) => c.replace(/[\s-]+/g, '').toLowerCase() === compact
+  );
+  if (compactMatch) return compactMatch;
+  const numericGrade = /^(7|8|9)\s*([a-z])$/i.exec(trimmed);
+  if (numericGrade) {
+    const roman =
+      numericGrade[1] === '7'
+        ? 'VII'
+        : numericGrade[1] === '8'
+          ? 'VIII'
+          : 'IX';
+    const candidate = `${roman} ${numericGrade[2].toUpperCase()}`;
+    const romanMatch = availableClasses.find(
+      (c) => c.trim().toLowerCase() === candidate.toLowerCase()
+    );
+    return romanMatch ?? candidate;
+  }
+  return trimmed;
+}
+
+export async function parsePjokScheduleSpreadsheetFile(
+  file: File,
+  options?: {
+    availableClasses?: string[];
+    defaultTeacherName?: string;
+  }
+): Promise<ParsedPjokScheduleImportResult> {
+  const buffer = await file.arrayBuffer();
+  const workbook = readWorkbookFromBuffer(buffer, file.name);
+  const preferredSheetName =
+    workbook.SheetNames.find((s) => /jadwal|schedule|pjok/i.test(s)) ||
+    workbook.SheetNames[0];
+
+  if (!preferredSheetName || !workbook.Sheets[preferredSheetName]) {
+    return {
+      entries: [],
+      skippedEmptyCount: 0,
+      invalidRows: [],
+      totalRowsScanned: 0,
+    };
+  }
+
+  const rawRows = extractRowsDetectingHeader(workbook.Sheets[preferredSheetName]);
+  const availableClasses = options?.availableClasses ?? [];
+  const defaultTeacher = options?.defaultTeacherName ?? '';
+  const parsedEntries: PjokScheduleEntry[] = [];
+  const invalidRows: ParsedPjokScheduleImportResult['invalidRows'] = [];
+  let skippedEmptyCount = 0;
+  const nowIso = new Date().toISOString();
+
+  rawRows.forEach((row, idx) => {
+    const rowNumber = idx + 2;
+    const lookup = buildNormalizedRowLookup(row);
+
+    const dayRaw = String(
+      pickLookupValue(lookup, ['hari', 'day', 'haripelajaran']) ?? ''
+    ).trim();
+    const classRaw = String(
+      pickLookupValue(lookup, ['kelas', 'classname', 'class', 'rombel']) ?? ''
+    ).trim();
+    const periodRaw = String(
+      pickLookupValue(lookup, ['jamke', 'jam', 'jp', 'period', 'sesi']) ?? ''
+    ).trim();
+    const startRaw = pickLookupValue(lookup, [
+      'jammulai',
+      'mulai',
+      'starttime',
+      'waktu',
+      'jamawal',
+    ]);
+    const endRaw = pickLookupValue(lookup, [
+      'jamselesai',
+      'selesai',
+      'endtime',
+      'jamakhir',
+    ]);
+    const topicRaw = String(
+      pickLookupValue(lookup, [
+        'materifokus',
+        'materi',
+        'topik',
+        'topic',
+        'pokokbahasan',
+      ]) ?? ''
+    ).trim();
+    const venueRaw = String(
+      pickLookupValue(lookup, [
+        'lokasilapangan',
+        'lokasi',
+        'lapangan',
+        'tempat',
+        'venue',
+        'ruang',
+      ]) ?? ''
+    ).trim();
+    const teacherRaw = String(
+      pickLookupValue(lookup, [
+        'gurupengajar',
+        'guru',
+        'pengajar',
+        'teacher',
+      ]) ?? ''
+    ).trim();
+    const notesRaw = String(
+      pickLookupValue(lookup, ['catatan', 'keterangan', 'notes']) ?? ''
+    ).trim();
+
+    if (!dayRaw && !classRaw && startRaw === undefined && !topicRaw) {
+      skippedEmptyCount += 1;
+      return;
+    }
+
+    const day = normalizePjokScheduleDay(dayRaw);
+    const className = normalizeImportedClassName(classRaw, availableClasses);
+
+    if (!day) {
+      invalidRows.push({
+        rowNumber,
+        dayRaw,
+        className: classRaw,
+        reason: 'Kolom Hari tidak valid (gunakan Senin–Sabtu).',
+      });
+      return;
+    }
+    if (!className) {
+      invalidRows.push({
+        rowNumber,
+        dayRaw,
+        className: classRaw,
+        reason: 'Kolom Kelas masih kosong.',
+      });
+      return;
+    }
+
+    let startTime = normalizeScheduleTime(startRaw, '');
+    let endTime = normalizeScheduleTime(endRaw, '');
+
+    // Handle combined time range in startRaw e.g. "07:00 - 08:20"
+    if (!endTime && typeof startRaw === 'string') {
+      const rangeMatch =
+        /(\d{1,2}[:.]\d{2})\s*[-–s/d]+\s*(\d{1,2}[:.]\d{2})/i.exec(startRaw);
+      if (rangeMatch) {
+        startTime = normalizeScheduleTime(rangeMatch[1], '07:00');
+        endTime = normalizeScheduleTime(rangeMatch[2], '08:20');
+      }
+    }
+
+    if (!startTime) startTime = '07:00';
+    if (!endTime) endTime = '08:20';
+
+    const slug = className.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    parsedEntries.push({
+      id: `sch-imp-${slug}-${day.toLowerCase()}-${idx}-${Date.now().toString(36)}`,
+      className,
+      day,
+      periodLabel: periodRaw || 'Jam ke-1–2',
+      startTime,
+      endTime,
+      ...(topicRaw ? { materialTopic: topicRaw.slice(0, 140) } : {}),
+      ...(venueRaw ? { venue: venueRaw.slice(0, 80) } : {}),
+      ...(teacherRaw || defaultTeacher
+        ? { teacherName: (teacherRaw || defaultTeacher).slice(0, 120) }
+        : {}),
+      ...(notesRaw ? { notes: notesRaw.slice(0, 240) } : {}),
+      updatedAt: nowIso,
+    });
+  });
+
+  return {
+    entries: sortPjokScheduleEntries(parsedEntries),
+    skippedEmptyCount,
+    invalidRows,
+    totalRowsScanned: rawRows.length,
+  };
+}

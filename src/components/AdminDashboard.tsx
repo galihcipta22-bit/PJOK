@@ -6,6 +6,7 @@ import {
   BarChart3,
   BookOpen,
   Calendar,
+  CalendarDays,
   Camera,
   Check,
   CheckCircle2,
@@ -65,12 +66,14 @@ import {
   applyDeleteFutsalRegistrationCloudLocal,
   applyDeleteLmsModuleCloudLocal,
   applyDeleteMaterialCloudLocal,
+  applyDeletePjokScheduleEntryCloudLocal,
   applyDeleteSemesterCloudLocal,
   applyDeleteStudentCloudLocal,
   applyDeleteTkjRecordCloudLocal,
   applyImportExamQuestionsCloudLocal,
   applyImportGradesCloudLocal,
   applyImportLmsProgressCloudLocal,
+  applyImportPjokSchedulesCloudLocal,
   applyImportStudentsCloudLocal,
   applyLinkRfidCloudLocal,
   applyManualAttendanceBatchCloudLocal,
@@ -84,6 +87,7 @@ import {
   applySaveFutsalRegistrationCloudLocal,
   applySaveLmsModuleCloudLocal,
   applySaveMaterialCloudLocal,
+  applySavePjokScheduleEntryCloudLocal,
   applySaveSemesterCloudLocal,
   applySaveSettingsCloudLocal,
   applySaveStudentCloudLocal,
@@ -91,6 +95,7 @@ import {
   applySaveTkjRecordsBatchCloudLocal,
   applySetFutsalMenuVisibilityCloudLocal,
   applySetLmsMenuVisibilityCloudLocal,
+  applySetPjokScheduleVisibilityCloudLocal,
   applySingleGradeCloudLocal,
   applySyncAllGradesCloudLocal,
   mergeFutsalRegistrationLists,
@@ -128,12 +133,18 @@ import type {
   LmsModuleProgress,
   MaterialCode,
   NotificationRecord,
+  PjokScheduleDay,
+  PjokScheduleEntry,
   SchoolSettings,
   StudentPresenceRecord,
   TkjAssessmentRecord,
   TkjConfig,
   VisitorStatsSummary,
 } from '../types.ts';
+import {
+  createDefaultPjokSchedules,
+  normalizePjokScheduleList,
+} from '../utils/pjokSchedule.ts';
 import {
   DEFAULT_TKJ_CONFIG,
   normalizeTkjConfig,
@@ -209,6 +220,7 @@ import {
   matchesTextColumnFilter,
 } from '../utils/tableFilter.ts';
 import { AdminFutsalTab } from './AdminFutsalTab.tsx';
+import { AdminScheduleTab } from './AdminScheduleTab.tsx';
 import { AdminTkjTab } from './AdminTkjTab.tsx';
 import { AdminVisitorStatsTab } from './AdminVisitorStatsTab.tsx';
 import { CloudImage, useResolvedMediaUrl } from './CloudImage.tsx';
@@ -234,6 +246,7 @@ export type AdminRefreshScope =
   | 'lms'
   | 'lms_progress'
   | 'futsal'
+  | 'schedule'
   | 'tkj'
   | 'pull'
   | 'sync';
@@ -256,6 +269,7 @@ interface AdminDashboardProps {
       | 'lms_progress'
       | 'lms_progress_overwrite'
       | 'futsal'
+      | 'schedule'
       | 'tkj_config'
       | 'tkj_records'
       | 'full',
@@ -279,6 +293,7 @@ type AdminTab =
   | 'analytics'
   | 'grades'
   | 'tkj'
+  | 'schedule'
   | 'curriculum'
   | 'attendance'
   | 'students'
@@ -1034,6 +1049,18 @@ export function AdminDashboard({
   // TKJ State
   const [savingTkjRecords, setSavingTkjRecords] = useState(false);
   const [savingTkjConfig, setSavingTkjConfig] = useState(false);
+
+  // Jadwal PJOK State
+  const [savingSchedule, setSavingSchedule] = useState(false);
+  const [savingScheduleVisibility, setSavingScheduleVisibility] =
+    useState(false);
+  const [refreshingSchedule, setRefreshingSchedule] = useState(false);
+  const pjokSchedules = useMemo(() => {
+    if (Array.isArray(payload.pjokSchedules)) {
+      return normalizePjokScheduleList(payload.pjokSchedules);
+    }
+    return createDefaultPjokSchedules(settings.teacherName, activeClasses);
+  }, [payload.pjokSchedules, settings.teacherName, activeClasses]);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -5931,6 +5958,293 @@ export function AdminDashboard({
     }
   }
 
+  async function handleRefreshSchedules() {
+    setRefreshingSchedule(true);
+    try {
+      await onRefresh('schedule');
+    } finally {
+      setRefreshingSchedule(false);
+    }
+  }
+
+  async function handleToggleScheduleVisibility(nextVisible: boolean) {
+    setSavingScheduleVisibility(true);
+    setFeedbackBanner(null);
+    setDraftSettings((prev) => ({
+      ...prev,
+      pjokScheduleMenuEnabled: nextVisible,
+    }));
+    try {
+      const apiRes = await tryJsonApiFetchWithRetry<{ error?: string }>(
+        '/api/admin/schedule/visibility',
+        {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ pjokScheduleMenuEnabled: nextVisible }),
+        },
+        isCloudAdminToken(token)
+      );
+
+      if (apiRes.reachable && !apiRes.ok) {
+        setFeedbackBanner({
+          type: 'error',
+          text:
+            apiRes.data?.error ||
+            'Gagal mengubah visibilitas jadwal PJOK di halaman publik.',
+        });
+        return;
+      }
+
+      const nextPayload = applySetPjokScheduleVisibilityCloudLocal(
+        payload,
+        nextVisible
+      );
+      if (onCommitCloudPayload) {
+        await onCommitCloudPayload(nextPayload, 'schedule');
+      } else {
+        await onRefresh('schedule');
+      }
+
+      setFeedbackBanner({
+        type: 'success',
+        text: nextVisible
+          ? `Jadwal Pelajaran PJOK sekarang DITAMPILKAN di halaman publik${isFirebaseAdminReady() ? ' & disinkronkan ke Cloud' : ''}.`
+          : `Jadwal Pelajaran PJOK sekarang DISEMBUNYIKAN (Hide) dari halaman publik${isFirebaseAdminReady() ? ' & disinkronkan ke Cloud' : ''}.`,
+      });
+    } catch {
+      setFeedbackBanner({
+        type: 'error',
+        text: 'Gagal mengubah visibilitas jadwal pelajaran PJOK.',
+      });
+    } finally {
+      setSavingScheduleVisibility(false);
+    }
+  }
+
+  async function handleSaveScheduleEntry(
+    input: Partial<PjokScheduleEntry> & {
+      className: string;
+      day: PjokScheduleDay;
+      startTime: string;
+      endTime: string;
+    }
+  ): Promise<{ ok: boolean; error?: string }> {
+    setSavingSchedule(true);
+    setFeedbackBanner(null);
+    try {
+      const isEditing = Boolean(input.id);
+      const apiRes = await tryJsonApiFetchWithRetry<{
+        ok?: boolean;
+        error?: string;
+        entries?: PjokScheduleEntry[];
+      }>(
+        isEditing
+          ? `/api/admin/schedule/${encodeURIComponent(input.id!)}`
+          : '/api/admin/schedule',
+        {
+          method: isEditing ? 'PUT' : 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify(input),
+        },
+        isCloudAdminToken(token)
+      );
+
+      let nextPayload: AdminDashboardPayload;
+      if (apiRes.reachable) {
+        if (!apiRes.ok) {
+          return {
+            ok: false,
+            error: apiRes.data?.error || 'Gagal menyimpan jadwal PJOK ke server.',
+          };
+        }
+        const resolvedEntries = Array.isArray(apiRes.data?.entries)
+          ? normalizePjokScheduleList(apiRes.data.entries)
+          : pjokSchedules;
+        nextPayload = {
+          ...payload,
+          pjokSchedules: resolvedEntries,
+        };
+      } else {
+        const localRes = applySavePjokScheduleEntryCloudLocal(payload, input);
+        if (!localRes.ok) {
+          return { ok: false, error: localRes.error };
+        }
+        nextPayload = localRes.nextPayload;
+      }
+
+      if (onCommitCloudPayload) {
+        await onCommitCloudPayload(nextPayload, 'schedule');
+      } else {
+        await onRefresh('schedule');
+      }
+
+      setFeedbackBanner({
+        type: 'success',
+        text: isEditing
+          ? `Jadwal PJOK kelas ${input.className} (${input.day}) berhasil diperbarui.`
+          : `Jadwal PJOK baru untuk kelas ${input.className} (${input.day}) berhasil ditambahkan.`,
+      });
+      return { ok: true };
+    } catch {
+      return {
+        ok: false,
+        error: 'Terjadi kesalahan saat menyimpan jadwal pelajaran PJOK.',
+      };
+    } finally {
+      setSavingSchedule(false);
+    }
+  }
+
+  async function handleDeleteScheduleEntry(
+    entryId: string
+  ): Promise<{ ok: boolean; error?: string }> {
+    setSavingSchedule(true);
+    setFeedbackBanner(null);
+    try {
+      const apiRes = await tryJsonApiFetchWithRetry<{
+        ok?: boolean;
+        error?: string;
+        entries?: PjokScheduleEntry[];
+      }>(
+        `/api/admin/schedule/${encodeURIComponent(entryId)}`,
+        {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${token}` },
+        },
+        isCloudAdminToken(token)
+      );
+
+      let nextPayload: AdminDashboardPayload;
+      if (apiRes.reachable) {
+        if (!apiRes.ok) {
+          return {
+            ok: false,
+            error: apiRes.data?.error || 'Gagal menghapus jadwal PJOK.',
+          };
+        }
+        nextPayload = {
+          ...payload,
+          pjokSchedules: Array.isArray(apiRes.data?.entries)
+            ? normalizePjokScheduleList(apiRes.data.entries)
+            : pjokSchedules.filter((e) => e.id !== entryId),
+        };
+      } else {
+        const localRes = applyDeletePjokScheduleEntryCloudLocal(payload, entryId);
+        if (!localRes.ok) {
+          return { ok: false, error: localRes.error };
+        }
+        nextPayload = localRes.nextPayload;
+      }
+
+      if (onCommitCloudPayload) {
+        await onCommitCloudPayload(nextPayload, 'schedule');
+      } else {
+        await onRefresh('schedule');
+      }
+      setFeedbackBanner({
+        type: 'success',
+        text: 'Entri jadwal pelajaran PJOK berhasil dihapus.',
+      });
+      return { ok: true };
+    } catch {
+      return {
+        ok: false,
+        error: 'Terjadi kesalahan saat menghapus jadwal pelajaran PJOK.',
+      };
+    } finally {
+      setSavingSchedule(false);
+    }
+  }
+
+  async function handleImportScheduleEntries(
+    entries: PjokScheduleEntry[],
+    mode: 'merge' | 'replace'
+  ): Promise<{
+    ok: boolean;
+    createdCount?: number;
+    updatedCount?: number;
+    error?: string;
+  }> {
+    setSavingSchedule(true);
+    setFeedbackBanner(null);
+    try {
+      const apiRes = await tryJsonApiFetchWithRetry<{
+        ok?: boolean;
+        error?: string;
+        createdCount?: number;
+        updatedCount?: number;
+        entries?: PjokScheduleEntry[];
+      }>(
+        '/api/admin/schedule/import',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ entries, mode }),
+        },
+        isCloudAdminToken(token)
+      );
+
+      let nextPayload: AdminDashboardPayload;
+      let createdCount = 0;
+      let updatedCount = 0;
+
+      if (apiRes.reachable) {
+        if (!apiRes.ok) {
+          return {
+            ok: false,
+            error:
+              apiRes.data?.error || 'Gagal mengimpor jadwal PJOK ke server.',
+          };
+        }
+        createdCount = Number(apiRes.data?.createdCount ?? entries.length);
+        updatedCount = Number(apiRes.data?.updatedCount ?? 0);
+        nextPayload = {
+          ...payload,
+          pjokSchedules: Array.isArray(apiRes.data?.entries)
+            ? normalizePjokScheduleList(apiRes.data.entries)
+            : normalizePjokScheduleList(entries),
+        };
+      } else {
+        const localRes = applyImportPjokSchedulesCloudLocal(
+          payload,
+          entries,
+          mode
+        );
+        createdCount = localRes.createdCount;
+        updatedCount = localRes.updatedCount;
+        nextPayload = localRes.nextPayload;
+      }
+
+      if (onCommitCloudPayload) {
+        await onCommitCloudPayload(nextPayload, 'schedule');
+      } else {
+        await onRefresh('schedule');
+      }
+
+      setFeedbackBanner({
+        type: 'success',
+        text: `Impor Excel jadwal PJOK berhasil (${createdCount} baru, ${updatedCount} diperbarui).`,
+      });
+      return { ok: true, createdCount, updatedCount };
+    } catch {
+      return {
+        ok: false,
+        error: 'Terjadi kesalahan saat mengimpor jadwal pelajaran PJOK.',
+      };
+    } finally {
+      setSavingSchedule(false);
+    }
+  }
+
   async function handleSaveTkjConfig(
     nextConfig: TkjConfig
   ): Promise<{ ok: boolean; error?: string }> {
@@ -7037,6 +7351,14 @@ export function AdminDashboard({
               mobileCenter: false,
             },
             {
+              id: 'schedule',
+              label: 'Jadwal Pelajaran PJOK',
+              mobileLabel: 'Jadwal',
+              icon: CalendarDays,
+              mobilePrimary: false,
+              mobileCenter: false,
+            },
+            {
               id: 'curriculum',
               label: 'Materi & Semester',
               mobileLabel: 'Materi',
@@ -7176,6 +7498,7 @@ export function AdminDashboard({
         {(() => {
           const isMoreTabActive =
             activeTab === 'tkj' ||
+            activeTab === 'schedule' ||
             activeTab === 'curriculum' ||
             activeTab === 'students' ||
             activeTab === 'exam' ||
@@ -7239,6 +7562,7 @@ export function AdminDashboard({
               {(
                 [
                   { id: 'tkj', label: '(TKJ) - Tes Kebugaran Jasmani', icon: HeartPulse },
+                  { id: 'schedule', label: 'Jadwal Pelajaran PJOK', icon: CalendarDays },
                   { id: 'curriculum', label: 'Materi & Semester', icon: BookOpen },
                   { id: 'students', label: 'Data Siswa & Foto', icon: Users },
                   { id: 'exam', label: 'Bank Soal Ujian', icon: ClipboardList },
@@ -15964,6 +16288,25 @@ export function AdminDashboard({
           onSaveRecordsBatch={handleSaveTkjRecordsBatch}
           onDeleteRecord={handleDeleteTkjRecord}
           onSyncTkjToPraktikGrade={handleSyncTkjToPraktikGrade}
+        />
+      )}
+
+      {/* Tab: Jadwal Jam Pelajaran PJOK */}
+      {activeTab === 'schedule' && (
+        <AdminScheduleTab
+          settings={settings}
+          schedules={pjokSchedules}
+          availableClasses={activeClasses}
+          availableMaterials={availableMaterials}
+          scheduleMenuEnabled={payload.settings.pjokScheduleMenuEnabled !== false}
+          savingSchedule={savingSchedule}
+          savingVisibility={savingScheduleVisibility}
+          refreshing={refreshingSchedule}
+          onToggleVisibility={handleToggleScheduleVisibility}
+          onRefresh={handleRefreshSchedules}
+          onSaveEntry={handleSaveScheduleEntry}
+          onDeleteEntry={handleDeleteScheduleEntry}
+          onImportEntries={handleImportScheduleEntries}
         />
       )}
 

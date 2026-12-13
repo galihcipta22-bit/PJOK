@@ -10,6 +10,7 @@ interface NavbarProps {
   publicView?: 'dashboard' | 'exam' | 'futsal';
   showExamMenu?: boolean;
   showFutsalMenu?: boolean;
+  showScheduleMenu?: boolean;
   onSelectPublicView?: (view: 'dashboard' | 'exam' | 'futsal') => void;
   onOpenLogin: () => void;
   onLogout: () => void;
@@ -24,6 +25,7 @@ export function Navbar({
   publicView = 'dashboard',
   showExamMenu = true,
   showFutsalMenu = true,
+  showScheduleMenu = true,
   onSelectPublicView,
   onOpenLogin,
   onLogout,
@@ -97,6 +99,15 @@ export function Navbar({
             >
               Portal NISN
             </button>
+            {showScheduleMenu && (
+              <button
+                type="button"
+                onClick={() => onNavigateSection('jadwal-pjok')}
+                className="whitespace-nowrap shrink-0 transition-colors hover:text-slate-900 hover:underline underline-offset-4"
+              >
+                Jadwal PJOK
+              </button>
+            )}
             {showFutsalMenu && onSelectPublicView && (
               <button
                 type="button"

@@ -29,6 +29,7 @@ export interface SchoolSettings {
   };
   lmsMenuEnabled?: boolean;
   futsalMenuEnabled?: boolean;
+  pjokScheduleMenuEnabled?: boolean;
 }
 
 export interface StudentRecord {
@@ -274,6 +275,34 @@ export interface PublicOverviewResponse {
   top5ByMaterial: Record<string, TopStudentOverviewItem[]>;
 }
 
+export type PjokScheduleDay =
+  | 'Senin'
+  | 'Selasa'
+  | 'Rabu'
+  | 'Kamis'
+  | 'Jumat'
+  | 'Sabtu';
+
+export interface PjokScheduleEntry {
+  id: string;
+  className: string;
+  day: PjokScheduleDay;
+  periodLabel: string;
+  startTime: string;
+  endTime: string;
+  materialTopic?: string;
+  venue?: string;
+  teacherName?: string;
+  notes?: string;
+  updatedAt?: string;
+}
+
+export interface PublicSchedulePayload {
+  entries: PjokScheduleEntry[];
+  publicEnabled: boolean;
+  updatedAt?: string;
+}
+
 export interface TopStudentOverviewItem {
   name: string;
   shortName: string;
@@ -486,4 +515,5 @@ export interface AdminDashboardPayload {
   visitorStats?: VisitorStatsSummary;
   tkjConfig?: TkjConfig;
   tkjRecords?: TkjAssessmentRecord[];
+  pjokSchedules?: PjokScheduleEntry[];
 }

@@ -17,6 +17,7 @@ import {
   getExamSettings,
   getFutsalRegistrations,
   getLmsModules,
+  getPjokSchedules,
   getSemesterKkmMap,
   getStudentLmsProgressMap,
   getAllStudentLmsProgress,
@@ -44,6 +45,8 @@ import type {
   LmsModuleProgress,
   MaterialCode,
   NotificationRecord,
+  PjokScheduleDay,
+  PjokScheduleEntry,
   PublicOverviewResponse,
   SchoolSettings,
   StudentOnlineActivity,
@@ -55,6 +58,14 @@ import type {
   VisitorPageKey,
   VisitorStatsSummary,
 } from './src/types.ts';
+import {
+  createDefaultPjokSchedules,
+  getScheduleEntryMatchKey,
+  normalizePjokScheduleDay,
+  normalizePjokScheduleList,
+  normalizeScheduleTime,
+  sortPjokScheduleEntries,
+} from './src/utils/pjokSchedule.ts';
 import {
   buildTkjRecordId,
   hasAnyTkjMeasurement,
@@ -1399,6 +1410,7 @@ async function startServer() {
       lmsModules,
       studentLmsProgress: allStudentLmsProgress,
       futsalRegistrations: getFutsalRegistrations(db),
+      pjokSchedules: getPjokSchedules(db),
       tkjConfig,
       tkjRecords,
       onlineStudents: getSerializedOnlineStudents(),
@@ -4161,6 +4173,201 @@ async function startServer() {
     res.json({ ok: true, deletedId: id });
   });
 
+  // 13d. Public & Admin: Jadwal Jam Pelajaran PJOK
+  app.get('/api/public/schedule', (_req, res) => {
+    const db = getDb();
+    res.json({
+      entries: getPjokSchedules(db),
+      publicEnabled: db.settings.pjokScheduleMenuEnabled !== false,
+    });
+  });
+
+  app.get('/api/admin/schedule', requireAuth('admin'), (_req, res) => {
+    const db = getDb();
+    res.json({
+      entries: getPjokSchedules(db),
+      publicEnabled: db.settings.pjokScheduleMenuEnabled !== false,
+    });
+  });
+
+  app.put('/api/admin/schedule/visibility', requireAuth('admin'), (req, res) => {
+    const { pjokScheduleMenuEnabled } = req.body as {
+      pjokScheduleMenuEnabled?: boolean;
+    };
+    const nextEnabled = pjokScheduleMenuEnabled !== false;
+    const db = getDb();
+    db.settings = {
+      ...db.settings,
+      pjokScheduleMenuEnabled: nextEnabled,
+    };
+    saveDb(db);
+    res.json({
+      pjokScheduleMenuEnabled: nextEnabled,
+      settings: db.settings,
+    });
+  });
+
+  app.post('/api/admin/schedule', requireAuth('admin'), (req, res) => {
+    const body = (req.body ?? {}) as Partial<PjokScheduleEntry>;
+    const cleanClass = String(body.className ?? '').trim().slice(0, 32);
+    const cleanDay = normalizePjokScheduleDay(body.day);
+    if (!cleanClass) {
+      res.status(400).json({ error: 'Kelas wajib diisi.' });
+      return;
+    }
+    if (!cleanDay) {
+      res.status(400).json({ error: 'Hari pelajaran wajib dipilih.' });
+      return;
+    }
+
+    const db = getDb();
+    const list = getPjokSchedules(db);
+    const nowIso = new Date().toISOString();
+    const materialTopic = String(body.materialTopic ?? '').trim().slice(0, 140);
+    const venue = String(body.venue ?? '').trim().slice(0, 80);
+    const teacherName = String(body.teacherName ?? db.settings.teacherName ?? '')
+      .trim()
+      .slice(0, 120);
+    const notes = String(body.notes ?? '').trim().slice(0, 240);
+
+    const created: PjokScheduleEntry = {
+      id:
+        typeof body.id === 'string' && body.id.trim()
+          ? body.id.trim().slice(0, 96)
+          : `sch-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      className: cleanClass,
+      day: cleanDay,
+      periodLabel:
+        String(body.periodLabel ?? 'Jam ke-1–2').trim().slice(0, 48) ||
+        'Jam ke-1–2',
+      startTime: normalizeScheduleTime(body.startTime, '07:00'),
+      endTime: normalizeScheduleTime(body.endTime, '08:20'),
+      ...(materialTopic ? { materialTopic } : {}),
+      ...(venue ? { venue } : {}),
+      ...(teacherName ? { teacherName } : {}),
+      ...(notes ? { notes } : {}),
+      updatedAt: nowIso,
+    };
+
+    const nextList = sortPjokScheduleEntries([...list, created]);
+    db.pjokSchedules = nextList;
+    saveDb(db);
+    res.json({ ok: true, entry: created, entries: nextList });
+  });
+
+  app.post('/api/admin/schedule/import', requireAuth('admin'), (req, res) => {
+    const body = (req.body ?? {}) as {
+      entries?: Array<Partial<PjokScheduleEntry>>;
+      mode?: 'merge' | 'replace';
+    };
+    if (!Array.isArray(body.entries)) {
+      res.status(400).json({ error: 'Data impor jadwal wajib berbentuk array.' });
+      return;
+    }
+    const db = getDb();
+    const incoming = normalizePjokScheduleList(body.entries);
+    const mode = body.mode === 'replace' ? 'replace' : 'merge';
+    let createdCount = 0;
+    let updatedCount = 0;
+    let nextList: PjokScheduleEntry[];
+
+    if (mode === 'replace') {
+      createdCount = incoming.length;
+      nextList = incoming;
+    } else {
+      const existing = getPjokSchedules(db);
+      const map = new Map<string, PjokScheduleEntry>();
+      existing.forEach((item) => map.set(getScheduleEntryMatchKey(item), item));
+      incoming.forEach((item) => {
+        const key = getScheduleEntryMatchKey(item);
+        const prev = map.get(key);
+        if (prev) {
+          map.set(key, {
+            ...item,
+            id: prev.id,
+            updatedAt: new Date().toISOString(),
+          });
+          updatedCount += 1;
+        } else {
+          map.set(key, item);
+          createdCount += 1;
+        }
+      });
+      nextList = sortPjokScheduleEntries(Array.from(map.values()));
+    }
+
+    db.pjokSchedules = nextList;
+    saveDb(db);
+    res.json({
+      ok: true,
+      createdCount,
+      updatedCount,
+      entries: nextList,
+    });
+  });
+
+  app.put('/api/admin/schedule/:id', requireAuth('admin'), (req, res) => {
+    const { id } = req.params;
+    const body = (req.body ?? {}) as Partial<PjokScheduleEntry>;
+    const cleanClass = String(body.className ?? '').trim().slice(0, 32);
+    const cleanDay: PjokScheduleDay | null = normalizePjokScheduleDay(body.day);
+    if (!cleanClass || !cleanDay) {
+      res.status(400).json({ error: 'Kelas dan Hari wajib diisi.' });
+      return;
+    }
+    const db = getDb();
+    const list = getPjokSchedules(db);
+    const idx = list.findIndex((item) => item.id === id);
+    if (idx < 0) {
+      res.status(404).json({ error: 'Jadwal pelajaran tidak ditemukan.' });
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    const materialTopic = String(body.materialTopic ?? '').trim().slice(0, 140);
+    const venue = String(body.venue ?? '').trim().slice(0, 80);
+    const teacherName = String(body.teacherName ?? db.settings.teacherName ?? '')
+      .trim()
+      .slice(0, 120);
+    const notes = String(body.notes ?? '').trim().slice(0, 240);
+
+    const updated: PjokScheduleEntry = {
+      id: list[idx].id,
+      className: cleanClass,
+      day: cleanDay,
+      periodLabel:
+        String(body.periodLabel ?? 'Jam ke-1–2').trim().slice(0, 48) ||
+        'Jam ke-1–2',
+      startTime: normalizeScheduleTime(body.startTime, '07:00'),
+      endTime: normalizeScheduleTime(body.endTime, '08:20'),
+      ...(materialTopic ? { materialTopic } : {}),
+      ...(venue ? { venue } : {}),
+      ...(teacherName ? { teacherName } : {}),
+      ...(notes ? { notes } : {}),
+      updatedAt: nowIso,
+    };
+
+    const nextList = sortPjokScheduleEntries(
+      list.map((item, i) => (i === idx ? updated : item))
+    );
+    db.pjokSchedules = nextList;
+    saveDb(db);
+    res.json({ ok: true, entry: updated, entries: nextList });
+  });
+
+  app.delete('/api/admin/schedule/:id', requireAuth('admin'), (req, res) => {
+    const { id } = req.params;
+    const db = getDb();
+    const list = getPjokSchedules(db);
+    const filtered = list.filter((item) => item.id !== id);
+    if (filtered.length === list.length) {
+      res.status(404).json({ error: 'Jadwal pelajaran tidak ditemukan.' });
+      return;
+    }
+    db.pjokSchedules = filtered;
+    saveDb(db);
+    res.json({ ok: true, entries: filtered });
+  });
+
   // 14. Admin: Hydrate server cache from Cloud Firestore snapshot (keeps multi-instance & local cache aligned)
   app.post('/api/admin/hydrate', requireAuth('admin'), (req, res) => {
     const body = req.body as Partial<{
@@ -4179,6 +4386,7 @@ async function startServer() {
       studentLmsProgress: Record<string, Record<string, LmsModuleProgress>>;
       attendanceUpdatedAtByStudent: Record<string, string>;
       futsalRegistrations: FutsalRegistrationRecord[];
+      pjokSchedules: PjokScheduleEntry[];
       tkjConfig: TkjConfig;
       tkjRecords: TkjAssessmentRecord[];
       forceOverwrite: boolean;
@@ -4193,6 +4401,9 @@ async function startServer() {
     }
     if (Array.isArray(body.lmsModules) && body.lmsModules.length > 0) {
       db.lmsModules = normalizeLmsModuleList(body.lmsModules);
+    }
+    if (Array.isArray(body.pjokSchedules)) {
+      db.pjokSchedules = normalizePjokScheduleList(body.pjokSchedules);
     }
     if (body.studentLmsProgress && typeof body.studentLmsProgress === 'object') {
       const nextAll = { ...(db.studentLmsProgress ?? {}) };
@@ -4214,6 +4425,10 @@ async function startServer() {
           body.settings.futsalMenuEnabled !== undefined
             ? Boolean(body.settings.futsalMenuEnabled)
             : db.settings.futsalMenuEnabled ?? true,
+        pjokScheduleMenuEnabled:
+          body.settings.pjokScheduleMenuEnabled !== undefined
+            ? Boolean(body.settings.pjokScheduleMenuEnabled)
+            : db.settings.pjokScheduleMenuEnabled ?? true,
         whatsappGatewayToken:
           body.settings.whatsappGatewayToken === 'CONFIGURED'
             ? db.settings.whatsappGatewayToken

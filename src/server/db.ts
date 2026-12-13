@@ -15,6 +15,7 @@ import type {
   MaterialCode,
   MaterialDefinition,
   NotificationRecord,
+  PjokScheduleEntry,
   SchoolSettings,
   StudentPresenceRecord,
   StudentRecord,
@@ -22,6 +23,10 @@ import type {
   TkjConfig,
   VisitorStatsSummary,
 } from '../types.ts';
+import {
+  createDefaultPjokSchedules,
+  normalizePjokScheduleList,
+} from '../utils/pjokSchedule.ts';
 import {
   cloneDefaultTkjConfig,
   normalizeTkjConfig,
@@ -82,6 +87,7 @@ export interface DatabaseState {
   studentLmsProgress?: Record<string, Record<string, LmsModuleProgress>>;
   attendanceUpdatedAtByStudent?: Record<string, string>;
   futsalRegistrations?: FutsalRegistrationRecord[];
+  pjokSchedules?: PjokScheduleEntry[];
   tkjConfig?: TkjConfig;
   tkjRecords?: TkjAssessmentRecord[];
   visitorStats?: VisitorStatsSummary;
@@ -212,6 +218,20 @@ function applyDbMigrations(dbState: DatabaseState): boolean {
   }
   if (dbState.settings && typeof dbState.settings.futsalMenuEnabled !== 'boolean') {
     dbState.settings.futsalMenuEnabled = true;
+    needsMigration = true;
+  }
+  if (
+    dbState.settings &&
+    typeof dbState.settings.pjokScheduleMenuEnabled !== 'boolean'
+  ) {
+    dbState.settings.pjokScheduleMenuEnabled = true;
+    needsMigration = true;
+  }
+  if (!Array.isArray(dbState.pjokSchedules)) {
+    dbState.pjokSchedules = createDefaultPjokSchedules(
+      dbState.settings?.teacherName || 'Galih Cipta Setia, S.Pd.',
+      extractActiveClasses(dbState.students ?? [])
+    );
     needsMigration = true;
   }
   if (!Array.isArray(dbState.semesters) || dbState.semesters.length === 0) {
@@ -375,6 +395,7 @@ function createSeedDatabase(): DatabaseState {
     },
     lmsMenuEnabled: true,
     futsalMenuEnabled: true,
+    pjokScheduleMenuEnabled: true,
   };
 
   const rawStudents: Array<
@@ -1126,6 +1147,16 @@ export function getTkjRecords(db: DatabaseState): TkjAssessmentRecord[] {
   return list.map((rec) =>
     recomputeTkjRecordScores(rec, stuMap.get(rec.studentId)?.gender ?? 'L', cfg)
   );
+}
+
+export function getPjokSchedules(db: DatabaseState): PjokScheduleEntry[] {
+  if (!Array.isArray(db.pjokSchedules)) {
+    return createDefaultPjokSchedules(
+      db.settings?.teacherName || 'Galih Cipta Setia, S.Pd.',
+      extractActiveClasses(db.students ?? [])
+    );
+  }
+  return normalizePjokScheduleList(db.pjokSchedules);
 }
 
 export async function dispatchWhatsappGateway(

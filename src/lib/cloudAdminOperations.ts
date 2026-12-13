@@ -14,11 +14,22 @@ import type {
   MaterialCode,
   MaterialDefinition,
   NotificationRecord,
+  PjokScheduleDay,
+  PjokScheduleEntry,
   SchoolSettings,
   StudentRecord,
   TkjAssessmentRecord,
   TkjConfig,
 } from '../types.ts';
+import {
+  createDefaultPjokSchedules,
+  getScheduleEntryMatchKey,
+  normalizePjokScheduleDay,
+  normalizePjokScheduleList,
+  normalizeScheduleTime,
+  saveLocalPublicSchedule,
+  sortPjokScheduleEntries,
+} from '../utils/pjokSchedule.ts';
 import {
   buildTkjRecordId,
   hasAnyTkjMeasurement,
@@ -1729,6 +1740,10 @@ export function applySaveSettingsCloudLocal(
       nextSettings.futsalMenuEnabled !== undefined
         ? Boolean(nextSettings.futsalMenuEnabled)
         : payload.settings.futsalMenuEnabled ?? true,
+    pjokScheduleMenuEnabled:
+      nextSettings.pjokScheduleMenuEnabled !== undefined
+        ? Boolean(nextSettings.pjokScheduleMenuEnabled)
+        : payload.settings.pjokScheduleMenuEnabled ?? true,
     socialLinks: {
       ...payload.settings.socialLinks,
       ...(nextSettings.socialLinks || {}),
@@ -3087,6 +3102,209 @@ export function applyDeleteTkjRecordCloudLocal(
   };
 }
 
+export function applySetPjokScheduleVisibilityCloudLocal(
+  payload: AdminDashboardPayload,
+  pjokScheduleMenuEnabled: boolean
+): AdminDashboardPayload {
+  const nextEnabled = Boolean(pjokScheduleMenuEnabled);
+  const currentEntries = normalizePjokScheduleList(
+    payload.pjokSchedules ??
+      createDefaultPjokSchedules(
+        payload.settings.teacherName,
+        payload.availableClasses
+      )
+  );
+  saveLocalPublicSchedule({
+    entries: currentEntries,
+    publicEnabled: nextEnabled,
+    updatedAt: new Date().toISOString(),
+  });
+  return {
+    ...payload,
+    settings: {
+      ...payload.settings,
+      pjokScheduleMenuEnabled: nextEnabled,
+    },
+    pjokSchedules: currentEntries,
+  };
+}
 
+export function applySavePjokScheduleEntryCloudLocal(
+  payload: AdminDashboardPayload,
+  input: Partial<PjokScheduleEntry> & {
+    className: string;
+    day: PjokScheduleDay;
+    startTime: string;
+    endTime: string;
+  }
+):
+  | {
+      ok: true;
+      entry: PjokScheduleEntry;
+      entries: PjokScheduleEntry[];
+      nextPayload: AdminDashboardPayload;
+    }
+  | { ok: false; error: string } {
+  const cleanClass = String(input.className ?? '').trim().slice(0, 32);
+  const cleanDay = normalizePjokScheduleDay(input.day);
+  if (!cleanClass) {
+    return { ok: false, error: 'Kelas wajib diisi.' };
+  }
+  if (!cleanDay) {
+    return { ok: false, error: 'Hari pelajaran wajib dipilih.' };
+  }
 
+  const startTime = normalizeScheduleTime(input.startTime, '07:00');
+  const endTime = normalizeScheduleTime(input.endTime, '08:20');
+  const periodLabel = String(input.periodLabel ?? 'Jam ke-1–2').trim().slice(0, 48);
+  const materialTopic = String(input.materialTopic ?? '').trim().slice(0, 140);
+  const venue = String(input.venue ?? '').trim().slice(0, 80);
+  const teacherName = String(
+    input.teacherName ?? payload.settings.teacherName ?? ''
+  )
+    .trim()
+    .slice(0, 120);
+  const notes = String(input.notes ?? '').trim().slice(0, 240);
 
+  const existingList = normalizePjokScheduleList(
+    payload.pjokSchedules ??
+      createDefaultPjokSchedules(
+        payload.settings.teacherName,
+        payload.availableClasses
+      )
+  );
+  const targetId = String(input.id ?? '').trim();
+  const idx = targetId ? existingList.findIndex((e) => e.id === targetId) : -1;
+  const nowIso = new Date().toISOString();
+
+  const savedEntry: PjokScheduleEntry = {
+    id:
+      idx >= 0
+        ? existingList[idx].id
+        : targetId ||
+          `sch-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    className: cleanClass,
+    day: cleanDay,
+    periodLabel: periodLabel || 'Jam ke-1–2',
+    startTime,
+    endTime,
+    ...(materialTopic ? { materialTopic } : {}),
+    ...(venue ? { venue } : {}),
+    ...(teacherName ? { teacherName } : {}),
+    ...(notes ? { notes } : {}),
+    updatedAt: nowIso,
+  };
+
+  const nextList = sortPjokScheduleEntries(
+    idx >= 0
+      ? existingList.map((item, i) => (i === idx ? savedEntry : item))
+      : [...existingList, savedEntry]
+  );
+
+  saveLocalPublicSchedule({
+    entries: nextList,
+    publicEnabled: payload.settings.pjokScheduleMenuEnabled !== false,
+    updatedAt: nowIso,
+  });
+
+  return {
+    ok: true,
+    entry: savedEntry,
+    entries: nextList,
+    nextPayload: {
+      ...payload,
+      pjokSchedules: nextList,
+    },
+  };
+}
+
+export function applyDeletePjokScheduleEntryCloudLocal(
+  payload: AdminDashboardPayload,
+  entryId: string
+):
+  | {
+      ok: true;
+      entries: PjokScheduleEntry[];
+      nextPayload: AdminDashboardPayload;
+    }
+  | { ok: false; error: string } {
+  const existingList = normalizePjokScheduleList(payload.pjokSchedules ?? []);
+  const nextList = existingList.filter((e) => e.id !== entryId);
+  if (nextList.length === existingList.length) {
+    return { ok: false, error: 'Jadwal pelajaran tidak ditemukan.' };
+  }
+  saveLocalPublicSchedule({
+    entries: nextList,
+    publicEnabled: payload.settings.pjokScheduleMenuEnabled !== false,
+    updatedAt: new Date().toISOString(),
+  });
+  return {
+    ok: true,
+    entries: nextList,
+    nextPayload: {
+      ...payload,
+      pjokSchedules: nextList,
+    },
+  };
+}
+
+export function applyImportPjokSchedulesCloudLocal(
+  payload: AdminDashboardPayload,
+  incomingEntries: PjokScheduleEntry[],
+  mode: 'merge' | 'replace' = 'merge'
+): {
+  ok: true;
+  createdCount: number;
+  updatedCount: number;
+  entries: PjokScheduleEntry[];
+  nextPayload: AdminDashboardPayload;
+} {
+  const normalizedIncoming = normalizePjokScheduleList(incomingEntries);
+  let createdCount = 0;
+  let updatedCount = 0;
+  let nextList: PjokScheduleEntry[];
+
+  if (mode === 'replace') {
+    createdCount = normalizedIncoming.length;
+    nextList = normalizedIncoming;
+  } else {
+    const existingList = normalizePjokScheduleList(payload.pjokSchedules ?? []);
+    const byKey = new Map<string, PjokScheduleEntry>();
+    existingList.forEach((item) => {
+      byKey.set(getScheduleEntryMatchKey(item), item);
+    });
+    normalizedIncoming.forEach((item) => {
+      const key = getScheduleEntryMatchKey(item);
+      const prev = byKey.get(key);
+      if (prev) {
+        byKey.set(key, {
+          ...item,
+          id: prev.id,
+          updatedAt: new Date().toISOString(),
+        });
+        updatedCount += 1;
+      } else {
+        byKey.set(key, item);
+        createdCount += 1;
+      }
+    });
+    nextList = sortPjokScheduleEntries(Array.from(byKey.values()));
+  }
+
+  saveLocalPublicSchedule({
+    entries: nextList,
+    publicEnabled: payload.settings.pjokScheduleMenuEnabled !== false,
+    updatedAt: new Date().toISOString(),
+  });
+
+  return {
+    ok: true,
+    createdCount,
+    updatedCount,
+    entries: nextList,
+    nextPayload: {
+      ...payload,
+      pjokSchedules: nextList,
+    },
+  };
+}
