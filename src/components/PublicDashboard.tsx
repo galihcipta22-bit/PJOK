@@ -28,6 +28,7 @@ import {
 import type { PjokScheduleEntry, PublicOverviewResponse } from '../types.ts';
 import {
   formatKkmSummaryLabel,
+  resolveActiveMaterialsForSemester,
   resolveEffectiveKkm,
 } from '../utils/athleteAnalytics.ts';
 import { useResolvedMediaUrl } from './CloudImage.tsx';
@@ -120,6 +121,11 @@ export function PublicDashboard({
       ? activeClassComparison.map((c) => c.className)
       : availableClasses;
 
+  const activeSemMaterials = resolveActiveMaterialsForSemester(
+    data.availableMaterials,
+    data.semesterMaterials,
+    selectedSemester
+  );
   const kkmSummaryLabel = formatKkmSummaryLabel({
     classFilter: selectedClass,
     semester: selectedSemester,
@@ -128,7 +134,7 @@ export function PublicDashboard({
   });
   const effectiveTopMaterial =
     topMaterialFilter === 'ALL' ||
-    data.availableMaterials.some((m) => m.code === topMaterialFilter)
+    activeSemMaterials.some((m) => m.code === topMaterialFilter)
       ? topMaterialFilter
       : 'ALL';
   const top5List = top5ByMaterial?.[effectiveTopMaterial] ?? [];
@@ -244,7 +250,7 @@ export function PublicDashboard({
               Evaluasi Terpadu Praktik, Pengetahuan & Kedisiplinan
             </p>
             <p className="mt-1 text-xs text-slate-300">
-              Mencakup {data.availableMaterials.length} materi inti PJOK ·{' '}
+              Mencakup {activeSemMaterials.length} materi inti PJOK ·{' '}
               {kkmSummaryLabel}.
             </p>
           </div>
@@ -689,7 +695,7 @@ export function PublicDashboard({
             className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 focus:border-emerald-600 focus:outline-none"
           >
             <option value="ALL">Semua Materi Inti</option>
-            {data.availableMaterials.map((mat) => (
+            {activeSemMaterials.map((mat) => (
               <option key={mat.code} value={mat.code}>
                 {mat.name}
               </option>
@@ -778,7 +784,7 @@ export function PublicDashboard({
                           <div className="text-[10px] font-normal text-slate-400 truncate max-w-[180px]">
                             {effectiveTopMaterial === 'ALL'
                               ? `Unggul: ${item.bestMaterialName}`
-                              : data.availableMaterials.find(
+                              : activeSemMaterials.find(
                                   (m) => m.code === effectiveTopMaterial
                                 )?.name}
                           </div>

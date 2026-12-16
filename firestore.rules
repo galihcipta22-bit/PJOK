@@ -79,7 +79,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'id', 'schoolName', 'teacherName', 'teacherNip', 'schoolAddress',
           'activeSemester', 'logoUrl', 'heroImageUrl', 'whatsappGatewayUrl', 'whatsappGatewayToken',
-          'socialLinks', 'materials', 'semesters', 'semesterKkm', 'classKkm', 'lmsMenuEnabled', 'futsalMenuEnabled', 'pjokScheduleMenuEnabled',
+          'socialLinks', 'materials', 'semesters', 'semesterKkm', 'classKkm', 'semesterMaterials', 'lmsMenuEnabled', 'futsalMenuEnabled', 'pjokScheduleMenuEnabled',
           'ownerUid', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.id) &&
@@ -97,6 +97,7 @@ service cloud.firestore {
         (!('semesters' in data) || (data.semesters is list && data.semesters.size() <= 30 && (data.semesters.size() == 0 || data.semesters[0] is string))) &&
         (!('semesterKkm' in data) || data.semesterKkm is map) &&
         (!('classKkm' in data) || data.classKkm is map) &&
+        (!('semesterMaterials' in data) || (data.semesterMaterials is map && data.semesterMaterials.size() <= 30)) &&
         (!('lmsMenuEnabled' in data) || data.lmsMenuEnabled is bool) &&
         (!('futsalMenuEnabled' in data) || data.futsalMenuEnabled is bool) &&
         (!('pjokScheduleMenuEnabled' in data) || data.pjokScheduleMenuEnabled is bool) &&
@@ -371,7 +372,7 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly([
           'schoolName', 'teacherName', 'teacherNip', 'schoolAddress',
           'activeSemester', 'logoUrl', 'heroImageUrl', 'whatsappGatewayUrl', 'whatsappGatewayToken',
-          'socialLinks', 'materials', 'semesters', 'semesterKkm', 'classKkm',
+          'socialLinks', 'materials', 'semesters', 'semesterKkm', 'classKkm', 'semesterMaterials',
           'lmsMenuEnabled', 'futsalMenuEnabled', 'pjokScheduleMenuEnabled', 'updatedAt'
         ]);
       allow delete: if isValidId(configId) && isAdmin();
@@ -895,6 +896,61 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly(['entries', 'publicEnabled', 'updatedAt']);
       allow delete: if isValidId(docId) && isAdmin();
+    }
+
+    function isValidPjokAgendaDoc(data) {
+      return data.keys().hasAll([
+          'id', 'date', 'semester', 'className', 'materialTaught',
+          'presentCount', 'teachingNotes', 'ownerUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'date', 'semester', 'className', 'scheduleId', 'scheduleSlotLabel',
+          'materialTaught', 'presentCount', 'totalStudentsCount', 'attendanceSummaryText',
+          'teachingNotes', 'teacherName', 'clientUpdatedAt',
+          'ownerUid', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.date is string && data.date.size() == 10 && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+        data.semester is string && data.semester.size() >= 1 && data.semester.size() <= 64 &&
+        data.className is string && data.className.size() >= 1 && data.className.size() <= 32 &&
+        isOptionalString(data, 'scheduleId', 96) &&
+        isOptionalString(data, 'scheduleSlotLabel', 100) &&
+        data.materialTaught is string && data.materialTaught.size() >= 1 && data.materialTaught.size() <= 200 &&
+        data.presentCount is number && data.presentCount >= 0 && data.presentCount <= 500 &&
+        (!('totalStudentsCount' in data) || (data.totalStudentsCount is number && data.totalStudentsCount >= 0 && data.totalStudentsCount <= 500)) &&
+        isOptionalString(data, 'attendanceSummaryText', 120) &&
+        data.teachingNotes is string && data.teachingNotes.size() <= 600 &&
+        isOptionalString(data, 'teacherName', 120) &&
+        isOptionalString(data, 'clientUpdatedAt', 64) &&
+        isValidId(data.ownerUid) &&
+        data.ownerUid == request.auth.uid &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // Collection 20: /pjok_agendas/{agendaId} (Admin-only PJOK teaching agenda records)
+    match /pjok_agendas/{agendaId} {
+      allow get: if isValidId(agendaId) && isAdmin();
+      allow list: if isAdmin() && resource.data.ownerUid == request.auth.uid;
+      allow create: if isValidId(agendaId) &&
+        isAdmin() &&
+        isValidPjokAgendaDoc(incoming()) &&
+        incoming().id == agendaId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(agendaId) &&
+        isAdmin() &&
+        isValidPjokAgendaDoc(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'date', 'semester', 'className', 'scheduleId', 'scheduleSlotLabel',
+          'materialTaught', 'presentCount', 'totalStudentsCount', 'attendanceSummaryText',
+          'teachingNotes', 'teacherName', 'clientUpdatedAt', 'updatedAt'
+        ]);
+      allow delete: if isValidId(agendaId) && isAdmin();
     }
   }
 }

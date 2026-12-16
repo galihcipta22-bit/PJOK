@@ -1,7 +1,10 @@
 import type {
+  AttendanceRecord,
+  PjokAgendaEntry,
   PjokScheduleDay,
   PjokScheduleEntry,
   PublicSchedulePayload,
+  StudentRecord,
 } from '../types.ts';
 import { DEFAULT_CLASSES } from './athleteAnalytics.ts';
 
@@ -418,6 +421,318 @@ export function saveLocalPublicSchedule(payload: PublicSchedulePayload): void {
         publicEnabled: payload.publicEnabled !== false,
         updatedAt: payload.updatedAt ?? new Date().toISOString(),
       })
+    );
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+const LOCAL_ADMIN_AGENDAS_KEY = 'pjok_admin_agendas_cache_v1';
+
+const WEEKDAY_NAMES_ID = [
+  'Minggu',
+  'Senin',
+  'Selasa',
+  'Rabu',
+  'Kamis',
+  'Jumat',
+  'Sabtu',
+] as const;
+
+export function getIndonesianDayFromDate(
+  dateStr: string
+): PjokScheduleDay | 'Minggu' | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateStr ?? '').trim());
+  if (!m) return null;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const utcDate = new Date(Date.UTC(year, month - 1, day));
+  const weekdayIdx = utcDate.getUTCDay();
+  return WEEKDAY_NAMES_ID[weekdayIdx] ?? null;
+}
+
+export function formatIndonesianDateLabel(dateStr: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateStr ?? '').trim());
+  if (!m) return dateStr || '-';
+  const utcDate = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  const dayName = WEEKDAY_NAMES_ID[utcDate.getUTCDay()] ?? '';
+  const months = [
+    'Jan',
+    'Feb',
+    'Mar',
+    'Apr',
+    'Mei',
+    'Jun',
+    'Jul',
+    'Agt',
+    'Sep',
+    'Okt',
+    'Nov',
+    'Des',
+  ];
+  const monthLabel = months[Number(m[2]) - 1] ?? m[2];
+  return `${dayName}, ${Number(m[3])} ${monthLabel} ${m[1]}`;
+}
+
+export function formatIndonesianMonthLabel(monthKey: string): string {
+  const m = /^(\d{4})-(\d{2})$/.exec(String(monthKey ?? '').trim());
+  if (!m) return monthKey || '-';
+  const months = [
+    'Januari',
+    'Februari',
+    'Maret',
+    'April',
+    'Mei',
+    'Juni',
+    'Juli',
+    'Agustus',
+    'September',
+    'Oktober',
+    'November',
+    'Desember',
+  ];
+  return `${months[Number(m[2]) - 1] ?? m[2]} ${m[1]}`;
+}
+
+export function sanitizeAgendaDate(raw: unknown, fallback?: string): string {
+  const str = String(raw ?? '').trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(str)) return str;
+  if (fallback && /^\d{4}-\d{2}-\d{2}$/.test(fallback)) return fallback;
+  return new Date().toISOString().slice(0, 10);
+}
+
+export function sanitizeAgendaEntryId(raw: unknown, index = 0): string {
+  const base = String(raw ?? '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 96);
+  return base || `agd-${Date.now()}-${index}`;
+}
+
+export function normalizePjokAgendaEntry(
+  raw: Partial<PjokAgendaEntry> | null | undefined,
+  index = 0
+): PjokAgendaEntry | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const className = String(raw.className ?? '')
+    .trim()
+    .slice(0, 32);
+  if (!className) return null;
+  const date = sanitizeAgendaDate(raw.date);
+  const semester = String(raw.semester ?? 'Ganjil 2026/2027')
+    .trim()
+    .slice(0, 64);
+  const materialTaught = String(raw.materialTaught ?? '')
+    .trim()
+    .slice(0, 200);
+  if (!materialTaught) return null;
+
+  const rawPresent = Number(raw.presentCount);
+  const presentCount =
+    Number.isFinite(rawPresent) && rawPresent >= 0
+      ? Math.min(500, Math.round(rawPresent))
+      : 0;
+
+  const rawTotal = Number(raw.totalStudentsCount);
+  const totalStudentsCount =
+    Number.isFinite(rawTotal) && rawTotal >= 0
+      ? Math.min(500, Math.round(rawTotal))
+      : undefined;
+
+  const scheduleId = String(raw.scheduleId ?? '')
+    .trim()
+    .slice(0, 96);
+  const scheduleSlotLabel = String(raw.scheduleSlotLabel ?? '')
+    .trim()
+    .slice(0, 100);
+  const attendanceSummaryText = String(raw.attendanceSummaryText ?? '')
+    .trim()
+    .slice(0, 120);
+  const teachingNotes = String(raw.teachingNotes ?? '')
+    .trim()
+    .slice(0, 600);
+  const teacherName = String(raw.teacherName ?? '')
+    .trim()
+    .slice(0, 120);
+
+  return {
+    id: sanitizeAgendaEntryId(raw.id, index),
+    date,
+    semester: semester || 'Ganjil 2026/2027',
+    className,
+    ...(scheduleId ? { scheduleId } : {}),
+    ...(scheduleSlotLabel ? { scheduleSlotLabel } : {}),
+    materialTaught,
+    presentCount,
+    ...(totalStudentsCount !== undefined ? { totalStudentsCount } : {}),
+    ...(attendanceSummaryText ? { attendanceSummaryText } : {}),
+    teachingNotes,
+    ...(teacherName ? { teacherName } : {}),
+    updatedAt:
+      typeof raw.updatedAt === 'string' && raw.updatedAt.trim()
+        ? raw.updatedAt.trim().slice(0, 64)
+        : new Date().toISOString(),
+  };
+}
+
+export function sortPjokAgendaEntries(
+  entries: PjokAgendaEntry[]
+): PjokAgendaEntry[] {
+  return [...entries].sort((a, b) => {
+    const dateDiff = b.date.localeCompare(a.date);
+    if (dateDiff !== 0) return dateDiff;
+    const classDiff = compareClassNames(a.className, b.className);
+    if (classDiff !== 0) return classDiff;
+    return (b.updatedAt ?? '').localeCompare(a.updatedAt ?? '');
+  });
+}
+
+export function normalizePjokAgendaList(
+  entries?: Array<Partial<PjokAgendaEntry>> | null
+): PjokAgendaEntry[] {
+  if (!Array.isArray(entries)) return [];
+  const seenIds = new Set<string>();
+  const normalized: PjokAgendaEntry[] = [];
+  entries.forEach((raw, idx) => {
+    const item = normalizePjokAgendaEntry(raw, idx);
+    if (!item) return;
+    let uniqueId = item.id;
+    let suffix = 1;
+    while (seenIds.has(uniqueId)) {
+      uniqueId = `${item.id.slice(0, 80)}-${suffix++}`;
+    }
+    seenIds.add(uniqueId);
+    normalized.push({ ...item, id: uniqueId });
+  });
+  return sortPjokAgendaEntries(normalized);
+}
+
+export interface ClassDateAttendanceStats {
+  totalStudents: number;
+  recordedCount: number;
+  presentCount: number;
+  hadirCount: number;
+  terlambatCount: number;
+  izinCount: number;
+  sakitCount: number;
+  alpaCount: number;
+  summaryText: string;
+}
+
+export function computeClassAttendanceForDate(
+  className: string,
+  date: string,
+  students: StudentRecord[],
+  attendance: AttendanceRecord[]
+): ClassDateAttendanceStats {
+  const cleanClass = className.trim();
+  const cleanDate = sanitizeAgendaDate(date);
+  const classStudents = students.filter(
+    (s) => s.className.trim() === cleanClass
+  );
+  const studentIdSet = new Set(classStudents.map((s) => s.id));
+  const statusByStudent = new Map<string, AttendanceRecord['status']>();
+
+  attendance.forEach((rec) => {
+    if (rec.date !== cleanDate || !studentIdSet.has(rec.studentId)) return;
+    const existing = statusByStudent.get(rec.studentId);
+    // Prioritize Hadir/Terlambat if multiple scans occurred same day
+    if (!existing || rec.status === 'Hadir' || rec.status === 'Terlambat') {
+      statusByStudent.set(rec.studentId, rec.status);
+    }
+  });
+
+  let hadirCount = 0;
+  let terlambatCount = 0;
+  let izinCount = 0;
+  let sakitCount = 0;
+  let alpaCount = 0;
+
+  statusByStudent.forEach((status) => {
+    if (status === 'Hadir') hadirCount += 1;
+    else if (status === 'Terlambat') terlambatCount += 1;
+    else if (status === 'Izin') izinCount += 1;
+    else if (status === 'Sakit') sakitCount += 1;
+    else if (status === 'Alpa') alpaCount += 1;
+  });
+
+  const presentCount = hadirCount + terlambatCount;
+  const recordedCount = statusByStudent.size;
+  const totalStudents = classStudents.length;
+
+  const parts: string[] = [];
+  if (recordedCount === 0) {
+    parts.push(
+      totalStudents > 0
+        ? `Belum ada scan absen (${totalStudents} siswa di kelas)`
+        : 'Belum ada data absen'
+    );
+  } else {
+    parts.push(`${presentCount}/${totalStudents || recordedCount} Hadir`);
+    if (terlambatCount > 0) parts.push(`${terlambatCount} Terlambat`);
+    if (izinCount > 0) parts.push(`${izinCount} Izin`);
+    if (sakitCount > 0) parts.push(`${sakitCount} Sakit`);
+    if (alpaCount > 0) parts.push(`${alpaCount} Alpa`);
+  }
+
+  return {
+    totalStudents,
+    recordedCount,
+    presentCount,
+    hadirCount,
+    terlambatCount,
+    izinCount,
+    sakitCount,
+    alpaCount,
+    summaryText: parts.join(' · '),
+  };
+}
+
+export function findMatchingScheduleSlots(
+  schedules: PjokScheduleEntry[],
+  className: string,
+  dateStr: string
+): {
+  dayName: PjokScheduleDay | 'Minggu' | null;
+  exactDaySlots: PjokScheduleEntry[];
+  classSlots: PjokScheduleEntry[];
+} {
+  const dayName = getIndonesianDayFromDate(dateStr);
+  const classSlots = sortPjokScheduleEntries(
+    schedules.filter((s) => s.className.trim() === className.trim())
+  );
+  const exactDaySlots =
+    dayName && dayName !== 'Minggu'
+      ? classSlots.filter((s) => s.day === dayName)
+      : [];
+  return { dayName, exactDaySlots, classSlots };
+}
+
+export function formatScheduleSlotShort(slot: PjokScheduleEntry): string {
+  return `${slot.day} · ${slot.periodLabel} (${slot.startTime}–${slot.endTime})`;
+}
+
+export function readLocalAdminAgendas(): PjokAgendaEntry[] {
+  try {
+    const raw = localStorage.getItem(LOCAL_ADMIN_AGENDAS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed)
+      ? normalizePjokAgendaList(parsed as Partial<PjokAgendaEntry>[])
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveLocalAdminAgendas(entries: PjokAgendaEntry[]): void {
+  try {
+    localStorage.setItem(
+      LOCAL_ADMIN_AGENDAS_KEY,
+      JSON.stringify(normalizePjokAgendaList(entries))
     );
   } catch {
     // ignore storage quota errors

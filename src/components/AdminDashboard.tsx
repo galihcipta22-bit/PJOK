@@ -66,6 +66,7 @@ import {
   applyDeleteFutsalRegistrationCloudLocal,
   applyDeleteLmsModuleCloudLocal,
   applyDeleteMaterialCloudLocal,
+  applyDeletePjokAgendaEntryCloudLocal,
   applyDeletePjokScheduleEntryCloudLocal,
   applyDeleteSemesterCloudLocal,
   applyDeleteStudentCloudLocal,
@@ -87,8 +88,10 @@ import {
   applySaveFutsalRegistrationCloudLocal,
   applySaveLmsModuleCloudLocal,
   applySaveMaterialCloudLocal,
+  applySavePjokAgendaEntryCloudLocal,
   applySavePjokScheduleEntryCloudLocal,
   applySaveSemesterCloudLocal,
+  applySaveSemesterMaterialsCloudLocal,
   applySaveSettingsCloudLocal,
   applySaveStudentCloudLocal,
   applySaveTkjConfigCloudLocal,
@@ -133,6 +136,7 @@ import type {
   LmsModuleProgress,
   MaterialCode,
   NotificationRecord,
+  PjokAgendaEntry,
   PjokScheduleDay,
   PjokScheduleEntry,
   SchoolSettings,
@@ -143,6 +147,7 @@ import type {
 } from '../types.ts';
 import {
   createDefaultPjokSchedules,
+  normalizePjokAgendaList,
   normalizePjokScheduleList,
 } from '../utils/pjokSchedule.ts';
 import {
@@ -193,7 +198,9 @@ import {
   extractActiveClasses,
   formatKkmSummaryLabel,
   normalizeClassKkmMap,
+  resolveActiveMaterialsForSemester,
   resolveEffectiveKkm,
+  resolveMaterialCodeAlias,
 } from '../utils/athleteAnalytics.ts';
 import {
   buildAutoGradeDescription,
@@ -247,6 +254,7 @@ export type AdminRefreshScope =
   | 'lms_progress'
   | 'futsal'
   | 'schedule'
+  | 'agendas'
   | 'tkj'
   | 'pull'
   | 'sync';
@@ -270,6 +278,7 @@ interface AdminDashboardProps {
       | 'lms_progress_overwrite'
       | 'futsal'
       | 'schedule'
+      | 'agendas'
       | 'tkj_config'
       | 'tkj_records'
       | 'full',
@@ -277,6 +286,8 @@ interface AdminDashboardProps {
     extraMeta?: {
       affectedTkjRecordIds?: string[];
       deletedTkjRecordIds?: string[];
+      affectedAgendaIds?: string[];
+      deletedAgendaIds?: string[];
     }
   ) => Promise<{ cloudSynced: boolean; warning?: string }>;
   onLmsProgressSync?: (
@@ -434,6 +445,7 @@ export function AdminDashboard({
     semesterKkm,
     classKkm: rawClassKkm,
     availableMaterials,
+    semesterMaterials,
     examSettings: rawExamSettings,
     examQuestions: rawExamQuestions,
     lmsModules: rawLmsModules,
@@ -901,6 +913,11 @@ export function AdminDashboard({
     setActive: false,
   });
   const [savingSemester, setSavingSemester] = useState(false);
+  const [curriculumMaterialSemester, setCurriculumMaterialSemester] =
+    useState<string>(
+      settings.activeSemester || availableSemesters[0] || 'Ganjil 2026/2027'
+    );
+  const [savingSemesterMaterials, setSavingSemesterMaterials] = useState(false);
 
   const [draftClassKkm, setDraftClassKkm] = useState<{
     '7': string;
@@ -1050,17 +1067,22 @@ export function AdminDashboard({
   const [savingTkjRecords, setSavingTkjRecords] = useState(false);
   const [savingTkjConfig, setSavingTkjConfig] = useState(false);
 
-  // Jadwal PJOK State
+  // Jadwal PJOK & Agenda Pembelajaran State
   const [savingSchedule, setSavingSchedule] = useState(false);
   const [savingScheduleVisibility, setSavingScheduleVisibility] =
     useState(false);
   const [refreshingSchedule, setRefreshingSchedule] = useState(false);
+  const [savingAgenda, setSavingAgenda] = useState(false);
   const pjokSchedules = useMemo(() => {
     if (Array.isArray(payload.pjokSchedules)) {
       return normalizePjokScheduleList(payload.pjokSchedules);
     }
     return createDefaultPjokSchedules(settings.teacherName, activeClasses);
   }, [payload.pjokSchedules, settings.teacherName, activeClasses]);
+  const pjokAgendas = useMemo(
+    () => normalizePjokAgendaList(payload.pjokAgendas ?? []),
+    [payload.pjokAgendas]
+  );
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -1355,31 +1377,83 @@ export function AdminDashboard({
     }
   }
 
+  const semesterActiveMaterials = useMemo(
+    () =>
+      resolveActiveMaterialsForSemester(
+        availableMaterials,
+        semesterMaterials,
+        semesterFilter
+      ),
+    [availableMaterials, semesterMaterials, semesterFilter]
+  );
+
+  const semesterActiveCodeSet = useMemo(
+    () => new Set(semesterActiveMaterials.map((m) => m.code)),
+    [semesterActiveMaterials]
+  );
+
+  const semesterActiveCanonicalSet = useMemo(
+    () =>
+      new Set(
+        semesterActiveMaterials.map((m) => resolveMaterialCodeAlias(m.code))
+      ),
+    [semesterActiveMaterials]
+  );
+
+  const curriculumActiveMaterials = useMemo(
+    () =>
+      resolveActiveMaterialsForSemester(
+        availableMaterials,
+        semesterMaterials,
+        curriculumMaterialSemester
+      ),
+    [availableMaterials, semesterMaterials, curriculumMaterialSemester]
+  );
+
+  const curriculumActiveCodeSet = useMemo(
+    () => new Set(curriculumActiveMaterials.map((m) => m.code)),
+    [curriculumActiveMaterials]
+  );
+
   useEffect(() => {
     if (
-      availableMaterials.length > 0 &&
-      !availableMaterials.some((m) => m.code === gradeMaterial)
+      semesterActiveMaterials.length > 0 &&
+      !semesterActiveMaterials.some((m) => m.code === gradeMaterial)
     ) {
-      setGradeMaterial(availableMaterials[0].code);
+      setGradeMaterial(semesterActiveMaterials[0].code);
     }
     if (
-      availableMaterials.length > 0 &&
+      semesterActiveMaterials.length > 0 &&
       gradeListMaterialFilter !== 'ALL' &&
-      !availableMaterials.some((m) => m.code === gradeListMaterialFilter)
+      !semesterActiveMaterials.some((m) => m.code === gradeListMaterialFilter)
     ) {
-      setGradeListMaterialFilter(availableMaterials[0].code);
+      setGradeListMaterialFilter(semesterActiveMaterials[0].code);
     }
     if (
       exportMaterialFilter !== 'ALL' &&
-      !availableMaterials.some((m) => m.code === exportMaterialFilter)
+      !semesterActiveMaterials.some((m) => m.code === exportMaterialFilter)
     ) {
       setExportMaterialFilter('ALL');
     }
+    if (
+      topMaterialFilter !== 'ALL' &&
+      !semesterActiveMaterials.some((m) => m.code === topMaterialFilter)
+    ) {
+      setTopMaterialFilter('ALL');
+    }
+    if (
+      recapMaterialFilter !== 'ALL' &&
+      !semesterActiveMaterials.some((m) => m.code === recapMaterialFilter)
+    ) {
+      setRecapMaterialFilter('ALL');
+    }
   }, [
-    availableMaterials,
+    semesterActiveMaterials,
     gradeMaterial,
     gradeListMaterialFilter,
     exportMaterialFilter,
+    topMaterialFilter,
+    recapMaterialFilter,
   ]);
 
   useEffect(() => {
@@ -1389,7 +1463,20 @@ export function AdminDashboard({
     ) {
       setSemesterFilter(settings.activeSemester || availableSemesters[0]);
     }
-  }, [availableSemesters, semesterFilter, settings.activeSemester]);
+    if (
+      availableSemesters.length > 0 &&
+      !availableSemesters.includes(curriculumMaterialSemester)
+    ) {
+      setCurriculumMaterialSemester(
+        settings.activeSemester || availableSemesters[0]
+      );
+    }
+  }, [
+    availableSemesters,
+    semesterFilter,
+    curriculumMaterialSemester,
+    settings.activeSemester,
+  ]);
 
   // Keep all dependent selections & previews synchronized after any student edit/add/import
   useEffect(() => {
@@ -1414,16 +1501,28 @@ export function AdminDashboard({
     if (!previewStudent) return null;
     const sGrades = grades.filter((g) => g.studentId === previewStudent.id);
     const sAtt = attendance.filter((a) => a.studentId === previewStudent.id);
+    const previewActiveMaterials = resolveActiveMaterialsForSemester(
+      availableMaterials,
+      semesterMaterials,
+      previewSemester
+    );
     const futStats = computeFutStats(
       previewStudent,
       sGrades,
       sAtt,
       previewSemester,
-      availableMaterials,
+      previewActiveMaterials,
       tkjRecords,
       tkjConfig
     );
-    const semGrades = sGrades.filter((g) => g.semester === previewSemester);
+    const previewCanonicalSet = new Set(
+      previewActiveMaterials.map((m) => resolveMaterialCodeAlias(m.code))
+    );
+    const semGrades = sGrades.filter(
+      (g) =>
+        g.semester === previewSemester &&
+        previewCanonicalSet.has(resolveMaterialCodeAlias(g.materialCode))
+    );
     const talent = analyzeTalent(previewStudent, semGrades, sAtt, futStats);
     return { futStats, talent };
   }, [
@@ -1432,9 +1531,20 @@ export function AdminDashboard({
     attendance,
     previewSemester,
     availableMaterials,
+    semesterMaterials,
     tkjRecords,
     tkjConfig,
   ]);
+
+  const detailActiveMaterials = useMemo(
+    () =>
+      resolveActiveMaterialsForSemester(
+        availableMaterials,
+        semesterMaterials,
+        detailSemester
+      ),
+    [availableMaterials, semesterMaterials, detailSemester]
+  );
 
   const detailFutData = useMemo(() => {
     if (!detailStudent) return null;
@@ -1445,11 +1555,18 @@ export function AdminDashboard({
       sGrades,
       sAtt,
       detailSemester,
-      availableMaterials,
+      detailActiveMaterials,
       tkjRecords,
       tkjConfig
     );
-    const semGrades = sGrades.filter((g) => g.semester === detailSemester);
+    const detailCanonicalSet = new Set(
+      detailActiveMaterials.map((m) => resolveMaterialCodeAlias(m.code))
+    );
+    const semGrades = sGrades.filter(
+      (g) =>
+        g.semester === detailSemester &&
+        detailCanonicalSet.has(resolveMaterialCodeAlias(g.materialCode))
+    );
     const talent = analyzeTalent(detailStudent, semGrades, sAtt, futStats);
     return { futStats, talent };
   }, [
@@ -1457,20 +1574,27 @@ export function AdminDashboard({
     grades,
     attendance,
     detailSemester,
-    availableMaterials,
+    detailActiveMaterials,
     tkjRecords,
     tkjConfig,
   ]);
 
   const detailMaterialList = useMemo(() => {
-    if (!detailStudent) return availableMaterials;
-    const base = [...availableMaterials];
+    if (!detailStudent) return detailActiveMaterials;
+    const base = [...detailActiveMaterials];
     const seen = new Set(base.map((m) => m.code.trim().toUpperCase()));
+    const catalogCanonicalSet = new Set(
+      availableMaterials.map((m) => resolveMaterialCodeAlias(m.code))
+    );
     grades.forEach((g) => {
       if (g.studentId !== detailStudent.id || g.semester !== detailSemester) {
         return;
       }
       const upper = g.materialCode.trim().toUpperCase();
+      const canonical = resolveMaterialCodeAlias(upper);
+      if (catalogCanonicalSet.has(canonical)) {
+        return;
+      }
       if (!seen.has(upper)) {
         seen.add(upper);
         base.push({
@@ -1480,7 +1604,13 @@ export function AdminDashboard({
       }
     });
     return base;
-  }, [detailStudent, detailSemester, availableMaterials, grades]);
+  }, [
+    detailStudent,
+    detailSemester,
+    detailActiveMaterials,
+    availableMaterials,
+    grades,
+  ]);
 
   const unifiedPengetahuanByStudentSem = useMemo(() => {
     const grouped = new Map<string, GradeRecord[]>();
@@ -1544,9 +1674,10 @@ export function AdminDashboard({
 
   const selectedGradeMaterialName = useMemo(
     () =>
+      semesterActiveMaterials.find((m) => m.code === gradeMaterial)?.name ||
       availableMaterials.find((m) => m.code === gradeMaterial)?.name ||
       gradeMaterial,
-    [availableMaterials, gradeMaterial]
+    [semesterActiveMaterials, availableMaterials, gradeMaterial]
   );
 
   const livePraktikDesc = useMemo(
@@ -1599,7 +1730,12 @@ export function AdminDashboard({
           (g) =>
             g.studentId === stu.id &&
             g.semester === semesterFilter &&
-            (topMaterialFilter === 'ALL' || g.materialCode === topMaterialFilter)
+            (topMaterialFilter === 'ALL'
+              ? semesterActiveCodeSet.has(g.materialCode) ||
+                semesterActiveCanonicalSet.has(
+                  resolveMaterialCodeAlias(g.materialCode)
+                )
+              : g.materialCode === topMaterialFilter)
         );
         const pVals = stuGrades
           .map((g) => g.praktikScore)
@@ -1663,14 +1799,22 @@ export function AdminDashboard({
           (b.avgPengetahuan ?? 0) - (a.avgPengetahuan ?? 0)
       )
       .slice(0, 5);
-  }, [scopedStudents, grades, semesterFilter, topMaterialFilter]);
+  }, [
+    scopedStudents,
+    grades,
+    semesterFilter,
+    topMaterialFilter,
+    semesterActiveCodeSet,
+    semesterActiveCanonicalSet,
+  ]);
 
   const selectedRecapMaterial = useMemo(
     () =>
       recapMaterialFilter === 'ALL'
         ? null
-        : availableMaterials.find((m) => m.code === recapMaterialFilter) ?? null,
-    [availableMaterials, recapMaterialFilter]
+        : semesterActiveMaterials.find((m) => m.code === recapMaterialFilter) ??
+          null,
+    [semesterActiveMaterials, recapMaterialFilter]
   );
 
   const effectiveRecapMaterialFilter = selectedRecapMaterial
@@ -1686,13 +1830,18 @@ export function AdminDashboard({
       else gradeLookup.set(g.studentId, [g]);
     });
 
-    const activeMaterialCodes = new Set(availableMaterials.map((m) => m.code));
+    const activeMaterialCodes = semesterActiveCodeSet;
+    const activeCanonicalSet = semesterActiveCanonicalSet;
     const isSingleMaterial = effectiveRecapMaterialFilter !== 'ALL';
 
     return scopedStudents.map((stu) => {
-      const stuGrades = gradeLookup.get(stu.id) ?? [];
+      const stuGrades = (gradeLookup.get(stu.id) ?? []).filter(
+        (g) =>
+          activeMaterialCodes.has(g.materialCode) ||
+          activeCanonicalSet.has(resolveMaterialCodeAlias(g.materialCode))
+      );
       const perMaterialPraktik: Record<string, number | null> = {};
-      availableMaterials.forEach((mat) => {
+      semesterActiveMaterials.forEach((mat) => {
         perMaterialPraktik[mat.code] = null;
       });
 
@@ -1701,6 +1850,15 @@ export function AdminDashboard({
       stuGrades.forEach((g) => {
         if (activeMaterialCodes.has(g.materialCode)) {
           perMaterialPraktik[g.materialCode] = g.praktikScore;
+        } else {
+          const matchedActive = semesterActiveMaterials.find(
+            (m) =>
+              resolveMaterialCodeAlias(m.code) ===
+              resolveMaterialCodeAlias(g.materialCode)
+          );
+          if (matchedActive && perMaterialPraktik[matchedActive.code] === null) {
+            perMaterialPraktik[matchedActive.code] = g.praktikScore;
+          }
         }
         if (
           isSingleMaterial &&
@@ -1799,7 +1957,9 @@ export function AdminDashboard({
     scopedStudents,
     grades,
     semesterFilter,
-    availableMaterials,
+    semesterActiveMaterials,
+    semesterActiveCodeSet,
+    semesterActiveCanonicalSet,
     effectiveRecapMaterialFilter,
     unifiedPengetahuanByStudentSem,
     semesterKkm,
@@ -1968,7 +2128,13 @@ export function AdminDashboard({
       const clsPengetahuans: number[] = [];
       clsStudents.forEach((stu) => {
         const stuGrades = grades.filter(
-          (g) => g.studentId === stu.id && g.semester === semesterFilter
+          (g) =>
+            g.studentId === stu.id &&
+            g.semester === semesterFilter &&
+            (semesterActiveCodeSet.has(g.materialCode) ||
+              semesterActiveCanonicalSet.has(
+                resolveMaterialCodeAlias(g.materialCode)
+              ))
         );
         const pVals = stuGrades
           .map((g) => g.praktikScore)
@@ -2002,13 +2168,26 @@ export function AdminDashboard({
           : 0,
       };
     });
-  }, [activeClasses, students, grades, semesterFilter]);
+  }, [
+    activeClasses,
+    students,
+    grades,
+    semesterFilter,
+    semesterActiveCodeSet,
+    semesterActiveCanonicalSet,
+  ]);
 
   const summaryStats = useMemo(() => {
     const composites: number[] = [];
     scopedStudents.forEach((stu) => {
       const stuGrades = grades.filter(
-        (g) => g.studentId === stu.id && g.semester === semesterFilter
+        (g) =>
+          g.studentId === stu.id &&
+          g.semester === semesterFilter &&
+          (semesterActiveCodeSet.has(g.materialCode) ||
+            semesterActiveCanonicalSet.has(
+              resolveMaterialCodeAlias(g.materialCode)
+            ))
       );
       const pVals = stuGrades
         .map((g) => g.praktikScore)
@@ -2039,7 +2218,15 @@ export function AdminDashboard({
       (a) => a.date === attendanceDate && a.status === 'Hadir'
     ).length;
     return { highest, lowest, avg, todayCount };
-  }, [scopedStudents, grades, semesterFilter, attendance, attendanceDate]);
+  }, [
+    scopedStudents,
+    grades,
+    semesterFilter,
+    attendance,
+    attendanceDate,
+    semesterActiveCodeSet,
+    semesterActiveCanonicalSet,
+  ]);
 
   async function handleSaveGrade(e: FormEvent) {
     e.preventDefault();
@@ -4473,6 +4660,14 @@ export function AdminDashboard({
       } else if (editingSemester.setActive) {
         setSemesterFilter(editingSemester.name.trim());
       }
+      if (
+        isEdit &&
+        curriculumMaterialSemester === editingSemester.originalName
+      ) {
+        setCurriculumMaterialSemester(editingSemester.name.trim());
+      } else if (editingSemester.setActive) {
+        setCurriculumMaterialSemester(editingSemester.name.trim());
+      }
       setFeedbackBanner({
         type: 'success',
         text: isEdit
@@ -4491,6 +4686,120 @@ export function AdminDashboard({
     } finally {
       setSavingSemester(false);
     }
+  }
+
+  async function handleSaveSemesterMaterials(
+    targetSemester: string,
+    nextCodes: string[],
+    successText: string
+  ) {
+    setSavingSemesterMaterials(true);
+    setFeedbackBanner(null);
+    try {
+      const apiRes = await tryJsonApiFetchWithRetry<{ error?: string }>(
+        '/api/admin/semester-materials',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            semester: targetSemester,
+            activeCodes: nextCodes,
+          }),
+        },
+        isCloudAdminToken(token)
+      );
+
+      if (apiRes.reachable) {
+        if (!apiRes.ok) {
+          setFeedbackBanner({
+            type: 'error',
+            text:
+              apiRes.data.error ||
+              'Gagal memperbarui status aktif materi per periode.',
+          });
+          return;
+        }
+        await onRefresh('config');
+      } else {
+        const localRes = applySaveSemesterMaterialsCloudLocal(payload, {
+          semester: targetSemester,
+          activeCodes: nextCodes,
+        });
+        if (!localRes.ok) {
+          setFeedbackBanner({ type: 'error', text: localRes.error });
+          return;
+        }
+        if (onCommitCloudPayload) {
+          await onCommitCloudPayload(localRes.nextPayload, 'config');
+        }
+      }
+
+      setFeedbackBanner({
+        type: 'success',
+        text: successText,
+      });
+    } catch {
+      setFeedbackBanner({
+        type: 'error',
+        text: 'Gagal menyimpan pengaturan materi per semester.',
+      });
+    } finally {
+      setSavingSemesterMaterials(false);
+    }
+  }
+
+  async function handleToggleMaterialForSemester(
+    code: string,
+    materialName: string
+  ) {
+    if (!curriculumMaterialSemester.trim()) return;
+    const isCurrentlyActive = curriculumActiveCodeSet.has(code);
+    if (isCurrentlyActive && curriculumActiveMaterials.length <= 1) {
+      setFeedbackBanner({
+        type: 'warning',
+        text: `Minimal 1 materi inti harus tetap aktif pada periode "${curriculumMaterialSemester}".`,
+      });
+      return;
+    }
+
+    const nextCodes = availableMaterials
+      .filter((m) =>
+        m.code === code
+          ? !isCurrentlyActive
+          : curriculumActiveCodeSet.has(m.code)
+      )
+      .map((m) => m.code);
+
+    if (nextCodes.length === 0) {
+      setFeedbackBanner({
+        type: 'warning',
+        text: `Minimal 1 materi inti harus tetap aktif pada periode "${curriculumMaterialSemester}".`,
+      });
+      return;
+    }
+
+    await handleSaveSemesterMaterials(
+      curriculumMaterialSemester,
+      nextCodes,
+      isCurrentlyActive
+        ? `Materi "${materialName}" dinonaktifkan pada periode "${curriculumMaterialSemester}" (${nextCodes.length}/${availableMaterials.length} materi aktif).`
+        : `Materi "${materialName}" diaktifkan kembali pada periode "${curriculumMaterialSemester}" (${nextCodes.length}/${availableMaterials.length} materi aktif).`
+    );
+  }
+
+  async function handleActivateAllMaterialsForSemester() {
+    if (!curriculumMaterialSemester.trim() || availableMaterials.length === 0) {
+      return;
+    }
+    const allCodes = availableMaterials.map((m) => m.code);
+    await handleSaveSemesterMaterials(
+      curriculumMaterialSemester,
+      allCodes,
+      `Semua ${allCodes.length} materi inti PJOK diaktifkan untuk periode "${curriculumMaterialSemester}".`
+    );
   }
 
   async function handleSaveClassKkm(e: FormEvent) {
@@ -4802,6 +5111,9 @@ export function AdminDashboard({
       }
       if (semesterFilter === name && nextActiveSemester) {
         setSemesterFilter(nextActiveSemester);
+      }
+      if (curriculumMaterialSemester === name && nextActiveSemester) {
+        setCurriculumMaterialSemester(nextActiveSemester);
       }
       setFeedbackBanner({
         type: 'success',
@@ -6245,6 +6557,158 @@ export function AdminDashboard({
     }
   }
 
+  async function handleSaveAgendaEntry(
+    input: Partial<PjokAgendaEntry> & {
+      date: string;
+      className: string;
+      materialTaught: string;
+      presentCount: number;
+      teachingNotes?: string;
+    }
+  ): Promise<{ ok: boolean; error?: string }> {
+    setSavingAgenda(true);
+    setFeedbackBanner(null);
+    try {
+      const isEditing = Boolean(input.id);
+      const apiRes = await tryJsonApiFetchWithRetry<{
+        ok?: boolean;
+        error?: string;
+        entry?: PjokAgendaEntry;
+        entries?: PjokAgendaEntry[];
+      }>(
+        isEditing
+          ? `/api/admin/agendas/${encodeURIComponent(input.id!)}`
+          : '/api/admin/agendas',
+        {
+          method: isEditing ? 'PUT' : 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify(input),
+        },
+        isCloudAdminToken(token)
+      );
+
+      let nextPayload: AdminDashboardPayload;
+      let savedId = input.id;
+      if (apiRes.reachable) {
+        if (!apiRes.ok) {
+          return {
+            ok: false,
+            error:
+              apiRes.data?.error ||
+              'Gagal menyimpan agenda pembelajaran ke server.',
+          };
+        }
+        const resolvedEntries = Array.isArray(apiRes.data?.entries)
+          ? normalizePjokAgendaList(apiRes.data.entries)
+          : pjokAgendas;
+        savedId = apiRes.data?.entry?.id ?? savedId;
+        nextPayload = {
+          ...payload,
+          pjokAgendas: resolvedEntries,
+        };
+      } else {
+        const localRes = applySavePjokAgendaEntryCloudLocal(payload, input);
+        if (!localRes.ok) {
+          return { ok: false, error: localRes.error };
+        }
+        savedId = localRes.entry.id;
+        nextPayload = localRes.nextPayload;
+      }
+
+      if (onCommitCloudPayload) {
+        await onCommitCloudPayload(
+          nextPayload,
+          'agendas',
+          undefined,
+          savedId ? { affectedAgendaIds: [savedId] } : undefined
+        );
+      } else {
+        await onRefresh('agendas');
+      }
+
+      setFeedbackBanner({
+        type: 'success',
+        text: isEditing
+          ? `Agenda pembelajaran Kelas ${input.className} (${input.date}) berhasil diperbarui.`
+          : `Agenda pembelajaran Kelas ${input.className} (${input.date}) berhasil dicatat.`,
+      });
+      return { ok: true };
+    } catch {
+      return {
+        ok: false,
+        error: 'Terjadi kesalahan saat menyimpan agenda pembelajaran.',
+      };
+    } finally {
+      setSavingAgenda(false);
+    }
+  }
+
+  async function handleDeleteAgendaEntry(
+    agendaId: string
+  ): Promise<{ ok: boolean; error?: string }> {
+    setSavingAgenda(true);
+    setFeedbackBanner(null);
+    try {
+      const apiRes = await tryJsonApiFetchWithRetry<{
+        ok?: boolean;
+        error?: string;
+        entries?: PjokAgendaEntry[];
+      }>(
+        `/api/admin/agendas/${encodeURIComponent(agendaId)}`,
+        {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${token}` },
+        },
+        isCloudAdminToken(token)
+      );
+
+      let nextPayload: AdminDashboardPayload;
+      if (apiRes.reachable) {
+        if (!apiRes.ok) {
+          return {
+            ok: false,
+            error: apiRes.data?.error || 'Gagal menghapus agenda pembelajaran.',
+          };
+        }
+        nextPayload = {
+          ...payload,
+          pjokAgendas: Array.isArray(apiRes.data?.entries)
+            ? normalizePjokAgendaList(apiRes.data.entries)
+            : pjokAgendas.filter((a) => a.id !== agendaId),
+        };
+      } else {
+        const localRes = applyDeletePjokAgendaEntryCloudLocal(payload, agendaId);
+        if (!localRes.ok) {
+          return { ok: false, error: localRes.error };
+        }
+        nextPayload = localRes.nextPayload;
+      }
+
+      if (onCommitCloudPayload) {
+        await onCommitCloudPayload(nextPayload, 'agendas', undefined, {
+          deletedAgendaIds: [agendaId],
+        });
+      } else {
+        await onRefresh('agendas');
+      }
+      setFeedbackBanner({
+        type: 'success',
+        text: 'Catatan agenda pembelajaran berhasil dihapus.',
+      });
+      return { ok: true };
+    } catch {
+      return {
+        ok: false,
+        error: 'Terjadi kesalahan saat menghapus agenda pembelajaran.',
+      };
+    } finally {
+      setSavingAgenda(false);
+    }
+  }
+
   async function handleSaveTkjConfig(
     nextConfig: TkjConfig
   ): Promise<{ ok: boolean; error?: string }> {
@@ -6433,12 +6897,19 @@ export function AdminDashboard({
     entries: Array<{ studentId: string; score: number }>;
   }): Promise<{ ok: boolean; error?: string }> {
     try {
+      const targetSemesterMaterials = resolveActiveMaterialsForSemester(
+        availableMaterials,
+        semesterMaterials,
+        input.semester
+      );
       const targetMat =
-        availableMaterials.find(
+        targetSemesterMaterials.find(
           (m) =>
             m.code.toUpperCase() === 'KEBUGARAN_TKJ' ||
             m.code.toUpperCase() === 'KEBUGARAN'
-        ) ?? availableMaterials[0];
+        ) ??
+        targetSemesterMaterials[0] ??
+        availableMaterials[0];
       if (!targetMat) {
         return {
           ok: false,
@@ -6927,7 +7398,7 @@ export function AdminDashboard({
     };
 
     if (gradeListMaterialFilter !== 'ALL') {
-      const matInfo = availableMaterials.find(
+      const matInfo = semesterActiveMaterials.find(
         (m) => m.code === gradeListMaterialFilter
       ) ?? {
         code: gradeListMaterialFilter,
@@ -6966,6 +7437,12 @@ export function AdminDashboard({
 
     grades.forEach((g) => {
       if (g.semester !== semesterFilter) return;
+      if (
+        !semesterActiveCodeSet.has(g.materialCode) &&
+        !semesterActiveCanonicalSet.has(resolveMaterialCodeAlias(g.materialCode))
+      ) {
+        return;
+      }
       const stu = studentLookup.get(g.studentId);
       if (!stu) return;
       if (classFilter !== 'Semua Kelas' && stu.className !== classFilter) {
@@ -6985,7 +7462,9 @@ export function AdminDashboard({
   }, [
     gradeListMaterialFilter,
     gradeListSearch,
-    availableMaterials,
+    semesterActiveMaterials,
+    semesterActiveCodeSet,
+    semesterActiveCanonicalSet,
     scopedStudents,
     gradeLookupMap,
     semesterFilter,
@@ -7141,7 +7620,7 @@ export function AdminDashboard({
         semesterKkm,
         classKkm,
       });
-      availableMaterials.forEach((mat) => {
+      semesterActiveMaterials.forEach((mat) => {
         const g = grades.find(
           (item) =>
             item.studentId === stu.id &&
@@ -7177,7 +7656,7 @@ export function AdminDashboard({
       });
     });
     return items;
-  }, [students, availableMaterials, grades, classFilter, semesterFilter, semesterKkm, classKkm]);
+  }, [students, semesterActiveMaterials, grades, classFilter, semesterFilter, semesterKkm, classKkm]);
 
   return (
     <main className="mx-auto max-w-7xl px-4 pt-6 pb-24 sm:px-6 sm:pt-8 md:pb-8 lg:px-8">
@@ -7793,7 +8272,7 @@ export function AdminDashboard({
                   className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800"
                 >
                   <option value="ALL">Semua Materi Inti</option>
-                  {availableMaterials.map((mat) => (
+                  {semesterActiveMaterials.map((mat) => (
                     <option key={mat.code} value={mat.code}>
                       {mat.name}
                     </option>
@@ -8167,7 +8646,7 @@ export function AdminDashboard({
                     <span>
                       {recapShowMaterials
                         ? 'Sembunyikan Rincian Materi'
-                        : `Rincian ${availableMaterials.length} Materi Keterampilan`}
+                        : `Rincian ${semesterActiveMaterials.length} Materi Keterampilan`}
                     </span>
                   </button>
                 )}
@@ -8177,7 +8656,7 @@ export function AdminDashboard({
                   onClick={() =>
                     exportStudentRecapToFile({
                       rows: filteredStudentRecapRows,
-                      materials: availableMaterials,
+                      materials: semesterActiveMaterials,
                       classFilter,
                       semesterFilter,
                       materialFilter: effectiveRecapMaterialFilter,
@@ -8218,7 +8697,7 @@ export function AdminDashboard({
                       await exportStudentRecapToPdf({
                         settings,
                         rows: filteredStudentRecapRows,
-                        materials: availableMaterials,
+                        materials: semesterActiveMaterials,
                         classFilter,
                         semesterFilter,
                         materialFilter: effectiveRecapMaterialFilter,
@@ -8342,7 +8821,7 @@ export function AdminDashboard({
                   className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 focus:border-emerald-600 focus:outline-none"
                 >
                   <option value="ALL">Materi Inti: Semua Materi</option>
-                  {availableMaterials.map((mat) => (
+                  {semesterActiveMaterials.map((mat) => (
                     <option key={mat.code} value={mat.code}>
                       Materi: {mat.name}
                     </option>
@@ -8562,7 +9041,7 @@ export function AdminDashboard({
                                   ? row.avgKeterampilan !== null
                                     ? selectedRecapMaterial.name
                                     : 'Belum dinilai'
-                                  : `${row.filledPraktikCount}/${availableMaterials.length} materi terisi`}
+                                  : `${row.filledPraktikCount}/${semesterActiveMaterials.length} materi terisi`}
                               </p>
                             </div>
                             <span
@@ -8587,7 +9066,7 @@ export function AdminDashboard({
                                   Rincian Keterampilan Per Materi
                                 </p>
                                 <div className="space-y-1">
-                                  {availableMaterials.map((mat) => {
+                                  {semesterActiveMaterials.map((mat) => {
                                     const matScore =
                                       row.perMaterialPraktik[mat.code] ?? null;
                                     const matBelow =
@@ -8683,7 +9162,7 @@ export function AdminDashboard({
                       8 +
                       (effectiveRecapMaterialFilter === 'ALL' &&
                       recapShowMaterials
-                        ? availableMaterials.length
+                        ? semesterActiveMaterials.length
                         : 0);
                     return (
                       <table className="w-full min-w-[760px] text-left text-xs">
@@ -8720,7 +9199,7 @@ export function AdminDashboard({
                             </th>
                             {effectiveRecapMaterialFilter === 'ALL' &&
                               recapShowMaterials &&
-                              availableMaterials.map((mat) => (
+                              semesterActiveMaterials.map((mat) => (
                                 <th
                                   key={mat.code}
                                   className="px-2.5 py-3 text-right whitespace-nowrap text-[11px] font-semibold text-emerald-800 bg-emerald-50/40"
@@ -8810,7 +9289,7 @@ export function AdminDashboard({
                             </th>
                             {effectiveRecapMaterialFilter === 'ALL' &&
                               recapShowMaterials &&
-                              availableMaterials.map((mat) => (
+                              semesterActiveMaterials.map((mat) => (
                                 <th
                                   key={`flt-${mat.code}`}
                                   className="px-1.5 py-1.5 bg-emerald-50/40"
@@ -8994,12 +9473,12 @@ export function AdminDashboard({
                                   ? row.avgKeterampilan !== null
                                     ? selectedRecapMaterial.name
                                     : 'Belum dinilai'
-                                  : `${row.filledPraktikCount}/${availableMaterials.length} materi`}
+                                  : `${row.filledPraktikCount}/${semesterActiveMaterials.length} materi`}
                               </div>
                             </td>
                             {effectiveRecapMaterialFilter === 'ALL' &&
                               recapShowMaterials &&
-                              availableMaterials.map((mat) => {
+                              semesterActiveMaterials.map((mat) => {
                                 const matScore =
                                   row.perMaterialPraktik[mat.code] ?? null;
                                 const matBelow =
@@ -9148,7 +9627,7 @@ export function AdminDashboard({
                   }
                   className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-900"
                 >
-                  {availableMaterials.map((m) => (
+                  {semesterActiveMaterials.map((m) => (
                     <option key={m.code} value={m.code}>
                       {m.name}
                     </option>
@@ -9280,16 +9759,16 @@ export function AdminDashboard({
                   className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-900"
                 >
                   <option value="ALL">
-                    Semua Materi Inti ({availableMaterials.length} Materi)
+                    Semua Materi Inti ({semesterActiveMaterials.length} Materi)
                   </option>
-                  {availableMaterials.map((m) => (
+                  {semesterActiveMaterials.map((m) => (
                     <option key={m.code} value={m.code}>
                       {m.name}
                     </option>
                   ))}
                 </select>
                 <p className="mt-1 text-[11px] leading-snug text-slate-500">
-                  Semua {scopedStudents.length} nama siswa ({classFilter}) tetap dimunculkan meskipun nilai masih kosong agar siap diisi sesuai materi inti.
+                  Semua {scopedStudents.length} nama siswa ({classFilter}) tetap dimunculkan meskipun nilai masih kosong agar siap diisi sesuai materi inti aktif semester ini.
                 </p>
               </div>
               <div className="grid grid-cols-2 gap-2">
@@ -9302,7 +9781,7 @@ export function AdminDashboard({
                       'xlsx',
                       classFilter,
                       semesterFilter,
-                      availableMaterials,
+                      semesterActiveMaterials,
                       exportMaterialFilter,
                       availableSemesters
                     )
@@ -9321,7 +9800,7 @@ export function AdminDashboard({
                       'csv',
                       classFilter,
                       semesterFilter,
-                      availableMaterials,
+                      semesterActiveMaterials,
                       exportMaterialFilter,
                       availableSemesters
                     )
@@ -9340,7 +9819,7 @@ export function AdminDashboard({
                     students,
                     classFilter,
                     semesterFilter,
-                    availableMaterials,
+                    semesterActiveMaterials,
                     exportMaterialFilter
                   )
                 }
@@ -9533,7 +10012,7 @@ export function AdminDashboard({
                   <option value="ALL">
                     Semua Materi Inti (Tampilan Rekap)
                   </option>
-                  {availableMaterials.map((m) => (
+                  {semesterActiveMaterials.map((m) => (
                     <option key={m.code} value={m.code}>
                       Input Cepat: {m.name}
                     </option>
@@ -10691,23 +11170,127 @@ export function AdminDashboard({
               </button>
             </form>
 
+            <div className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50/50 p-3.5">
+              <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-slate-900">
+                    Aktivasi Materi per Periode / Semester
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-slate-600 tabular-nums">
+                    <span className="font-semibold text-emerald-800">
+                      {curriculumActiveMaterials.length}/{availableMaterials.length} materi aktif
+                    </span>{' '}
+                    pada periode{' '}
+                    <span className="font-semibold text-slate-800">
+                      {curriculumMaterialSemester}
+                    </span>
+                    . Data nilai lama materi yang dinonaktifkan tetap aman tersimpan.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <select
+                    value={curriculumMaterialSemester}
+                    onChange={(e) =>
+                      setCurriculumMaterialSemester(e.target.value)
+                    }
+                    aria-label="Pilih periode semester pengaturan materi"
+                    className="min-h-[36px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800 focus:border-emerald-600 focus:outline-none"
+                  >
+                    {availableSemesters.map((sem) => (
+                      <option key={sem} value={sem}>
+                        {sem}
+                        {sem === settings.activeSemester ? ' (Aktif)' : ''}
+                      </option>
+                    ))}
+                  </select>
+                  {curriculumActiveMaterials.length < availableMaterials.length && (
+                    <button
+                      type="button"
+                      disabled={savingSemesterMaterials}
+                      onClick={handleActivateAllMaterialsForSemester}
+                      className="min-h-[36px] rounded-lg border border-emerald-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50 whitespace-nowrap"
+                    >
+                      Aktifkan Semua
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+
             <div className="mt-4 divide-y divide-slate-100">
               {availableMaterials.map((mat) => {
                 const usageCount = grades.filter(
                   (g) => g.materialCode === mat.code
                 ).length;
+                const isActiveInSem = curriculumActiveCodeSet.has(mat.code);
+                const isLastActive =
+                  isActiveInSem && curriculumActiveMaterials.length <= 1;
+                const activeSemCount = availableSemesters.filter((sem) =>
+                  resolveActiveMaterialsForSemester(
+                    availableMaterials,
+                    semesterMaterials,
+                    sem
+                  ).some((m) => m.code === mat.code)
+                ).length;
                 return (
                   <div
                     key={mat.code}
-                    className="flex flex-wrap items-center justify-between gap-3 py-3 text-xs"
+                    className={`flex flex-wrap items-center justify-between gap-3 rounded-lg px-2 py-3 text-xs transition-colors ${
+                      isActiveInSem ? 'bg-white' : 'bg-slate-50/80 opacity-75'
+                    }`}
                   >
-                    <div>
-                      <p className="font-semibold text-slate-900">{mat.name}</p>
+                    <div className="min-w-0 flex-1">
+                      <p
+                        className={`font-semibold ${
+                          isActiveInSem
+                            ? 'text-slate-900'
+                            : 'text-slate-500 line-through decoration-slate-300'
+                        }`}
+                      >
+                        {mat.name}
+                      </p>
                       <p className="mt-0.5 font-mono text-[11px] text-slate-500 tabular-nums">
-                        {mat.code} · {usageCount} data nilai
+                        {mat.code} · {usageCount} data nilai · Aktif di{' '}
+                        {activeSemCount}/{availableSemesters.length} semester
                       </p>
                     </div>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={isActiveInSem}
+                        aria-label={`${isActiveInSem ? 'Nonaktifkan' : 'Aktifkan'} materi ${mat.name} untuk periode ${curriculumMaterialSemester}`}
+                        title={
+                          isLastActive
+                            ? 'Minimal 1 materi inti harus tetap aktif per periode'
+                            : isActiveInSem
+                              ? `Nonaktifkan untuk ${curriculumMaterialSemester}`
+                              : `Aktifkan untuk ${curriculumMaterialSemester}`
+                        }
+                        disabled={savingSemesterMaterials || isLastActive}
+                        onClick={() =>
+                          handleToggleMaterialForSemester(mat.code, mat.name)
+                        }
+                        className={`inline-flex min-h-[34px] items-center gap-2 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
+                          isActiveInSem
+                            ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                            : 'border-slate-300 bg-slate-100 text-slate-600 hover:bg-slate-200'
+                        }`}
+                      >
+                        <span
+                          aria-hidden="true"
+                          className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors ${
+                            isActiveInSem ? 'bg-emerald-600' : 'bg-slate-300'
+                          }`}
+                        >
+                          <span
+                            className={`inline-block h-3 w-3 rounded-full bg-white shadow-xs transition-transform ${
+                              isActiveInSem ? 'translate-x-3.5' : 'translate-x-0.5'
+                            }`}
+                          />
+                        </span>
+                        <span>{isActiveInSem ? 'Aktif' : 'Nonaktif'}</span>
+                      </button>
                       <button
                         type="button"
                         onClick={() =>
@@ -10718,7 +11301,7 @@ export function AdminDashboard({
                             codeTouched: true,
                           })
                         }
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                        className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
                       >
                         <Pencil className="h-3 w-3" />
                         <span>Edit</span>
@@ -10727,7 +11310,7 @@ export function AdminDashboard({
                         type="button"
                         onClick={() => handleDeleteMaterial(mat.code, mat.name)}
                         aria-label={`Hapus materi ${mat.name}`}
-                        className="inline-flex items-center gap-1 rounded-lg border border-red-200 px-2.5 py-1.5 text-[11px] font-semibold text-red-600 hover:bg-red-50"
+                        className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-red-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-red-600 hover:bg-red-50"
                       >
                         <Trash2 className="h-3 w-3" />
                         <span>Hapus</span>
@@ -10913,10 +11496,16 @@ export function AdminDashboard({
             <div className="mt-4 divide-y divide-slate-100">
               {availableSemesters.map((sem) => {
                 const isActive = sem === settings.activeSemester;
+                const isSelectedForMaterials = sem === curriculumMaterialSemester;
                 const usageCount = grades.filter(
                   (g) => g.semester === sem
                 ).length;
                 const semKkm = semesterKkm?.[sem] ?? 75;
+                const semActiveMatCount = resolveActiveMaterialsForSemester(
+                  availableMaterials,
+                  semesterMaterials,
+                  sem
+                ).length;
                 return (
                   <div
                     key={sem}
@@ -10932,10 +11521,21 @@ export function AdminDashboard({
                         )}
                       </p>
                       <p className="mt-0.5 font-mono text-[11px] text-slate-500 tabular-nums">
-                        KKM {semKkm} · {usageCount} entri nilai tersimpan
+                        KKM {semKkm} · {semActiveMatCount}/{availableMaterials.length} materi aktif · {usageCount} entri nilai tersimpan
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setCurriculumMaterialSemester(sem)}
+                        className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition-colors ${
+                          isSelectedForMaterials
+                            ? 'border-slate-900 bg-slate-900 text-white'
+                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        {isSelectedForMaterials ? 'Sedang Diatur' : 'Atur Materi'}
+                      </button>
                       {!isActive && (
                         <button
                           type="button"
@@ -16291,15 +16891,21 @@ export function AdminDashboard({
         />
       )}
 
-      {/* Tab: Jadwal Jam Pelajaran PJOK */}
+      {/* Tab: Jadwal Jam Pelajaran & Agenda Pembelajaran PJOK */}
       {activeTab === 'schedule' && (
         <AdminScheduleTab
           settings={settings}
           schedules={pjokSchedules}
+          agendas={pjokAgendas}
+          students={payload.students}
+          attendance={payload.attendance}
           availableClasses={activeClasses}
           availableMaterials={availableMaterials}
+          semesterMaterials={semesterMaterials}
+          availableSemesters={payload.availableSemesters}
           scheduleMenuEnabled={payload.settings.pjokScheduleMenuEnabled !== false}
           savingSchedule={savingSchedule}
+          savingAgenda={savingAgenda}
           savingVisibility={savingScheduleVisibility}
           refreshing={refreshingSchedule}
           onToggleVisibility={handleToggleScheduleVisibility}
@@ -16307,6 +16913,8 @@ export function AdminDashboard({
           onSaveEntry={handleSaveScheduleEntry}
           onDeleteEntry={handleDeleteScheduleEntry}
           onImportEntries={handleImportScheduleEntries}
+          onSaveAgenda={handleSaveAgendaEntry}
+          onDeleteAgenda={handleDeleteAgendaEntry}
         />
       )}
 

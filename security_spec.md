@@ -23,3 +23,4 @@
 13. Unauthenticated or non-admin read/write on `/tkj_config/{configId}` or `/tkj_records/{recordId}`: rejected because TKJ configuration and individual fitness records require `isAdmin()`.
 14. Out-of-range TKJ scores (>100 or <0) or invalid `edcMethod` on `/tkj_records/{recordId}`: rejected by `isValidTkjRecord`.
 15. Unauthenticated `create`, `update`, `delete`, or `list` on `/public_schedule/{docId}`: rejected because only `get` is public (non-PII timetable) and all writes/lists require `isAdmin()`.
+16. Unauthenticated or non-admin read/write on `/pjok_agendas/{agendaId}` or malformed date/negative attendance count: rejected by `isAdmin()` and `isValidPjokAgendaDoc`.

@@ -41,7 +41,9 @@ import {
   analyzeTalent,
   computeFutStats,
   extractGradeLevel,
+  resolveActiveMaterialsForSemester,
   resolveEffectiveKkm,
+  resolveMaterialCodeAlias,
 } from '../utils/athleteAnalytics.ts';
 import {
   DEFAULT_EXAM_QUESTIONS,
@@ -555,9 +557,35 @@ export function StudentPortal({
     };
   }, [student.nis, token, currentOnlineActivity]);
 
+  const semesterActiveMaterials = useMemo(
+    () =>
+      resolveActiveMaterialsForSemester(
+        payload.availableMaterials ?? [],
+        payload.semesterMaterials,
+        selectedSemester
+      ),
+    [payload.availableMaterials, payload.semesterMaterials, selectedSemester]
+  );
+
+  const semesterActiveCanonicalSet = useMemo(
+    () =>
+      new Set(
+        semesterActiveMaterials.map((m) => resolveMaterialCodeAlias(m.code))
+      ),
+    [semesterActiveMaterials]
+  );
+
   const semesterGrades = useMemo(
-    () => grades.filter((g) => g.semester === selectedSemester),
-    [grades, selectedSemester]
+    () =>
+      grades.filter(
+        (g) =>
+          g.semester === selectedSemester &&
+          (semesterActiveCanonicalSet.size === 0 ||
+            semesterActiveCanonicalSet.has(
+              resolveMaterialCodeAlias(g.materialCode)
+            ))
+      ),
+    [grades, selectedSemester, semesterActiveCanonicalSet]
   );
 
   const dynamicFutStats = useMemo(
@@ -567,7 +595,7 @@ export function StudentPortal({
         grades,
         attendance,
         selectedSemester,
-        payload.availableMaterials,
+        semesterActiveMaterials,
         payload.tkjRecords,
         payload.tkjConfig
       ),
@@ -576,7 +604,7 @@ export function StudentPortal({
       grades,
       attendance,
       selectedSemester,
-      payload.availableMaterials,
+      semesterActiveMaterials,
       payload.tkjRecords,
       payload.tkjConfig,
     ]
@@ -606,8 +634,15 @@ export function StudentPortal({
   );
 
   const materialRows = useMemo(() => {
-    const activeMats = payload.availableMaterials ?? [];
-    const gradeByCode = new Map(semesterGrades.map((g) => [g.materialCode, g]));
+    const activeMats = semesterActiveMaterials;
+    const gradeByCode = new Map<string, (typeof semesterGrades)[number]>();
+    semesterGrades.forEach((g) => {
+      gradeByCode.set(g.materialCode, g);
+      const canonical = resolveMaterialCodeAlias(g.materialCode);
+      if (!gradeByCode.has(canonical)) {
+        gradeByCode.set(canonical, g);
+      }
+    });
     const rows: Array<{
       materialCode: string;
       materialName: string;
@@ -626,7 +661,9 @@ export function StudentPortal({
     const pushItem = (code: string, name: string) => {
       if (seen.has(code)) return;
       seen.add(code);
-      const g = gradeByCode.get(code);
+      const g =
+        gradeByCode.get(code) ??
+        gradeByCode.get(resolveMaterialCodeAlias(code));
       const p = g?.praktikScore ?? null;
       const k = g?.pengetahuanScore ?? unifiedPengetahuanScore;
       const avg =
@@ -652,10 +689,24 @@ export function StudentPortal({
       });
     };
 
+    const catalogCanonicalSet = new Set(
+      (payload.availableMaterials ?? []).map((m) =>
+        resolveMaterialCodeAlias(m.code)
+      )
+    );
     activeMats.forEach((m) => pushItem(m.code, m.name));
-    semesterGrades.forEach((g) => pushItem(g.materialCode, g.materialName));
+    if (activeMats.length === 0) {
+      semesterGrades.forEach((g) => pushItem(g.materialCode, g.materialName));
+    } else {
+      semesterGrades.forEach((g) => {
+        if (!catalogCanonicalSet.has(resolveMaterialCodeAlias(g.materialCode))) {
+          pushItem(g.materialCode, g.materialName);
+        }
+      });
+    }
     return rows;
   }, [
+    semesterActiveMaterials,
     payload.availableMaterials,
     semesterGrades,
     currentKkm,
@@ -735,7 +786,20 @@ export function StudentPortal({
 
   const semesterHistorySeries = useMemo(() => {
     return availableSemesters.map((sem) => {
-      const list = grades.filter((g) => g.semester === sem);
+      const semActive = resolveActiveMaterialsForSemester(
+        payload.availableMaterials ?? [],
+        payload.semesterMaterials,
+        sem
+      );
+      const semActiveCanonical = new Set(
+        semActive.map((m) => resolveMaterialCodeAlias(m.code))
+      );
+      const list = grades.filter(
+        (g) =>
+          g.semester === sem &&
+          (semActiveCanonical.size === 0 ||
+            semActiveCanonical.has(resolveMaterialCodeAlias(g.materialCode)))
+      );
       const pVals = list
         .map((g) => g.praktikScore)
         .filter((v): v is number => typeof v === 'number');
@@ -758,7 +822,12 @@ export function StudentPortal({
         rata: Math.round((p + k) / 2),
       };
     });
-  }, [availableSemesters, grades]);
+  }, [
+    availableSemesters,
+    grades,
+    payload.availableMaterials,
+    payload.semesterMaterials,
+  ]);
 
   return (
     <main className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">

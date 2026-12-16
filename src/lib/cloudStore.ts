@@ -32,6 +32,7 @@ import type {
   MaterialCode,
   MaterialDefinition,
   NotificationRecord,
+  PjokAgendaEntry,
   PjokScheduleEntry,
   PublicExamPayload,
   PublicLmsPayload,
@@ -52,8 +53,13 @@ import type {
 } from '../types.ts';
 import {
   createDefaultPjokSchedules,
+  normalizePjokAgendaEntry,
+  normalizePjokAgendaList,
   normalizePjokScheduleList,
+  readLocalAdminAgendas,
+  saveLocalAdminAgendas,
   saveLocalPublicSchedule,
+  sortPjokAgendaEntries,
 } from '../utils/pjokSchedule.ts';
 import {
   cloneDefaultTkjConfig,
@@ -92,7 +98,10 @@ import {
   isPrevious7DefaultMaterials,
   migrateLegacyGrades,
   normalizeClassKkmMap,
+  normalizeSemesterMaterialsMap,
   reconcileAllGradesConsistency,
+  resolveActiveMaterialsForSemester,
+  resolveMaterialCodeAlias,
   stripSeedDefaultAttendance,
 } from '../utils/athleteAnalytics.ts';
 import {
@@ -577,6 +586,7 @@ function computeOverviewSnapshot(params: {
   semesters: string[];
   semesterKkm: Record<string, number>;
   classKkm: Record<string, number>;
+  semesterMaterials?: Record<string, MaterialCode[]>;
   availableClasses: string[];
   selectedClass: string;
   selectedSemester: string;
@@ -590,10 +600,20 @@ function computeOverviewSnapshot(params: {
     semesters,
     semesterKkm,
     classKkm,
+    semesterMaterials,
     availableClasses,
     selectedClass,
     selectedSemester,
   } = params;
+
+  const activeSemMaterials = resolveActiveMaterialsForSemester(
+    materials,
+    semesterMaterials,
+    selectedSemester
+  );
+  const activeSemCodeSet = new Set(
+    activeSemMaterials.map((m) => resolveMaterialCodeAlias(m.code))
+  );
 
   const filteredStudents =
     selectedClass === 'Semua Kelas'
@@ -607,7 +627,10 @@ function computeOverviewSnapshot(params: {
 
   filteredStudents.forEach((student) => {
     const sGrades = grades.filter(
-      (g) => g.studentId === student.id && g.semester === selectedSemester
+      (g) =>
+        g.studentId === student.id &&
+        g.semester === selectedSemester &&
+        activeSemCodeSet.has(resolveMaterialCodeAlias(g.materialCode))
     );
     const pVals = sGrades
       .map((g) => g.praktikScore)
@@ -675,8 +698,18 @@ function computeOverviewSnapshot(params: {
   const attendanceRate = computeAttendanceRate(scopedAttendance);
 
   const semesterHistory = semesters.map((semester) => {
+    const semCodeSet = new Set(
+      resolveActiveMaterialsForSemester(
+        materials,
+        semesterMaterials,
+        semester
+      ).map((m) => resolveMaterialCodeAlias(m.code))
+    );
     const sGrades = grades.filter(
-      (g) => g.semester === semester && filteredIds.has(g.studentId)
+      (g) =>
+        g.semester === semester &&
+        filteredIds.has(g.studentId) &&
+        semCodeSet.has(resolveMaterialCodeAlias(g.materialCode))
     );
     const pVals = sGrades
       .map((g) => g.praktikScore)
@@ -708,7 +741,10 @@ function computeOverviewSnapshot(params: {
     const clsK: number[] = [];
     clsStudents.forEach((st) => {
       const stGrades = grades.filter(
-        (g) => g.studentId === st.id && g.semester === selectedSemester
+        (g) =>
+          g.studentId === st.id &&
+          g.semester === selectedSemester &&
+          activeSemCodeSet.has(resolveMaterialCodeAlias(g.materialCode))
       );
       const pVals = stGrades
         .map((g) => g.praktikScore)
@@ -750,7 +786,7 @@ function computeOverviewSnapshot(params: {
     };
   }).filter((c) => c.studentCount > 0);
 
-  const materialBreakdown = materials.map((mat) => {
+  const materialBreakdown = activeSemMaterials.map((mat) => {
     const mGrades = grades.filter(
       (g) =>
         g.semester === selectedSemester &&
@@ -784,7 +820,9 @@ function computeOverviewSnapshot(params: {
           (g) =>
             g.studentId === stu.id &&
             g.semester === selectedSemester &&
-            (matCode === 'ALL' || g.materialCode === matCode)
+            (matCode === 'ALL'
+              ? activeSemCodeSet.has(resolveMaterialCodeAlias(g.materialCode))
+              : g.materialCode === matCode)
         );
         const pVals = stuGrades
           .map((g) => g.praktikScore)
@@ -850,7 +888,7 @@ function computeOverviewSnapshot(params: {
   const top5ByMaterial: Record<string, TopStudentOverviewItem[]> = {
     ALL: buildTop5ForMaterial('ALL'),
   };
-  materials.forEach((mat) => {
+  activeSemMaterials.forEach((mat) => {
     top5ByMaterial[mat.code] = buildTop5ForMaterial(mat.code);
   });
 
@@ -860,10 +898,11 @@ function computeOverviewSnapshot(params: {
     availableSemesters: semesters,
     semesterKkm,
     classKkm,
-    availableMaterials: materials.map((m) => ({
+    availableMaterials: activeSemMaterials.map((m) => ({
       code: m.code as MaterialCode,
       name: m.name,
     })),
+    ...(semesterMaterials ? { semesterMaterials } : {}),
     selectedClass,
     selectedSemester,
     summary: {
@@ -892,6 +931,7 @@ function buildStudentReportPayload(params: {
   semesterKkm: Record<string, number>;
   classKkm: Record<string, number>;
   materials: MaterialDefinition[];
+  semesterMaterials?: Record<string, MaterialCode[]>;
   lmsModules?: LmsModule[];
   lmsProgress?: Record<string, LmsModuleProgress>;
   tkjConfig?: TkjConfig;
@@ -908,6 +948,7 @@ function buildStudentReportPayload(params: {
     semesterKkm,
     classKkm,
     materials,
+    semesterMaterials,
     lmsModules,
     lmsProgress,
     tkjConfig,
@@ -936,12 +977,17 @@ function buildStudentReportPayload(params: {
   const sNotifs: NotificationRecord[] = [];
 
   const activeSem = settings.activeSemester || semesters[0] || '';
+  const activeSemMaterials = resolveActiveMaterialsForSemester(
+    materials,
+    semesterMaterials,
+    activeSem
+  );
   const futStats = computeFutStats(
     student,
     sGrades,
     sAttendance,
     activeSem,
-    materials,
+    activeSemMaterials,
     sTkjRecords,
     tkjConfig
   );
@@ -980,6 +1026,7 @@ function buildStudentReportPayload(params: {
       code: m.code as MaterialCode,
       name: m.name,
     })),
+    ...(semesterMaterials ? { semesterMaterials } : {}),
     futStats,
     talent,
     ...(publishedLmsModules ? { lmsModules: publishedLmsModules } : {}),
@@ -1066,12 +1113,17 @@ function normalizeStudentReport(
         recomputeTkjRecordScores(r, payload.student.gender, normalizedTkjConfig)
       )
     : undefined;
+  const activeSemMaterials = resolveActiveMaterialsForSemester(
+    effectiveMaterials,
+    payload.semesterMaterials,
+    activeSem
+  );
   const recomputedFutStats = computeFutStats(
     payload.student,
     syncedGrades,
     syncedAttendance,
     activeSem,
-    effectiveMaterials,
+    activeSemMaterials,
     normalizedTkjRecords,
     normalizedTkjConfig
   );
@@ -2871,6 +2923,7 @@ async function upsertPublicPortalSnapshots(params: {
   semesters: string[];
   semesterKkm: Record<string, number>;
   classKkm: Record<string, number>;
+  semesterMaterials?: Record<string, MaterialCode[]>;
 }): Promise<void> {
   const {
     ownerUid,
@@ -2882,6 +2935,7 @@ async function upsertPublicPortalSnapshots(params: {
     semesters,
     semesterKkm,
     classKkm,
+    semesterMaterials,
   } = params;
 
   const availableClasses = extractActiveClasses(students);
@@ -2896,6 +2950,7 @@ async function upsertPublicPortalSnapshots(params: {
       semesters,
       semesterKkm,
       classKkm,
+      semesterMaterials,
       availableClasses,
       selectedClass: 'Semua Kelas',
       selectedSemester: settings.activeSemester || semesters[0] || '',
@@ -2964,6 +3019,7 @@ async function upsertPublicPortalSnapshots(params: {
           semesters,
           semesterKkm,
           classKkm,
+          semesterMaterials,
           availableClasses,
           selectedClass: cls,
           selectedSemester: sem,
@@ -3374,6 +3430,7 @@ export async function syncGradeDeltaToCloud(params: {
             semesterKkm: payload.semesterKkm,
             classKkm,
             materials: payload.availableMaterials,
+            semesterMaterials: payload.semesterMaterials,
             lmsModules: payload.lmsModules,
             lmsProgress:
               Object.keys(mergedStuLmsProg).length > 0
@@ -3416,6 +3473,7 @@ export async function syncGradeDeltaToCloud(params: {
       semesters: payload.availableSemesters,
       semesterKkm: payload.semesterKkm,
       classKkm,
+      semesterMaterials: payload.semesterMaterials,
     });
   });
 }
@@ -3432,6 +3490,7 @@ async function syncStudentReportsSubset(params: {
   semesterKkm: Record<string, number>;
   classKkm: Record<string, number>;
   materials: MaterialDefinition[];
+  semesterMaterials?: Record<string, MaterialCode[]>;
   lmsModules?: LmsModule[];
   studentLmsProgress?: Record<string, Record<string, LmsModuleProgress>>;
   tkjConfig?: TkjConfig;
@@ -3452,6 +3511,7 @@ async function syncStudentReportsSubset(params: {
     semesterKkm,
     classKkm,
     materials,
+    semesterMaterials,
     lmsModules,
     studentLmsProgress,
     tkjConfig,
@@ -3549,6 +3609,7 @@ async function syncStudentReportsSubset(params: {
         semesterKkm,
         classKkm,
         materials,
+        semesterMaterials,
         lmsModules,
         lmsProgress:
           Object.keys(mergedStuLmsProg).length > 0
@@ -3631,6 +3692,11 @@ export async function syncConfigAndOverviewToCloud(
           : payload.settings.whatsappGatewayToken || '',
     };
     const classKkm = normalizeClassKkmMap(payload.classKkm);
+    const semesterMaterials = normalizeSemesterMaterialsMap(
+      payload.semesterMaterials,
+      payload.availableMaterials,
+      payload.availableSemesters
+    );
 
     const configFields = {
       schoolName: cleanSettings.schoolName,
@@ -3647,6 +3713,7 @@ export async function syncConfigAndOverviewToCloud(
       semesters: payload.availableSemesters,
       semesterKkm: payload.semesterKkm,
       classKkm,
+      semesterMaterials,
       lmsMenuEnabled: cleanSettings.lmsMenuEnabled !== false,
       futsalMenuEnabled: cleanSettings.futsalMenuEnabled !== false,
       pjokScheduleMenuEnabled: cleanSettings.pjokScheduleMenuEnabled !== false,
@@ -3678,6 +3745,10 @@ export async function syncConfigAndOverviewToCloud(
       !stableEqual(existingCfg.semesters, configFields.semesters) ||
       !stableEqual(existingCfg.semesterKkm, configFields.semesterKkm) ||
       !stableEqual(existingCfg.classKkm, configFields.classKkm) ||
+      !stableEqual(
+        existingCfg.semesterMaterials ?? {},
+        configFields.semesterMaterials
+      ) ||
       !stableEqual(existingCfg.futsalMenuEnabled, configFields.futsalMenuEnabled);
 
     if (studentVisibleConfigChanged) {
@@ -3692,6 +3763,7 @@ export async function syncConfigAndOverviewToCloud(
         semesterKkm: payload.semesterKkm,
         classKkm,
         materials: payload.availableMaterials,
+        semesterMaterials,
         lmsModules: payload.lmsModules,
         studentLmsProgress: payload.studentLmsProgress,
         tkjConfig: payload.tkjConfig,
@@ -3709,6 +3781,7 @@ export async function syncConfigAndOverviewToCloud(
       semesters: payload.availableSemesters,
       semesterKkm: payload.semesterKkm,
       classKkm,
+      semesterMaterials,
     });
 
     const syncedExam = await upsertPublicExamDoc({
@@ -3842,6 +3915,129 @@ export async function syncPjokScheduleToCloud(
         pjokScheduleMenuEnabled: publicEnabled,
       },
       pjokSchedules: syncedEntries,
+    };
+  });
+}
+
+function serializePjokAgendaForFirestore(
+  entry: PjokAgendaEntry,
+  ownerUid: string
+) {
+  const safeId = sanitizeFirestoreId(entry.id, 'agd');
+  const safeNotes = String(entry.teachingNotes ?? '').trim().slice(0, 600);
+  const safePresent =
+    Number.isFinite(entry.presentCount) && entry.presentCount >= 0
+      ? Math.min(500, Math.round(entry.presentCount))
+      : 0;
+  const safeTotal =
+    typeof entry.totalStudentsCount === 'number' &&
+    Number.isFinite(entry.totalStudentsCount) &&
+    entry.totalStudentsCount >= 0
+      ? Math.min(500, Math.round(entry.totalStudentsCount))
+      : undefined;
+
+  return sanitizeForFirestore({
+    id: safeId,
+    date: String(entry.date).trim().slice(0, 10),
+    semester: String(entry.semester || 'Ganjil 2026/2027').trim().slice(0, 64),
+    className: String(entry.className).trim().slice(0, 32),
+    scheduleId: String(entry.scheduleId ?? '').trim().slice(0, 96),
+    scheduleSlotLabel: String(entry.scheduleSlotLabel ?? '').trim().slice(0, 100),
+    materialTaught: String(entry.materialTaught).trim().slice(0, 200),
+    presentCount: safePresent,
+    ...(safeTotal !== undefined ? { totalStudentsCount: safeTotal } : {}),
+    attendanceSummaryText: String(entry.attendanceSummaryText ?? '')
+      .trim()
+      .slice(0, 120),
+    teachingNotes: safeNotes,
+    teacherName: String(entry.teacherName ?? '').trim().slice(0, 120),
+    clientUpdatedAt: String(
+      entry.updatedAt || new Date().toISOString()
+    ).slice(0, 64),
+    ownerUid,
+  });
+}
+
+export async function syncPjokAgendasDeltaToCloud(
+  payload: AdminDashboardPayload,
+  opts?: {
+    affectedAgendaIds?: string[];
+    deletedAgendaIds?: string[];
+  }
+): Promise<AdminDashboardPayload> {
+  return enqueueCloudSync(async () => {
+    const user = auth.currentUser;
+    if (!user || !isFirebaseAdminReady()) return payload;
+    const ownerUid = user.uid;
+    const allAgendas = normalizePjokAgendaList(payload.pjokAgendas ?? []);
+    saveLocalAdminAgendas(allAgendas);
+
+    const affectedSet = new Set(
+      (opts?.affectedAgendaIds ?? []).map((id) => sanitizeFirestoreId(id, 'agd'))
+    );
+    const deletedSet = new Set(
+      (opts?.deletedAgendaIds ?? []).map((id) => sanitizeFirestoreId(id, 'agd'))
+    );
+    const targetAgendas =
+      affectedSet.size > 0
+        ? allAgendas.filter((a) =>
+            affectedSet.has(sanitizeFirestoreId(a.id, 'agd'))
+          )
+        : allAgendas;
+
+    if (targetAgendas.length > 0 || deletedSet.size > 0) {
+      const existingMap = new Map<string, Record<string, unknown>>();
+      const idsToCheck = Array.from(
+        new Set([
+          ...targetAgendas.map((a) => sanitizeFirestoreId(a.id, 'agd')),
+          ...Array.from(deletedSet),
+        ])
+      );
+      if (idsToCheck.length <= 25) {
+        const snaps = await Promise.all(
+          idsToCheck.map((id) => getDoc(doc(db, 'pjok_agendas', id)))
+        );
+        snaps.forEach((s) => {
+          if (s.exists()) existingMap.set(s.id, s.data());
+        });
+      } else {
+        const listSnap = await getDocs(
+          query(collection(db, 'pjok_agendas'), where('ownerUid', '==', ownerUid))
+        ).catch((err) =>
+          handleFirestoreError(err, OperationType.LIST, 'pjok_agendas')
+        );
+        listSnap.docs.forEach((d) => existingMap.set(d.id, d.data()));
+      }
+
+      const queue = createSmartBatchQueue('pjok_agendas_delta');
+      for (const item of targetAgendas) {
+        const serialized = serializePjokAgendaForFirestore(item, ownerUid);
+        const ref = doc(db, 'pjok_agendas', serialized.id);
+        if (existingMap.has(serialized.id)) {
+          const { id: _id, ownerUid: _owner, ...updatable } = serialized;
+          queue.addUpdate(ref, {
+            ...updatable,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          queue.addSet(ref, {
+            ...serialized,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+      for (const delId of deletedSet) {
+        if (existingMap.has(delId)) {
+          queue.addDelete(doc(db, 'pjok_agendas', delId));
+        }
+      }
+      await queue.commitAll();
+    }
+
+    return {
+      ...payload,
+      pjokAgendas: allAgendas,
     };
   });
 }
@@ -4036,6 +4232,7 @@ export async function syncStudentLmsProgressDeltaToCloud(
         semesterKkm: payload.semesterKkm,
         classKkm,
         materials: payload.availableMaterials,
+        semesterMaterials: payload.semesterMaterials,
         lmsModules: payload.lmsModules,
         studentLmsProgress: payload.studentLmsProgress,
         tkjConfig: payload.tkjConfig,
@@ -4379,6 +4576,7 @@ export async function syncAttendanceDeltaToCloud(
         semesterKkm: payload.semesterKkm,
         classKkm,
         materials: payload.availableMaterials,
+        semesterMaterials: payload.semesterMaterials,
         lmsModules: payload.lmsModules,
         studentLmsProgress: payload.studentLmsProgress,
         tkjConfig: payload.tkjConfig,
@@ -4396,6 +4594,7 @@ export async function syncAttendanceDeltaToCloud(
         semesters: payload.availableSemesters,
         semesterKkm: payload.semesterKkm,
         classKkm,
+        semesterMaterials: payload.semesterMaterials,
       });
     }
 
@@ -4581,6 +4780,7 @@ export async function syncStudentsDeltaToCloud(
         semesterKkm: payload.semesterKkm,
         classKkm,
         materials: payload.availableMaterials,
+        semesterMaterials: payload.semesterMaterials,
         tkjConfig: payload.tkjConfig,
         tkjRecords: payload.tkjRecords,
       });
@@ -4595,6 +4795,7 @@ export async function syncStudentsDeltaToCloud(
         semesters: payload.availableSemesters,
         semesterKkm: payload.semesterKkm,
         classKkm,
+        semesterMaterials: payload.semesterMaterials,
       });
     }
 
@@ -4721,6 +4922,7 @@ export async function upsertTkjConfigToCloud(
       semesterKkm: payload.semesterKkm,
       classKkm,
       materials: payload.availableMaterials,
+      semesterMaterials: payload.semesterMaterials,
       lmsModules: payload.lmsModules,
       studentLmsProgress: payload.studentLmsProgress,
       tkjConfig: cleanConfig,
@@ -4839,6 +5041,7 @@ export async function syncTkjRecordsDeltaToCloud(
         semesterKkm: payload.semesterKkm,
         classKkm,
         materials: payload.availableMaterials,
+        semesterMaterials: payload.semesterMaterials,
         lmsModules: payload.lmsModules,
         studentLmsProgress: payload.studentLmsProgress,
         tkjConfig: cleanConfig,
@@ -4897,6 +5100,11 @@ async function syncFullDatabaseToCloudInternal(
   }
 
   const classKkm = normalizeClassKkmMap(payload.classKkm);
+  const semesterMaterials = normalizeSemesterMaterialsMap(
+    payload.semesterMaterials,
+    payload.availableMaterials,
+    payload.availableSemesters
+  );
 
   // 2. Write /app_config/main only if missing or changed
   const configRef = doc(db, 'app_config', 'main');
@@ -4918,6 +5126,7 @@ async function syncFullDatabaseToCloudInternal(
     semesters: payload.availableSemesters,
     semesterKkm: payload.semesterKkm,
     classKkm,
+    semesterMaterials,
     lmsMenuEnabled: cleanSettings.lmsMenuEnabled !== false,
     futsalMenuEnabled: cleanSettings.futsalMenuEnabled !== false,
     pjokScheduleMenuEnabled: cleanSettings.pjokScheduleMenuEnabled !== false,
@@ -5251,6 +5460,7 @@ async function syncFullDatabaseToCloudInternal(
     semesterKkm: payload.semesterKkm,
     classKkm,
     materials: payload.availableMaterials,
+    semesterMaterials,
     lmsModules: payload.lmsModules,
     studentLmsProgress: payload.studentLmsProgress,
     tkjConfig: payload.tkjConfig,
@@ -5287,6 +5497,7 @@ async function syncFullDatabaseToCloudInternal(
     semesters: payload.availableSemesters,
     semesterKkm: payload.semesterKkm,
     classKkm,
+    semesterMaterials,
   });
 
   // 9. Update /public_exam/main and /public_lms/main
@@ -5403,6 +5614,44 @@ async function syncFullDatabaseToCloudInternal(
     console.warn('TKJ cloud full sync skipped:', tkjErr);
   }
 
+  // 12. Sync /pjok_agendas when provided
+  const normalizedAgendas = normalizePjokAgendaList(payload.pjokAgendas ?? []);
+  if (normalizedAgendas.length > 0) {
+    try {
+      const existingAgSnap = await getDocs(
+        query(collection(db, 'pjok_agendas'), where('ownerUid', '==', ownerUid))
+      );
+      const existingAgMap = new Map(
+        existingAgSnap.docs.map((d) => [d.id, d.data()])
+      );
+      const agQueue = createSmartBatchQueue('full_pjok_agendas_batch');
+      for (const ag of normalizedAgendas) {
+        const serializedAg = serializePjokAgendaForFirestore(ag, ownerUid);
+        const ref = doc(db, 'pjok_agendas', serializedAg.id);
+        const existingAg = existingAgMap.get(serializedAg.id);
+        if (existingAg) {
+          const { id: _id, ownerUid: _owner, ...updatable } = serializedAg;
+          const changed = Object.entries(updatable).some(
+            ([k, v]) => !stableEqual(existingAg[k], v)
+          );
+          if (changed) {
+            agQueue.addUpdate(ref, { ...updatable, updatedAt: serverTimestamp() });
+          }
+        } else {
+          agQueue.addSet(ref, {
+            ...serializedAg,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+      await agQueue.commitAll();
+      saveLocalAdminAgendas(normalizedAgendas);
+    } catch (agErr) {
+      console.warn('PJOK agendas full cloud sync skipped:', agErr);
+    }
+  }
+
   return {
     ...payload,
     settings: cleanSettings,
@@ -5415,6 +5664,7 @@ async function syncFullDatabaseToCloudInternal(
     examQuestions: syncedExam.questions,
     lmsModules: syncedLms,
     pjokSchedules: syncedScheduleEntries,
+    pjokAgendas: normalizedAgendas,
     tkjConfig: cleanTkjConfig,
   };
 }
@@ -5452,6 +5702,7 @@ export async function loadAdminDashboardFromCloud(
     futsalSnap,
     tkjConfigSnap,
     tkjRecordsSnap,
+    pjokAgendasSnap,
   ] = await Promise.all([
     getDocs(
       query(collection(db, 'students'), where('ownerUid', '==', ownerUid))
@@ -5487,6 +5738,9 @@ export async function loadAdminDashboardFromCloud(
     getDoc(doc(db, 'tkj_config', 'main')).catch(() => null),
     getDocs(
       query(collection(db, 'tkj_records'), where('ownerUid', '==', ownerUid))
+    ).catch(() => null),
+    getDocs(
+      query(collection(db, 'pjok_agendas'), where('ownerUid', '==', ownerUid))
     ).catch(() => null),
   ]);
 
@@ -5562,6 +5816,11 @@ export async function loadAdminDashboardFromCloud(
 
   const classKkm = normalizeClassKkmMap(
     (cfg.classKkm as Record<string, number> | undefined) ?? DEFAULT_CLASS_KKM
+  );
+  const semesterMaterials = normalizeSemesterMaterialsMap(
+    cfg.semesterMaterials ?? fallbackPayload?.semesterMaterials,
+    availableMaterials,
+    availableSemesters
   );
 
   const rawStudents: StudentRecord[] = studentsSnap.docs.map((d) => {
@@ -5976,6 +6235,11 @@ export async function loadAdminDashboardFromCloud(
   });
   const effectiveTkjRecords = Array.from(cloudTkjRecordsMap.values());
 
+  const activeSemMaterials = resolveActiveMaterialsForSemester(
+    availableMaterials,
+    semesterMaterials,
+    settings.activeSemester
+  );
   const students: AdminStudentSummary[] = effectiveRawStudents
     .map((stu) => {
       const sGrades = effectiveGrades.filter((g) => g.studentId === stu.id);
@@ -5985,7 +6249,7 @@ export async function loadAdminDashboardFromCloud(
         sGrades,
         sAtt,
         settings.activeSemester,
-        availableMaterials,
+        activeSemMaterials,
         effectiveTkjRecords,
         effectiveTkjConfig
       );
@@ -6224,6 +6488,63 @@ export async function loadAdminDashboardFromCloud(
   );
   saveLocalFutsalRegistrations(mergedFutsalRegistrations);
 
+  const cloudAgendasMap = new Map<string, PjokAgendaEntry>();
+  if (pjokAgendasSnap) {
+    pjokAgendasSnap.docs.forEach((docSnap) => {
+      const data = docSnap.data();
+      const item = normalizePjokAgendaEntry({
+        id: docSnap.id,
+        date: typeof data.date === 'string' ? data.date : '',
+        semester: typeof data.semester === 'string' ? data.semester : settings.activeSemester,
+        className: typeof data.className === 'string' ? data.className : '',
+        scheduleId: typeof data.scheduleId === 'string' ? data.scheduleId : undefined,
+        scheduleSlotLabel:
+          typeof data.scheduleSlotLabel === 'string' ? data.scheduleSlotLabel : undefined,
+        materialTaught:
+          typeof data.materialTaught === 'string' ? data.materialTaught : '',
+        presentCount:
+          typeof data.presentCount === 'number' ? data.presentCount : 0,
+        totalStudentsCount:
+          typeof data.totalStudentsCount === 'number'
+            ? data.totalStudentsCount
+            : undefined,
+        attendanceSummaryText:
+          typeof data.attendanceSummaryText === 'string'
+            ? data.attendanceSummaryText
+            : undefined,
+        teachingNotes:
+          typeof data.teachingNotes === 'string' ? data.teachingNotes : '',
+        teacherName:
+          typeof data.teacherName === 'string' ? data.teacherName : undefined,
+        updatedAt:
+          typeof data.clientUpdatedAt === 'string' && data.clientUpdatedAt
+            ? data.clientUpdatedAt
+            : firestoreTimestampToIso(data.updatedAt, new Date().toISOString()),
+      });
+      if (item) cloudAgendasMap.set(item.id, item);
+    });
+  }
+  const localAgendaCandidates = [
+    ...(fallbackPayload?.pjokAgendas ?? []),
+    ...readLocalAdminAgendas(),
+  ];
+  localAgendaCandidates.forEach((localAg) => {
+    const normalized = normalizePjokAgendaEntry(localAg);
+    if (!normalized) return;
+    const existingCloud = cloudAgendasMap.get(normalized.id);
+    const localTs = normalized.updatedAt ? Date.parse(normalized.updatedAt) || 0 : 0;
+    const cloudTs = existingCloud?.updatedAt
+      ? Date.parse(existingCloud.updatedAt) || 0
+      : 0;
+    if (!existingCloud || localTs > cloudTs) {
+      cloudAgendasMap.set(normalized.id, normalized);
+    }
+  });
+  const effectivePjokAgendas = sortPjokAgendaEntries(
+    Array.from(cloudAgendasMap.values())
+  );
+  saveLocalAdminAgendas(effectivePjokAgendas);
+
   const loadedPayload: AdminDashboardPayload = {
     settings,
     students: studentsWithLms,
@@ -6235,6 +6556,7 @@ export async function loadAdminDashboardFromCloud(
     semesterKkm,
     classKkm,
     availableMaterials,
+    semesterMaterials,
     examSettings: localExamDiffers
       ? normalizeExamSettings(fallbackPayload?.examSettings)
       : effectiveExamSettings,
@@ -6245,6 +6567,7 @@ export async function loadAdminDashboardFromCloud(
     studentLmsProgress,
     futsalRegistrations: mergedFutsalRegistrations,
     pjokSchedules: finalScheduleEntries,
+    pjokAgendas: effectivePjokAgendas,
     tkjConfig: effectiveTkjConfig,
     tkjRecords: effectiveTkjRecords,
     defaultSnapshotInfo: fallbackPayload?.defaultSnapshotInfo,

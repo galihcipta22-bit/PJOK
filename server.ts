@@ -17,8 +17,10 @@ import {
   getExamSettings,
   getFutsalRegistrations,
   getLmsModules,
+  getPjokAgendas,
   getPjokSchedules,
   getSemesterKkmMap,
+  getSemesterMaterialsMap,
   getStudentLmsProgressMap,
   getAllStudentLmsProgress,
   getTkjConfig,
@@ -45,6 +47,7 @@ import type {
   LmsModuleProgress,
   MaterialCode,
   NotificationRecord,
+  PjokAgendaEntry,
   PjokScheduleDay,
   PjokScheduleEntry,
   PublicOverviewResponse,
@@ -61,9 +64,12 @@ import type {
 import {
   createDefaultPjokSchedules,
   getScheduleEntryMatchKey,
+  normalizePjokAgendaEntry,
+  normalizePjokAgendaList,
   normalizePjokScheduleDay,
   normalizePjokScheduleList,
   normalizeScheduleTime,
+  sortPjokAgendaEntries,
   sortPjokScheduleEntries,
 } from './src/utils/pjokSchedule.ts';
 import {
@@ -88,7 +94,9 @@ import {
   computeAttendanceRate,
   computeFutStats,
   normalizeClassKkmMap,
+  normalizeSemesterMaterialsMap,
   reconcileAllGradesConsistency,
+  resolveActiveMaterialsForSemester,
   resolveEffectiveKkm,
   resolveMaterialCodeAlias,
   stripSeedDefaultAttendance,
@@ -508,6 +516,7 @@ async function startServer() {
     const availableClasses = getAvailableClasses(db);
     const availableSemesters = getAvailableSemesters(db);
     const availableMaterials = getAvailableMaterials(db);
+    const semesterMaterials = getSemesterMaterialsMap(db);
     const rawSelectedClass =
       typeof req.query.className === 'string' && req.query.className
         ? req.query.className
@@ -523,6 +532,15 @@ async function startServer() {
         ? req.query.semester
         : db.settings.activeSemester;
 
+    const activeSemMaterials = resolveActiveMaterialsForSemester(
+      availableMaterials,
+      semesterMaterials,
+      selectedSemester
+    );
+    const activeSemCodeSet = new Set(
+      activeSemMaterials.map((m) => resolveMaterialCodeAlias(m.code))
+    );
+
     const filteredStudents =
       selectedClass === 'Semua Kelas'
         ? db.students
@@ -537,7 +555,10 @@ async function startServer() {
 
     filteredStudents.forEach((student) => {
       const sGrades = db.grades.filter(
-        (g) => g.studentId === student.id && g.semester === selectedSemester
+        (g) =>
+          g.studentId === student.id &&
+          g.semester === selectedSemester &&
+          activeSemCodeSet.has(resolveMaterialCodeAlias(g.materialCode))
       );
       const pVals = sGrades
         .map((g) => g.praktikScore)
@@ -606,8 +627,18 @@ async function startServer() {
 
     // Semester history series
     const semesterHistory = availableSemesters.map((semester) => {
+      const semCodeSet = new Set(
+        resolveActiveMaterialsForSemester(
+          availableMaterials,
+          semesterMaterials,
+          semester
+        ).map((m) => resolveMaterialCodeAlias(m.code))
+      );
       const sGrades = db.grades.filter(
-        (g) => g.semester === semester && filteredStudentIds.has(g.studentId)
+        (g) =>
+          g.semester === semester &&
+          filteredStudentIds.has(g.studentId) &&
+          semCodeSet.has(resolveMaterialCodeAlias(g.materialCode))
       );
       const pVals = sGrades
         .map((g) => g.praktikScore)
@@ -645,7 +676,10 @@ async function startServer() {
       const clsK: number[] = [];
       clsStudents.forEach((st) => {
         const stGrades = db.grades.filter(
-          (g) => g.studentId === st.id && g.semester === selectedSemester
+          (g) =>
+            g.studentId === st.id &&
+            g.semester === selectedSemester &&
+            activeSemCodeSet.has(resolveMaterialCodeAlias(g.materialCode))
         );
         const pVals = stGrades
           .map((g) => g.praktikScore)
@@ -687,8 +721,8 @@ async function startServer() {
       };
     }).filter((c) => c.studentCount > 0);
 
-    // Material breakdown
-    const materialBreakdown = availableMaterials.map((mat) => {
+    // Material breakdown (scoped to active materials for selectedSemester)
+    const materialBreakdown = activeSemMaterials.map((mat) => {
       const mGrades = db.grades.filter(
         (g) =>
           g.semester === selectedSemester &&
@@ -717,7 +751,7 @@ async function startServer() {
       };
     });
 
-    // Top 5 Students Mapping per Material Core ('ALL' + each materialCode)
+    // Top 5 Students Mapping per Material Core ('ALL' + each active materialCode)
     const buildTop5ForMaterial = (
       matCode: string
     ): TopStudentOverviewItem[] => {
@@ -727,7 +761,9 @@ async function startServer() {
             (g) =>
               g.studentId === stu.id &&
               g.semester === selectedSemester &&
-              (matCode === 'ALL' || g.materialCode === matCode)
+              (matCode === 'ALL'
+                ? activeSemCodeSet.has(resolveMaterialCodeAlias(g.materialCode))
+                : g.materialCode === matCode)
           );
           const pVals = stuGrades
             .map((g) => g.praktikScore)
@@ -794,7 +830,7 @@ async function startServer() {
     const top5ByMaterial: Record<string, TopStudentOverviewItem[]> = {
       ALL: buildTop5ForMaterial('ALL'),
     };
-    availableMaterials.forEach((mat) => {
+    activeSemMaterials.forEach((mat) => {
       top5ByMaterial[mat.code] = buildTop5ForMaterial(mat.code);
     });
 
@@ -809,10 +845,11 @@ async function startServer() {
       availableSemesters,
       semesterKkm: getSemesterKkmMap(db),
       classKkm: getClassKkmMap(db),
-      availableMaterials: availableMaterials.map((m) => ({
+      availableMaterials: activeSemMaterials.map((m) => ({
         code: m.code as MaterialCode,
         name: m.name,
       })),
+      semesterMaterials,
       selectedClass,
       selectedSemester,
       summary: {
@@ -1057,6 +1094,12 @@ async function startServer() {
       code: m.code as MaterialCode,
       name: m.name,
     }));
+    const semesterMaterials = getSemesterMaterialsMap(db);
+    const activeSemMaterials = resolveActiveMaterialsForSemester(
+      availableMaterials,
+      semesterMaterials,
+      semesterParam
+    );
 
     const tkjConfig = getTkjConfig(db);
     const tkjRecords = getTkjRecords(db).filter((r) => r.studentId === student.id);
@@ -1066,7 +1109,7 @@ async function startServer() {
       grades,
       attendance,
       semesterParam,
-      availableMaterials,
+      activeSemMaterials,
       tkjRecords,
       tkjConfig
     );
@@ -1102,6 +1145,7 @@ async function startServer() {
       semesterKkm: getSemesterKkmMap(db),
       classKkm: getClassKkmMap(db),
       availableMaterials,
+      semesterMaterials,
       futStats,
       talent,
       lmsModules,
@@ -1353,6 +1397,12 @@ async function startServer() {
       code: m.code as MaterialCode,
       name: m.name,
     }));
+    const semesterMaterials = getSemesterMaterialsMap(db);
+    const activeSemMaterials = resolveActiveMaterialsForSemester(
+      availableMaterials,
+      semesterMaterials,
+      db.settings.activeSemester
+    );
     const lmsModules = getLmsModules(db);
     const allStudentLmsProgress = getAllStudentLmsProgress(db);
     const tkjConfig = getTkjConfig(db);
@@ -1368,7 +1418,7 @@ async function startServer() {
         stGrades,
         stAttendance,
         db.settings.activeSemester,
-        availableMaterials,
+        activeSemMaterials,
         tkjRecords,
         tkjConfig
       );
@@ -1404,6 +1454,7 @@ async function startServer() {
       semesterKkm: getSemesterKkmMap(db),
       classKkm: getClassKkmMap(db),
       availableMaterials,
+      semesterMaterials,
       defaultSnapshotInfo: getDefaultSnapshotInfo(),
       examSettings: getExamSettings(db),
       examQuestions: getExamQuestions(db),
@@ -1411,6 +1462,7 @@ async function startServer() {
       studentLmsProgress: allStudentLmsProgress,
       futsalRegistrations: getFutsalRegistrations(db),
       pjokSchedules: getPjokSchedules(db),
+      pjokAgendas: getPjokAgendas(db),
       tkjConfig,
       tkjRecords,
       onlineStudents: getSerializedOnlineStudents(),
@@ -3005,6 +3057,18 @@ async function startServer() {
           g.materialName = trimmedName;
         }
       });
+
+      if (rawCode !== originalCode && db.semesterMaterials) {
+        const nextSemMats: Record<string, MaterialCode[]> = {};
+        Object.entries(db.semesterMaterials).forEach(([sem, codes]) => {
+          if (!Array.isArray(codes)) return;
+          const replaced = Array.from(
+            new Set(codes.map((c) => (c === originalCode ? rawCode : c)))
+          );
+          if (replaced.length > 0) nextSemMats[sem] = replaced;
+        });
+        db.semesterMaterials = nextSemMats;
+      }
     } else {
       if (materials.some((m) => m.code === rawCode)) {
         res.status(400).json({
@@ -3013,11 +3077,19 @@ async function startServer() {
         return;
       }
       materials.push({ code: rawCode, name: trimmedName });
+      if (db.semesterMaterials) {
+        const nextSemMats: Record<string, MaterialCode[]> = {};
+        Object.entries(db.semesterMaterials).forEach(([sem, codes]) => {
+          if (!Array.isArray(codes) || codes.length === 0) return;
+          nextSemMats[sem] = codes.includes(rawCode) ? codes : [...codes, rawCode];
+        });
+        db.semesterMaterials = nextSemMats;
+      }
     }
 
     db.materials = materials;
     saveDb(db);
-    res.json({ materials });
+    res.json({ materials, semesterMaterials: getSemesterMaterialsMap(db) });
   });
 
   app.delete('/api/admin/materials/:code', requireAuth('admin'), (req, res) => {
@@ -3036,8 +3108,59 @@ async function startServer() {
       return;
     }
     db.materials = filtered;
+    if (db.semesterMaterials) {
+      const nextSemMats: Record<string, MaterialCode[]> = {};
+      Object.entries(db.semesterMaterials).forEach(([sem, codes]) => {
+        if (!Array.isArray(codes)) return;
+        const remaining = codes.filter((c) => c !== targetCode);
+        nextSemMats[sem] =
+          remaining.length > 0 ? remaining : [filtered[0].code];
+      });
+      db.semesterMaterials = nextSemMats;
+    }
     saveDb(db);
-    res.json({ materials: filtered });
+    res.json({
+      materials: filtered,
+      semesterMaterials: getSemesterMaterialsMap(db),
+    });
+  });
+
+  app.post('/api/admin/semester-materials', requireAuth('admin'), (req, res) => {
+    const body = (req.body ?? {}) as {
+      semester?: string;
+      activeCodes?: string[];
+    };
+    const semester = String(body.semester ?? '').trim();
+    if (!semester) {
+      res.status(400).json({ error: 'Periode / Semester wajib dipilih.' });
+      return;
+    }
+    const db = getDb();
+    const materials = getAvailableMaterials(db);
+    const semesters = getAvailableSemesters(db);
+    if (!semesters.includes(semester)) {
+      res.status(404).json({ error: 'Periode / Semester tidak ditemukan.' });
+      return;
+    }
+    const rawCodes = Array.isArray(body.activeCodes) ? body.activeCodes : [];
+    const normalizedForSem = normalizeSemesterMaterialsMap(
+      { [semester]: rawCodes },
+      materials,
+      semesters
+    );
+    const activeCodes = normalizedForSem[semester] ?? [];
+    if (activeCodes.length === 0) {
+      res.status(400).json({
+        error: 'Minimal harus ada 1 Materi Inti PJOK yang aktif pada periode ini.',
+      });
+      return;
+    }
+    db.semesterMaterials = {
+      ...getSemesterMaterialsMap(db),
+      [semester]: activeCodes,
+    };
+    saveDb(db);
+    res.json({ semesterMaterials: db.semesterMaterials });
   });
 
   // 13. Admin: Create, Edit, or Activate Periode / Semester + KKM (cascades to grades & activeSemester)
@@ -3063,6 +3186,9 @@ async function startServer() {
     const db = getDb();
     const semesters = [...getAvailableSemesters(db)];
     const kkmMap: Record<string, number> = { ...getSemesterKkmMap(db) };
+    const semMatsMap: Record<string, MaterialCode[]> = {
+      ...getSemesterMaterialsMap(db),
+    };
 
     if (originalName) {
       const idx = semesters.findIndex((s) => s === originalName);
@@ -3083,6 +3209,10 @@ async function startServer() {
       const previousKkm = kkmMap[originalName] ?? DEFAULT_KKM;
       if (trimmedName !== originalName) {
         delete kkmMap[originalName];
+        if (semMatsMap[originalName]) {
+          semMatsMap[trimmedName] = semMatsMap[originalName];
+          delete semMatsMap[originalName];
+        }
       }
       kkmMap[trimmedName] = parsedKkm ?? previousKkm;
 
@@ -3121,10 +3251,12 @@ async function startServer() {
 
     db.semesters = semesters;
     db.semesterKkm = kkmMap;
+    db.semesterMaterials = semMatsMap;
     saveDb(db);
     res.json({
       semesters,
       semesterKkm: kkmMap,
+      semesterMaterials: semMatsMap,
       activeSemester: db.settings.activeSemester,
     });
   });
@@ -3151,8 +3283,13 @@ async function startServer() {
     }
     const kkmMap: Record<string, number> = { ...getSemesterKkmMap(db) };
     delete kkmMap[targetName];
+    const semMatsMap: Record<string, MaterialCode[]> = {
+      ...getSemesterMaterialsMap(db),
+    };
+    delete semMatsMap[targetName];
     db.semesters = filtered;
     db.semesterKkm = kkmMap;
+    db.semesterMaterials = semMatsMap;
     if (db.settings.activeSemester === targetName) {
       db.settings.activeSemester = filtered[0];
     }
@@ -3160,6 +3297,7 @@ async function startServer() {
     res.json({
       semesters: filtered,
       semesterKkm: kkmMap,
+      semesterMaterials: semMatsMap,
       activeSemester: db.settings.activeSemester,
     });
   });
@@ -3191,11 +3329,13 @@ async function startServer() {
       db.semesterKkm = Object.fromEntries(
         semesters.map((sem) => [sem, DEFAULT_KKM])
       );
+      db.semesterMaterials = {};
       saveDb(db);
       res.json({
         materials: db.materials,
         classKkm: db.classKkm,
         semesterKkm: db.semesterKkm,
+        semesterMaterials: db.semesterMaterials,
       });
     }
   );
@@ -4368,6 +4508,111 @@ async function startServer() {
     res.json({ ok: true, entries: filtered });
   });
 
+  app.get('/api/admin/agendas', requireAuth('admin'), (_req, res) => {
+    const db = getDb();
+    res.json({ entries: getPjokAgendas(db) });
+  });
+
+  app.post('/api/admin/agendas', requireAuth('admin'), (req, res) => {
+    const body = (req.body ?? {}) as Partial<PjokAgendaEntry>;
+    const cleanClass = String(body.className ?? '').trim().slice(0, 32);
+    const cleanMaterial = String(body.materialTaught ?? '').trim().slice(0, 200);
+    if (!cleanClass) {
+      res.status(400).json({ error: 'Kelas wajib dipilih.' });
+      return;
+    }
+    if (!cleanMaterial) {
+      res.status(400).json({ error: 'Materi yang diajarkan wajib diisi.' });
+      return;
+    }
+
+    const db = getDb();
+    const list = getPjokAgendas(db);
+    const nowIso = new Date().toISOString();
+    const normalized = normalizePjokAgendaEntry({
+      ...body,
+      id:
+        typeof body.id === 'string' && body.id.trim()
+          ? body.id.trim().slice(0, 96)
+          : `agd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      semester:
+        String(body.semester ?? db.settings.activeSemester ?? '').trim() ||
+        db.settings.activeSemester,
+      teacherName:
+        String(body.teacherName ?? db.settings.teacherName ?? '').trim() ||
+        db.settings.teacherName,
+      updatedAt: nowIso,
+    });
+    if (!normalized) {
+      res.status(400).json({ error: 'Format agenda pembelajaran tidak valid.' });
+      return;
+    }
+
+    const nextList = sortPjokAgendaEntries([
+      normalized,
+      ...list.filter((item) => item.id !== normalized.id),
+    ]);
+    db.pjokAgendas = nextList;
+    saveDb(db);
+    res.json({ ok: true, entry: normalized, entries: nextList });
+  });
+
+  app.put('/api/admin/agendas/:id', requireAuth('admin'), (req, res) => {
+    const { id } = req.params;
+    const body = (req.body ?? {}) as Partial<PjokAgendaEntry>;
+    const cleanClass = String(body.className ?? '').trim().slice(0, 32);
+    const cleanMaterial = String(body.materialTaught ?? '').trim().slice(0, 200);
+    if (!cleanClass || !cleanMaterial) {
+      res.status(400).json({ error: 'Kelas dan Materi yang diajarkan wajib diisi.' });
+      return;
+    }
+
+    const db = getDb();
+    const list = getPjokAgendas(db);
+    const idx = list.findIndex((item) => item.id === id);
+    if (idx < 0) {
+      res.status(404).json({ error: 'Agenda pembelajaran tidak ditemukan.' });
+      return;
+    }
+
+    const normalized = normalizePjokAgendaEntry({
+      ...body,
+      id: list[idx].id,
+      semester:
+        String(body.semester ?? list[idx].semester ?? db.settings.activeSemester).trim() ||
+        db.settings.activeSemester,
+      teacherName:
+        String(body.teacherName ?? db.settings.teacherName ?? '').trim() ||
+        db.settings.teacherName,
+      updatedAt: new Date().toISOString(),
+    });
+    if (!normalized) {
+      res.status(400).json({ error: 'Format agenda pembelajaran tidak valid.' });
+      return;
+    }
+
+    const nextList = sortPjokAgendaEntries(
+      list.map((item, i) => (i === idx ? normalized : item))
+    );
+    db.pjokAgendas = nextList;
+    saveDb(db);
+    res.json({ ok: true, entry: normalized, entries: nextList });
+  });
+
+  app.delete('/api/admin/agendas/:id', requireAuth('admin'), (req, res) => {
+    const { id } = req.params;
+    const db = getDb();
+    const list = getPjokAgendas(db);
+    const filtered = list.filter((item) => item.id !== id);
+    if (filtered.length === list.length) {
+      res.status(404).json({ error: 'Agenda pembelajaran tidak ditemukan.' });
+      return;
+    }
+    db.pjokAgendas = filtered;
+    saveDb(db);
+    res.json({ ok: true, entries: filtered });
+  });
+
   // 14. Admin: Hydrate server cache from Cloud Firestore snapshot (keeps multi-instance & local cache aligned)
   app.post('/api/admin/hydrate', requireAuth('admin'), (req, res) => {
     const body = req.body as Partial<{
@@ -4380,6 +4625,7 @@ async function startServer() {
       availableSemesters: string[];
       semesterKkm: Record<string, number>;
       classKkm: Record<string, number>;
+      semesterMaterials: Record<string, MaterialCode[]>;
       examSettings: ExamSettings;
       examQuestions: ExamQuestion[];
       lmsModules: LmsModule[];
@@ -4387,6 +4633,7 @@ async function startServer() {
       attendanceUpdatedAtByStudent: Record<string, string>;
       futsalRegistrations: FutsalRegistrationRecord[];
       pjokSchedules: PjokScheduleEntry[];
+      pjokAgendas: PjokAgendaEntry[];
       tkjConfig: TkjConfig;
       tkjRecords: TkjAssessmentRecord[];
       forceOverwrite: boolean;
@@ -4404,6 +4651,22 @@ async function startServer() {
     }
     if (Array.isArray(body.pjokSchedules)) {
       db.pjokSchedules = normalizePjokScheduleList(body.pjokSchedules);
+    }
+    if (Array.isArray(body.pjokAgendas)) {
+      if (body.forceOverwrite || !Array.isArray(db.pjokAgendas) || db.pjokAgendas.length === 0) {
+        db.pjokAgendas = normalizePjokAgendaList(body.pjokAgendas);
+      } else {
+        const mergedMap = new Map<string, PjokAgendaEntry>();
+        const parseTs = (iso?: string) => (iso ? Date.parse(iso) || 0 : 0);
+        normalizePjokAgendaList(db.pjokAgendas).forEach((a) => mergedMap.set(a.id, a));
+        normalizePjokAgendaList(body.pjokAgendas).forEach((incomingA) => {
+          const prev = mergedMap.get(incomingA.id);
+          if (!prev || parseTs(incomingA.updatedAt) >= parseTs(prev.updatedAt)) {
+            mergedMap.set(incomingA.id, incomingA);
+          }
+        });
+        db.pjokAgendas = sortPjokAgendaEntries(Array.from(mergedMap.values()));
+      }
     }
     if (body.studentLmsProgress && typeof body.studentLmsProgress === 'object') {
       const nextAll = { ...(db.studentLmsProgress ?? {}) };
@@ -4446,6 +4709,13 @@ async function startServer() {
     }
     if (body.classKkm && typeof body.classKkm === 'object') {
       db.classKkm = normalizeClassKkmMap(body.classKkm);
+    }
+    if (body.semesterMaterials && typeof body.semesterMaterials === 'object') {
+      db.semesterMaterials = normalizeSemesterMaterialsMap(
+        body.semesterMaterials,
+        getAvailableMaterials(db),
+        getAvailableSemesters(db)
+      );
     }
     if (Array.isArray(body.students) && body.students.length > 0) {
       const existingPinMap = new Map(db.students.map((s) => [s.id, s.pinHash]));

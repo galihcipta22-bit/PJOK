@@ -15,6 +15,7 @@ import type {
   MaterialCode,
   MaterialDefinition,
   NotificationRecord,
+  PjokAgendaEntry,
   PjokScheduleEntry,
   SchoolSettings,
   StudentPresenceRecord,
@@ -25,6 +26,7 @@ import type {
 } from '../types.ts';
 import {
   createDefaultPjokSchedules,
+  normalizePjokAgendaList,
   normalizePjokScheduleList,
 } from '../utils/pjokSchedule.ts';
 import {
@@ -46,6 +48,7 @@ import {
   isPrevious7DefaultMaterials,
   migrateLegacyGrades,
   normalizeClassKkmMap,
+  normalizeSemesterMaterialsMap,
   reconcileAllGradesConsistency,
   stripSeedDefaultAttendance,
 } from '../utils/athleteAnalytics.ts';
@@ -77,6 +80,7 @@ export interface DatabaseState {
   semesters?: string[];
   semesterKkm?: Record<string, number>;
   classKkm?: Record<string, number>;
+  semesterMaterials?: Record<string, MaterialCode[]>;
   students: StoredStudent[];
   grades: GradeRecord[];
   attendance: AttendanceRecord[];
@@ -88,6 +92,7 @@ export interface DatabaseState {
   attendanceUpdatedAtByStudent?: Record<string, string>;
   futsalRegistrations?: FutsalRegistrationRecord[];
   pjokSchedules?: PjokScheduleEntry[];
+  pjokAgendas?: PjokAgendaEntry[];
   tkjConfig?: TkjConfig;
   tkjRecords?: TkjAssessmentRecord[];
   visitorStats?: VisitorStatsSummary;
@@ -234,6 +239,10 @@ function applyDbMigrations(dbState: DatabaseState): boolean {
     );
     needsMigration = true;
   }
+  if (!Array.isArray(dbState.pjokAgendas)) {
+    dbState.pjokAgendas = [];
+    needsMigration = true;
+  }
   if (!Array.isArray(dbState.semesters) || dbState.semesters.length === 0) {
     const semSet = new Set<string>(DEFAULT_SEMESTERS);
     dbState.grades.forEach((g) => {
@@ -273,6 +282,23 @@ function applyDbMigrations(dbState: DatabaseState): boolean {
       dbState.classKkm = normalizedClassKkm;
       needsMigration = true;
     }
+  }
+  if (dbState.semesterMaterials && typeof dbState.semesterMaterials === 'object') {
+    const normalizedSemMats = normalizeSemesterMaterialsMap(
+      dbState.semesterMaterials,
+      getAvailableMaterials(dbState),
+      dbState.semesters
+    );
+    if (
+      JSON.stringify(normalizedSemMats) !==
+      JSON.stringify(dbState.semesterMaterials)
+    ) {
+      dbState.semesterMaterials = normalizedSemMats;
+      needsMigration = true;
+    }
+  } else if (dbState.semesterMaterials !== undefined) {
+    dbState.semesterMaterials = {};
+    needsMigration = true;
   }
   const reconciled = reconcileAllGradesConsistency({
     students: dbState.students,
@@ -1096,6 +1122,16 @@ export function getClassKkmMap(db: DatabaseState): Record<string, number> {
   return normalizeClassKkmMap(db.classKkm);
 }
 
+export function getSemesterMaterialsMap(
+  db: DatabaseState
+): Record<string, MaterialCode[]> {
+  return normalizeSemesterMaterialsMap(
+    db.semesterMaterials,
+    getAvailableMaterials(db),
+    getAvailableSemesters(db)
+  );
+}
+
 export function getExamSettings(db: DatabaseState): ExamSettings {
   return normalizeExamSettings(db.examSettings);
 }
@@ -1157,6 +1193,11 @@ export function getPjokSchedules(db: DatabaseState): PjokScheduleEntry[] {
     );
   }
   return normalizePjokScheduleList(db.pjokSchedules);
+}
+
+export function getPjokAgendas(db: DatabaseState): PjokAgendaEntry[] {
+  if (!Array.isArray(db.pjokAgendas)) return [];
+  return normalizePjokAgendaList(db.pjokAgendas);
 }
 
 export async function dispatchWhatsappGateway(

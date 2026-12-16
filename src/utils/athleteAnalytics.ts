@@ -566,6 +566,95 @@ function buildMaterialAbbreviation(
   return base;
 }
 
+export function resolveActiveMaterialsForSemester<
+  T extends { code: string; name: string },
+>(
+  allMaterials: readonly T[],
+  semesterMaterials: Record<string, string[]> | undefined | null,
+  targetSemester?: string | null
+): T[] {
+  const catalog = Array.isArray(allMaterials) ? [...allMaterials] : [];
+  if (catalog.length === 0) return [];
+  const semKey = (targetSemester ?? '').trim();
+  if (!semKey || !semesterMaterials || typeof semesterMaterials !== 'object') {
+    return catalog;
+  }
+  const configured = semesterMaterials[semKey];
+  if (!Array.isArray(configured) || configured.length === 0) {
+    return catalog;
+  }
+  const activeSet = new Set(
+    configured.map((code) => resolveMaterialCodeAlias(String(code ?? '')))
+  );
+  const filtered = catalog.filter(
+    (m) =>
+      configured.includes(m.code) ||
+      activeSet.has(resolveMaterialCodeAlias(m.code))
+  );
+  return filtered.length > 0 ? filtered : catalog;
+}
+
+export function normalizeSemesterMaterialsMap(
+  rawMap: unknown,
+  allMaterials: ReadonlyArray<{ code: string; name?: string }>,
+  allowedSemesters?: string[]
+): Record<string, string[]> {
+  if (!rawMap || typeof rawMap !== 'object' || Array.isArray(rawMap)) {
+    return {};
+  }
+  const catalogCodes = allMaterials
+    .map((m) => String(m.code ?? '').trim().toUpperCase())
+    .filter(Boolean);
+  if (catalogCodes.length === 0) return {};
+
+  const canonicalToCatalogCode = new Map<string, string>();
+  catalogCodes.forEach((code) => {
+    const canonical = resolveMaterialCodeAlias(code);
+    if (!canonicalToCatalogCode.has(canonical)) {
+      canonicalToCatalogCode.set(canonical, code);
+    }
+  });
+
+  const allowedSemSet =
+    Array.isArray(allowedSemesters) && allowedSemesters.length > 0
+      ? new Set(
+          allowedSemesters.map((s) => String(s ?? '').trim()).filter(Boolean)
+        )
+      : null;
+
+  const out: Record<string, string[]> = {};
+  Object.entries(rawMap as Record<string, unknown>).forEach(
+    ([rawSem, rawCodes]) => {
+      const sem = String(rawSem ?? '').trim();
+      if (!sem) return;
+      if (allowedSemSet && !allowedSemSet.has(sem)) return;
+      if (!Array.isArray(rawCodes)) return;
+
+      const picked = new Set<string>();
+      rawCodes.slice(0, 50).forEach((rawCode) => {
+        const upper = String(rawCode ?? '').trim().toUpperCase();
+        if (!upper) return;
+        if (catalogCodes.includes(upper)) {
+          picked.add(upper);
+          return;
+        }
+        const mapped = canonicalToCatalogCode.get(
+          resolveMaterialCodeAlias(upper)
+        );
+        if (mapped) {
+          picked.add(mapped);
+        }
+      });
+
+      const ordered = catalogCodes.filter((code) => picked.has(code));
+      if (ordered.length > 0) {
+        out[sem] = ordered;
+      }
+    }
+  );
+  return out;
+}
+
 export function computeFutStats(
   student: StudentRecord,
   grades: GradeRecord[],
@@ -575,10 +664,53 @@ export function computeFutStats(
   tkjRecordsOrRecord?: TkjAssessmentRecord[] | TkjAssessmentRecord | null,
   tkjConfig?: Partial<TkjConfig> | null
 ): FutCardStats {
+  const hasExplicitMaterials = Boolean(materials && materials.length > 0);
+  const baseMaterialList: Array<{ code: string; name: string }> =
+    hasExplicitMaterials
+      ? materials!.map((m) => ({ code: m.code, name: m.name }))
+      : PJOK_MATERIALS.map((m) => ({ code: m.code, name: m.name }));
+
+  const namePatternsByCanonical: Record<string, RegExp> = {
+    ATLETIK: /atletik|sprint/i,
+    BOLA_BASKET: /basket/i,
+    BOLA_VOLI: /voli/i,
+    SEPAK_BOLA_FUTSAL: /sepak|futsal/i,
+    KEBUGARAN_TKJ: /kebugaran|tkj/i,
+    SENAM_IRAMA: /senam/i,
+    BULU_TANGKIS: /bulu\s*tangkis|badminton/i,
+    AKTIFITAS_AKUATIK: /aquatik|akuatik|renang/i,
+  };
+
+  const allowedUpperCodes = new Set(
+    baseMaterialList.map((m) => m.code.trim().toUpperCase())
+  );
+  const allowedCanonicalCodes = new Set(
+    baseMaterialList.map((m) => resolveMaterialCodeAlias(m.code))
+  );
+
+  const isGradeInMaterialScope = (g: GradeRecord): boolean => {
+    if (!hasExplicitMaterials) return true;
+    const upper = g.materialCode.trim().toUpperCase();
+    const canonical = resolveMaterialCodeAlias(upper);
+    if (allowedUpperCodes.has(upper) || allowedCanonicalCodes.has(canonical)) {
+      return true;
+    }
+    const text = `${g.materialCode} ${g.materialName}`;
+    for (const c of allowedCanonicalCodes) {
+      const pattern = namePatternsByCanonical[c];
+      if (pattern && pattern.test(text)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
   const scopedGrades = targetSemester
     ? grades.filter((g) => g.semester === targetSemester)
     : grades;
-  const effectiveGrades = targetSemester ? scopedGrades : grades;
+  const effectiveGrades = (targetSemester ? scopedGrades : grades).filter(
+    isGradeInMaterialScope
+  );
 
   const praktikScores = effectiveGrades
     .map((g) => g.praktikScore)
@@ -715,36 +847,22 @@ export function computeFutStats(
     label: student.primarySportInterest || 'Multisport',
   };
 
-  const baseMaterialList: Array<{ code: string; name: string }> =
-    materials && materials.length > 0
-      ? materials.map((m) => ({ code: m.code, name: m.name }))
-      : PJOK_MATERIALS.map((m) => ({ code: m.code, name: m.name }));
-
   const seenCanonicalCodes = new Set<string>(
     baseMaterialList.map((m) => resolveMaterialCodeAlias(m.code))
   );
   const combinedMaterialList = [...baseMaterialList];
-  effectiveGrades.forEach((g) => {
-    const canonical = resolveMaterialCodeAlias(g.materialCode);
-    if (!seenCanonicalCodes.has(canonical)) {
-      seenCanonicalCodes.add(canonical);
-      combinedMaterialList.push({
-        code: g.materialCode,
-        name: g.materialName || g.materialCode,
-      });
-    }
-  });
-
-  const namePatternsByCanonical: Record<string, RegExp> = {
-    ATLETIK: /atletik|sprint/i,
-    BOLA_BASKET: /basket/i,
-    BOLA_VOLI: /voli/i,
-    SEPAK_BOLA_FUTSAL: /sepak|futsal/i,
-    KEBUGARAN_TKJ: /kebugaran|tkj/i,
-    SENAM_IRAMA: /senam/i,
-    BULU_TANGKIS: /bulu\s*tangkis|badminton/i,
-    AKTIFITAS_AKUATIK: /aquatik|akuatik|renang/i,
-  };
+  if (!hasExplicitMaterials) {
+    effectiveGrades.forEach((g) => {
+      const canonical = resolveMaterialCodeAlias(g.materialCode);
+      if (!seenCanonicalCodes.has(canonical)) {
+        seenCanonicalCodes.add(canonical);
+        combinedMaterialList.push({
+          code: g.materialCode,
+          name: g.materialName || g.materialCode,
+        });
+      }
+    });
+  }
 
   const findMatchedGradeForMaterial = (mat: {
     code: string;
@@ -1255,13 +1373,21 @@ export function pickFresherStudentPayload(
       : other.tkjRecords;
   const resolvedTkjConfig = chosen.tkjConfig ?? other.tkjConfig;
 
+  const resolvedSemesterMaterials =
+    chosen.semesterMaterials ?? other.semesterMaterials;
+  const activeMats = resolveActiveMaterialsForSemester(
+    chosen.availableMaterials ?? [],
+    resolvedSemesterMaterials,
+    chosen.settings?.activeSemester
+  );
+
   const recomputedFutStats = shouldUseOtherAttendance
     ? computeFutStats(
         chosen.student,
         chosen.grades,
         finalAttendance,
         chosen.settings?.activeSemester,
-        chosen.availableMaterials,
+        activeMats,
         resolvedTkjRecords,
         resolvedTkjConfig
       )

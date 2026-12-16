@@ -241,6 +241,7 @@ export interface PublicOverviewResponse {
   semesterKkm: Record<string, number>;
   classKkm?: Record<string, number>;
   availableMaterials: { code: MaterialCode; name: string }[];
+  semesterMaterials?: Record<string, MaterialCode[]>;
   selectedClass: string;
   selectedSemester: string;
   summary: {
@@ -300,6 +301,22 @@ export interface PjokScheduleEntry {
 export interface PublicSchedulePayload {
   entries: PjokScheduleEntry[];
   publicEnabled: boolean;
+  updatedAt?: string;
+}
+
+export interface PjokAgendaEntry {
+  id: string;
+  date: string; // YYYY-MM-DD
+  semester: string;
+  className: string;
+  scheduleId?: string;
+  scheduleSlotLabel?: string;
+  materialTaught: string;
+  presentCount: number;
+  totalStudentsCount?: number;
+  attendanceSummaryText?: string;
+  teachingNotes: string;
+  teacherName?: string;
   updatedAt?: string;
 }
 
@@ -405,6 +422,7 @@ export interface StudentPortalPayload {
   semesterKkm: Record<string, number>;
   classKkm?: Record<string, number>;
   availableMaterials: { code: MaterialCode; name: string }[];
+  semesterMaterials?: Record<string, MaterialCode[]>;
   futStats: FutCardStats;
   talent: TalentRecommendation;
   lmsModules?: LmsModule[];
@@ -504,6 +522,7 @@ export interface AdminDashboardPayload {
   semesterKkm: Record<string, number>;
   classKkm?: Record<string, number>;
   availableMaterials: { code: MaterialCode; name: string }[];
+  semesterMaterials?: Record<string, MaterialCode[]>;
   defaultSnapshotInfo?: DefaultSnapshotInfo;
   examSettings?: ExamSettings;
   examQuestions?: ExamQuestion[];
@@ -516,4 +535,5 @@ export interface AdminDashboardPayload {
   tkjConfig?: TkjConfig;
   tkjRecords?: TkjAssessmentRecord[];
   pjokSchedules?: PjokScheduleEntry[];
+  pjokAgendas?: PjokAgendaEntry[];
 }

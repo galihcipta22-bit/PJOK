@@ -56,6 +56,10 @@
         "semesters": { "type": "array" },
         "semesterKkm": { "type": "object" },
         "classKkm": { "type": "object" },
+        "semesterMaterials": {
+          "type": "object",
+          "description": "Map of semester name to active PJOK material codes"
+        },
         "lmsMenuEnabled": { "type": "boolean" },
         "futsalMenuEnabled": { "type": "boolean" },
         "pjokScheduleMenuEnabled": { "type": "boolean" },
@@ -586,6 +590,42 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "entries", "publicEnabled", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "PjokAgendaEntry": {
+      "title": "PjokAgendaEntry",
+      "description": "Admin-only PJOK teaching journal/agenda entries with date, taught material, attendance count, and teaching notes",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "date": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "semester": { "type": "string", "maxLength": 64 },
+        "className": { "type": "string", "maxLength": 32 },
+        "scheduleId": { "type": "string", "maxLength": 96 },
+        "scheduleSlotLabel": { "type": "string", "maxLength": 100 },
+        "materialTaught": { "type": "string", "maxLength": 200 },
+        "presentCount": { "type": "number" },
+        "totalStudentsCount": { "type": "number" },
+        "attendanceSummaryText": { "type": "string", "maxLength": 120 },
+        "teachingNotes": { "type": "string", "maxLength": 600 },
+        "teacherName": { "type": "string", "maxLength": 120 },
+        "clientUpdatedAt": { "type": "string", "maxLength": 64 },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "date", "semester", "className", "materialTaught", "presentCount", "teachingNotes", "ownerUid", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -664,6 +704,10 @@
     "/public_schedule/{docId}": {
       "schema": { "$ref": "#/entities/PublicScheduleDoc" },
       "description": "Non-PII per-class PJOK lesson schedules and public dashboard display toggle"
+    },
+    "/pjok_agendas/{agendaId}": {
+      "schema": { "$ref": "#/entities/PjokAgendaEntry" },
+      "description": "Admin-only PJOK teaching agenda logs (date, schedule material, attendance count, notes)"
     }
   }
 }

@@ -7,9 +7,11 @@ import type {
   GradeRecord,
   LmsModule,
   MaterialDefinition,
+  PjokAgendaEntry,
   SchoolSettings,
   StudentLmsSummary,
 } from '../types.ts';
+import { formatIndonesianDateLabel } from './pjokSchedule.ts';
 import {
   formatKkmSummaryLabel,
   resolveEffectiveKkm,
@@ -1411,3 +1413,221 @@ export function generateMonthlyPdfReport(params: {
   const safeClass = classFilter.replace(/\s+/g, '_');
   doc.save(`Laporan_Bulanan_PJOK_SMPN2Ciamis_${monthLabel}_${safeClass}.pdf`);
 }
+
+export async function exportPjokAgendaToPdf(params: {
+  settings: SchoolSettings;
+  entries: PjokAgendaEntry[];
+  periodMode: 'daily' | 'monthly' | 'semester';
+  periodLabel: string;
+  classFilter: string;
+}) {
+  const { settings, entries, periodMode, periodLabel, classFilter } = params;
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+  const logoPng = await loadLogoPngDataUrl(settings.logoUrl);
+
+  const sortedEntries = [...entries].sort((a, b) => {
+    const dateDiff = a.date.localeCompare(b.date);
+    if (dateDiff !== 0) return dateDiff;
+    return a.className.localeCompare(b.className, 'id', { numeric: true });
+  });
+
+  const periodModeTitle =
+    periodMode === 'daily'
+      ? 'HARIAN (PER HARI)'
+      : periodMode === 'monthly'
+        ? 'BULANAN (PER BULAN)'
+        : 'SEMESTERAN (PER SEMESTER)';
+
+  const uniqueClasses = new Set(sortedEntries.map((e) => e.className));
+  const totalPresent = sortedEntries.reduce((sum, e) => sum + e.presentCount, 0);
+  const avgPresent = sortedEntries.length
+    ? (totalPresent / sortedEntries.length).toFixed(1)
+    : '0';
+
+  const entriesWithTotals = sortedEntries.filter(
+    (e) => typeof e.totalStudentsCount === 'number' && e.totalStudentsCount > 0
+  );
+  const avgAttendancePct = entriesWithTotals.length
+    ? `${Math.round(
+        (entriesWithTotals.reduce(
+          (sum, e) =>
+            sum +
+            Math.min(1, e.presentCount / Math.max(1, e.totalStudentsCount || 1)),
+          0
+        ) /
+          entriesWithTotals.length) *
+          100
+      )}%`
+    : '-';
+
+  const withNotesCount = sortedEntries.filter(
+    (e) => (e.teachingNotes || '').trim().length > 0
+  ).length;
+
+  const firstTableStartY = drawExecutiveFirstPageHeader({
+    doc,
+    settings,
+    logoPng,
+    kickerLabel: 'AGENDA PEMBELAJARAN & JURNAL MENGAJAR PJOK',
+    badgeLabel: `LAPORAN ${periodMode === 'daily' ? 'HARIAN' : periodMode === 'monthly' ? 'BULANAN' : 'SEMESTER'}`,
+    reportTitle: `AGENDA PEMBELAJARAN MATA PELAJARAN PJOK (${periodModeTitle})`,
+    reportSubtitle:
+      'Rekapitulasi tanggal mengajar, materi sesuai jadwal kelas, kehadiran siswa berdasarkan absensi, dan catatan pembelajaran.',
+    leftMeta: [
+      { label: 'Periode Laporan', value: periodLabel },
+      { label: 'Filter Kelas', value: classFilter || 'Semua Kelas' },
+      { label: 'Guru Pengajar', value: settings.teacherName || 'Guru PJOK' },
+    ],
+    rightMeta: [
+      { label: 'Semester Aktif', value: settings.activeSemester || '-' },
+      { label: 'NIP Guru', value: settings.teacherNip || '-' },
+      { label: 'Jumlah Entri', value: `${sortedEntries.length} Pertemuan` },
+    ],
+    kpiCards: [
+      {
+        label: 'TOTAL PERTEMUAN',
+        value: `${sortedEntries.length} Sesi`,
+        sublabel: `${uniqueClasses.size} kelas tercatat`,
+        accent: 'emerald',
+      },
+      {
+        label: 'RATA-RATA HADIR',
+        value: `${avgPresent} Siswa`,
+        sublabel:
+          avgAttendancePct !== '-'
+            ? `Persentase absen ${avgAttendancePct}`
+            : 'Per sesi pembelajaran',
+        accent: 'slate',
+      },
+      {
+        label: 'TOTAL KEHADIRAN',
+        value: `${totalPresent} Siswa`,
+        sublabel: 'Akumulasi siswa hadir sesuai absen',
+        accent: 'emerald',
+      },
+      {
+        label: 'CATATAN TEREKAM',
+        value: `${withNotesCount}/${sortedEntries.length}`,
+        sublabel: 'Pertemuan memiliki catatan guru',
+        accent: 'amber',
+      },
+    ],
+  });
+
+  const tableBody =
+    sortedEntries.length > 0
+      ? sortedEntries.map((item, idx) => {
+          const dateLabel = formatIndonesianDateLabel(item.date);
+          const classSlotInfo = item.scheduleSlotLabel
+            ? `${item.className}\n${sanitizePdfText(item.scheduleSlotLabel)}`
+            : item.className;
+          const totalCap =
+            typeof item.totalStudentsCount === 'number' &&
+            item.totalStudentsCount > 0
+              ? `${item.presentCount} / ${item.totalStudentsCount} Siswa`
+              : `${item.presentCount} Siswa`;
+          const attendanceCell = item.attendanceSummaryText
+            ? `${totalCap}\n${sanitizePdfText(item.attendanceSummaryText)}`
+            : totalCap;
+
+          return [
+            String(idx + 1),
+            dateLabel,
+            classSlotInfo,
+            sanitizePdfText(item.materialTaught),
+            attendanceCell,
+            sanitizePdfText(item.teachingNotes || '-'),
+            sanitizePdfText(item.teacherName || settings.teacherName || '-'),
+          ];
+        })
+      : [
+          [
+            '-',
+            '-',
+            '-',
+            'Belum ada agenda pembelajaran PJOK pada periode dan filter kelas yang dipilih.',
+            '-',
+            '-',
+            '-',
+          ],
+        ];
+
+  autoTable(doc, {
+    startY: firstTableStartY,
+    margin: { top: 20, left: 12, right: 12, bottom: 18 },
+    head: [
+      [
+        'No',
+        'Hari / Tanggal',
+        'Kelas & Jam Jadwal',
+        'Materi yang Diajarkan',
+        'Hadir (Sesuai Absen)',
+        'Catatan Pembelajaran',
+        'Guru / Paraf',
+      ],
+    ],
+    body: tableBody,
+    theme: 'grid',
+    styles: {
+      fontSize: 7.8,
+      cellPadding: 2.4,
+      textColor: [15, 23, 42],
+      lineColor: [226, 232, 240],
+      lineWidth: 0.25,
+      valign: 'top',
+      overflow: 'linebreak',
+    },
+    headStyles: {
+      fillColor: [15, 23, 42],
+      textColor: [255, 255, 255],
+      fontStyle: 'bold',
+      fontSize: 7.8,
+      halign: 'left',
+      valign: 'middle',
+    },
+    alternateRowStyles: {
+      fillColor: [248, 250, 252],
+    },
+    columnStyles: {
+      0: { halign: 'center', cellWidth: 9 },
+      1: { cellWidth: 33 },
+      2: { cellWidth: 36, fontStyle: 'bold' },
+      3: { cellWidth: 56 },
+      4: { cellWidth: 40 },
+      5: { cellWidth: 'auto' },
+      6: { cellWidth: 30 },
+    },
+    didDrawPage: (data) => {
+      if (data.pageNumber > 1) {
+        drawContinuationHeader({
+          doc,
+          schoolName: settings.schoolName || 'SMP Negeri 2 Ciamis',
+          reportTitle: 'AGENDA PEMBELAJARAN PJOK',
+          rightMeta: `${periodLabel} | ${classFilter || 'Semua Kelas'}`,
+        });
+      }
+    },
+  });
+
+  drawFooterAndSignature({
+    doc,
+    settings,
+    reportTitle: 'AGENDA PEMBELAJARAN PJOK',
+    continuationMeta: `${periodLabel} | ${classFilter || 'Semua Kelas'}`,
+    legendLines: [
+      `Periode Laporan: ${periodLabel} (${periodModeTitle})`,
+      'Materi pembelajaran disinkronkan dengan Jadwal Pelajaran PJOK per kelas.',
+      'Jumlah siswa hadir disinkronkan dari data absensi kelas pada tanggal terkait.',
+    ],
+  });
+
+  const safePeriod = periodLabel
+    .replace(/[^A-Za-z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 48);
+  const safeClass = (classFilter || 'Semua_Kelas')
+    .replace(/[^A-Za-z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  doc.save(`Agenda_Pembelajaran_PJOK_${periodMode}_${safePeriod}_${safeClass}.pdf`);
+}
+

@@ -45,6 +45,7 @@ import {
   syncFutsalRegistrationsToCloud,
   syncGradeDeltaToCloud,
   syncLmsModulesToCloud,
+  syncPjokAgendasDeltaToCloud,
   syncPjokScheduleToCloud,
   syncStudentLmsProgressDeltaToCloud,
   syncStudentsDeltaToCloud,
@@ -73,6 +74,7 @@ import {
   analyzeTalent,
   computeFutStats,
   pickFresherStudentPayload,
+  resolveActiveMaterialsForSemester,
 } from './utils/athleteAnalytics.ts';
 import {
   DEFAULT_EXAM_QUESTIONS,
@@ -473,6 +475,8 @@ export default function App() {
                   synced = await syncFutsalRegistrationsToCloud(serverPayload);
                 } else if (effectiveSyncScope === 'schedule') {
                   synced = await syncPjokScheduleToCloud(serverPayload);
+                } else if (effectiveSyncScope === 'agendas') {
+                  synced = await syncPjokAgendasDeltaToCloud(serverPayload);
                 } else {
                   synced = await syncFullDatabaseToCloud(serverPayload);
                 }
@@ -577,6 +581,8 @@ export default function App() {
                 await syncFutsalRegistrationsToCloud(existingPayload);
             } else if (syncScope === 'schedule') {
               loadedCloud = await syncPjokScheduleToCloud(existingPayload);
+            } else if (syncScope === 'agendas') {
+              loadedCloud = await syncPjokAgendasDeltaToCloud(existingPayload);
             } else {
               loadedCloud = await syncFullDatabaseToCloud(existingPayload);
             }
@@ -868,12 +874,17 @@ export default function App() {
         }
         const sGrades = nextGrades.filter((g) => g.studentId === stu.id);
         const sAtt = prev.attendance.filter((a) => a.studentId === stu.id);
+        const activeSemMats = resolveActiveMaterialsForSemester(
+          prev.availableMaterials,
+          prev.semesterMaterials,
+          prev.settings.activeSemester
+        );
         const futStats = computeFutStats(
           stu,
           sGrades,
           sAtt,
           prev.settings.activeSemester,
-          prev.availableMaterials,
+          activeSemMats,
           prev.tkjRecords,
           prev.tkjConfig
         );
@@ -961,11 +972,14 @@ export default function App() {
         | 'tkj_config'
         | 'tkj_records'
         | 'schedule'
+        | 'agendas'
         | 'full' = 'full',
       targetStudentIds?: string[],
       extraMeta?: {
         affectedTkjRecordIds?: string[];
         deletedTkjRecordIds?: string[];
+        affectedAgendaIds?: string[];
+        deletedAgendaIds?: string[];
       }
     ): Promise<{ cloudSynced: boolean; warning?: string }> => {
       adminDataRef.current = nextPayload;
@@ -1019,6 +1033,11 @@ export default function App() {
             });
           } else if (scope === 'schedule') {
             await syncPjokScheduleToCloud(nextPayload);
+          } else if (scope === 'agendas') {
+            await syncPjokAgendasDeltaToCloud(nextPayload, {
+              affectedAgendaIds: extraMeta?.affectedAgendaIds,
+              deletedAgendaIds: extraMeta?.deletedAgendaIds,
+            });
           } else {
             await syncFullDatabaseToCloud(nextPayload);
           }
@@ -1029,7 +1048,8 @@ export default function App() {
             scope !== 'lms_progress_overwrite' &&
             scope !== 'futsal' &&
             scope !== 'tkj_config' &&
-            scope !== 'tkj_records'
+            scope !== 'tkj_records' &&
+            scope !== 'agendas'
           ) {
             void fetchPublicOverview(selectedClass, selectedSemester);
             void fetchPublicExam();

@@ -14,6 +14,7 @@ import type {
   MaterialCode,
   MaterialDefinition,
   NotificationRecord,
+  PjokAgendaEntry,
   PjokScheduleDay,
   PjokScheduleEntry,
   SchoolSettings,
@@ -24,10 +25,14 @@ import type {
 import {
   createDefaultPjokSchedules,
   getScheduleEntryMatchKey,
+  normalizePjokAgendaEntry,
+  normalizePjokAgendaList,
   normalizePjokScheduleDay,
   normalizePjokScheduleList,
   normalizeScheduleTime,
+  saveLocalAdminAgendas,
   saveLocalPublicSchedule,
+  sortPjokAgendaEntries,
   sortPjokScheduleEntries,
 } from '../utils/pjokSchedule.ts';
 import {
@@ -60,7 +65,9 @@ import {
   computeFutStats,
   extractActiveClasses,
   normalizeClassKkmMap,
+  normalizeSemesterMaterialsMap,
   reconcileAllGradesConsistency,
+  resolveActiveMaterialsForSemester,
   resolveEffectiveKkm,
   resolveMaterialCodeAlias,
 } from '../utils/athleteAnalytics.ts';
@@ -173,8 +180,14 @@ export function recomputeStudentSummaries(
   activeSemester: string,
   availableMaterials: { code: MaterialCode; name: string }[],
   tkjRecords?: TkjAssessmentRecord[],
-  tkjConfig?: TkjConfig
+  tkjConfig?: TkjConfig,
+  semesterMaterials?: Record<string, MaterialCode[]>
 ): AdminStudentSummary[] {
+  const activeSemMaterials = resolveActiveMaterialsForSemester(
+    availableMaterials,
+    semesterMaterials,
+    activeSemester
+  );
   return students.map((stu) => {
     const sGrades = grades.filter((g) => g.studentId === stu.id);
     const sAtt = attendance.filter((a) => a.studentId === stu.id);
@@ -186,7 +199,7 @@ export function recomputeStudentSummaries(
       sGrades,
       sAtt,
       activeSemester,
-      availableMaterials,
+      activeSemMaterials,
       tkjRecords,
       tkjConfig
     );
@@ -867,7 +880,8 @@ export function applyImportGradesCloudLocal(
     payload.settings.activeSemester,
     availableMaterials,
     payload.tkjRecords,
-    payload.tkjConfig
+    payload.tkjConfig,
+    payload.semesterMaterials
   );
 
   return {
@@ -986,7 +1000,8 @@ export function applySaveStudentCloudLocal(
     payload.settings.activeSemester,
     payload.availableMaterials,
     payload.tkjRecords,
-    payload.tkjConfig
+    payload.tkjConfig,
+    payload.semesterMaterials
   );
   const savedStudent = nextStudents.find((s) => s.id === targetId)!;
 
@@ -1190,7 +1205,8 @@ export function applyImportStudentsCloudLocal(
     payload.settings.activeSemester,
     payload.availableMaterials,
     payload.tkjRecords,
-    payload.tkjConfig
+    payload.tkjConfig,
+    payload.semesterMaterials
   );
 
   return {
@@ -1374,7 +1390,8 @@ export function applyAttendanceScanCloudLocal(
     payload.settings.activeSemester,
     payload.availableMaterials,
     payload.tkjRecords,
-    payload.tkjConfig
+    payload.tkjConfig,
+    payload.semesterMaterials
   );
 
   return {
@@ -1466,7 +1483,8 @@ export function applyMarkAbsentCloudLocal(
     payload.settings.activeSemester,
     payload.availableMaterials,
     payload.tkjRecords,
-    payload.tkjConfig
+    payload.tkjConfig,
+    payload.semesterMaterials
   );
 
   const stampedMap = { ...(payload.attendanceUpdatedAtByStudent ?? {}) };
@@ -1623,7 +1641,8 @@ export function applyManualAttendanceBatchCloudLocal(
     payload.settings.activeSemester,
     payload.availableMaterials,
     payload.tkjRecords,
-    payload.tkjConfig
+    payload.tkjConfig,
+    payload.semesterMaterials
   );
 
   const manualStampMap = { ...(payload.attendanceUpdatedAtByStudent ?? {}) };
@@ -1670,7 +1689,8 @@ export function applyResetAttendanceCloudLocal(
       payload.settings.activeSemester,
       payload.availableMaterials,
       payload.tkjRecords,
-      payload.tkjConfig
+      payload.tkjConfig,
+      payload.semesterMaterials
     );
     return {
       removedCount,
@@ -1702,7 +1722,8 @@ export function applyResetAttendanceCloudLocal(
     payload.settings.activeSemester,
     payload.availableMaterials,
     payload.tkjRecords,
-    payload.tkjConfig
+    payload.tkjConfig,
+    payload.semesterMaterials
   );
 
   return {
@@ -1788,6 +1809,9 @@ export function applySaveMaterialCloudLocal(
 
   const materials = [...payload.availableMaterials];
   let nextGrades = payload.grades;
+  let nextSemesterMaterials: Record<string, MaterialCode[]> = {
+    ...(payload.semesterMaterials ?? {}),
+  };
 
   if (params.originalCode) {
     const targetIdx = materials.findIndex(
@@ -1811,6 +1835,17 @@ export function applySaveMaterialCloudLocal(
         ? { ...g, materialCode: rawCode, materialName: trimmedName }
         : g
     );
+    if (rawCode !== params.originalCode) {
+      const updatedMap: Record<string, MaterialCode[]> = {};
+      Object.entries(nextSemesterMaterials).forEach(([sem, codes]) => {
+        if (!Array.isArray(codes)) return;
+        const replaced = Array.from(
+          new Set(codes.map((c) => (c === params.originalCode ? rawCode : c)))
+        );
+        if (replaced.length > 0) updatedMap[sem] = replaced;
+      });
+      nextSemesterMaterials = updatedMap;
+    }
   } else {
     if (materials.some((m) => m.code === rawCode)) {
       return {
@@ -1819,6 +1854,12 @@ export function applySaveMaterialCloudLocal(
       };
     }
     materials.push({ code: rawCode, name: trimmedName });
+    const updatedMap: Record<string, MaterialCode[]> = {};
+    Object.entries(nextSemesterMaterials).forEach(([sem, codes]) => {
+      if (!Array.isArray(codes) || codes.length === 0) return;
+      updatedMap[sem] = codes.includes(rawCode) ? codes : [...codes, rawCode];
+    });
+    nextSemesterMaterials = updatedMap;
   }
 
   const nextStudents = recomputeStudentSummaries(
@@ -1828,7 +1869,8 @@ export function applySaveMaterialCloudLocal(
     payload.settings.activeSemester,
     materials,
     payload.tkjRecords,
-    payload.tkjConfig
+    payload.tkjConfig,
+    nextSemesterMaterials
   );
 
   return {
@@ -1837,6 +1879,7 @@ export function applySaveMaterialCloudLocal(
     nextPayload: {
       ...payload,
       availableMaterials: materials,
+      semesterMaterials: nextSemesterMaterials,
       grades: nextGrades,
       students: nextStudents,
     },
@@ -1863,6 +1906,14 @@ export function applyDeleteMaterialCloudLocal(
   if (filtered.length === payload.availableMaterials.length) {
     return { ok: false, error: 'Materi tidak ditemukan.' };
   }
+  const nextSemesterMaterials: Record<string, MaterialCode[]> = {};
+  Object.entries(payload.semesterMaterials ?? {}).forEach(([sem, codes]) => {
+    if (!Array.isArray(codes)) return;
+    const remaining = codes.filter((c) => c !== code);
+    nextSemesterMaterials[sem] =
+      remaining.length > 0 ? remaining : [filtered[0].code];
+  });
+
   const nextStudents = recomputeStudentSummaries(
     payload.students,
     payload.grades,
@@ -1870,7 +1921,8 @@ export function applyDeleteMaterialCloudLocal(
     payload.settings.activeSemester,
     filtered,
     payload.tkjRecords,
-    payload.tkjConfig
+    payload.tkjConfig,
+    nextSemesterMaterials
   );
   return {
     ok: true,
@@ -1878,6 +1930,66 @@ export function applyDeleteMaterialCloudLocal(
     nextPayload: {
       ...payload,
       availableMaterials: filtered,
+      semesterMaterials: nextSemesterMaterials,
+      students: nextStudents,
+    },
+  };
+}
+
+export function applySaveSemesterMaterialsCloudLocal(
+  payload: AdminDashboardPayload,
+  params: { semester: string; activeCodes: string[] }
+):
+  | {
+      ok: true;
+      semesterMaterials: Record<string, MaterialCode[]>;
+      nextPayload: AdminDashboardPayload;
+    }
+  | { ok: false; error: string } {
+  const semester = String(params.semester ?? '').trim();
+  if (!semester) {
+    return { ok: false, error: 'Periode / Semester wajib dipilih.' };
+  }
+  if (!payload.availableSemesters.includes(semester)) {
+    return { ok: false, error: 'Periode / Semester tidak ditemukan.' };
+  }
+  const normalized = normalizeSemesterMaterialsMap(
+    { [semester]: params.activeCodes },
+    payload.availableMaterials,
+    payload.availableSemesters
+  );
+  const activeForSem = normalized[semester] ?? [];
+  if (activeForSem.length === 0) {
+    return {
+      ok: false,
+      error:
+        'Minimal harus ada 1 Materi Inti PJOK yang aktif pada periode ini.',
+    };
+  }
+  const nextSemesterMaterials: Record<string, MaterialCode[]> = {
+    ...normalizeSemesterMaterialsMap(
+      payload.semesterMaterials,
+      payload.availableMaterials,
+      payload.availableSemesters
+    ),
+    [semester]: activeForSem,
+  };
+  const nextStudents = recomputeStudentSummaries(
+    payload.students,
+    payload.grades,
+    payload.attendance,
+    payload.settings.activeSemester,
+    payload.availableMaterials,
+    payload.tkjRecords,
+    payload.tkjConfig,
+    nextSemesterMaterials
+  );
+  return {
+    ok: true,
+    semesterMaterials: nextSemesterMaterials,
+    nextPayload: {
+      ...payload,
+      semesterMaterials: nextSemesterMaterials,
       students: nextStudents,
     },
   };
@@ -1913,6 +2025,9 @@ export function applySaveSemesterCloudLocal(
 
   const semesters = [...payload.availableSemesters];
   const kkmMap: Record<string, number> = { ...payload.semesterKkm };
+  const semMatsMap: Record<string, MaterialCode[]> = {
+    ...(payload.semesterMaterials ?? {}),
+  };
   let nextGrades = payload.grades;
   let nextActiveSemester = payload.settings.activeSemester;
 
@@ -1931,6 +2046,10 @@ export function applySaveSemesterCloudLocal(
     const prevKkm = kkmMap[params.originalName] ?? DEFAULT_KKM;
     if (trimmedName !== params.originalName) {
       delete kkmMap[params.originalName];
+      if (semMatsMap[params.originalName]) {
+        semMatsMap[trimmedName] = semMatsMap[params.originalName];
+        delete semMatsMap[params.originalName];
+      }
     }
     kkmMap[trimmedName] = parsedKkm ?? prevKkm;
     nextGrades = payload.grades.map((g) =>
@@ -1975,7 +2094,8 @@ export function applySaveSemesterCloudLocal(
     nextActiveSemester,
     payload.availableMaterials,
     payload.tkjRecords,
-    payload.tkjConfig
+    payload.tkjConfig,
+    semMatsMap
   );
 
   return {
@@ -1988,6 +2108,7 @@ export function applySaveSemesterCloudLocal(
       settings: nextSettings,
       availableSemesters: semesters,
       semesterKkm: kkmMap,
+      semesterMaterials: semMatsMap,
       grades: nextGrades,
       students: nextStudents,
     },
@@ -2017,10 +2138,23 @@ export function applyDeleteSemesterCloudLocal(
   }
   const kkmMap = { ...payload.semesterKkm };
   delete kkmMap[targetName];
+  const semMatsMap = { ...(payload.semesterMaterials ?? {}) };
+  delete semMatsMap[targetName];
   const nextActive =
     payload.settings.activeSemester === targetName
       ? filtered[0]
       : payload.settings.activeSemester;
+
+  const nextStudents = recomputeStudentSummaries(
+    payload.students,
+    payload.grades,
+    payload.attendance,
+    nextActive,
+    payload.availableMaterials,
+    payload.tkjRecords,
+    payload.tkjConfig,
+    semMatsMap
+  );
 
   return {
     ok: true,
@@ -2029,6 +2163,8 @@ export function applyDeleteSemesterCloudLocal(
       ...payload,
       availableSemesters: filtered,
       semesterKkm: kkmMap,
+      semesterMaterials: semMatsMap,
+      students: nextStudents,
       settings: {
         ...payload.settings,
         activeSemester: nextActive,
@@ -2068,11 +2204,13 @@ export function applyResetDefaultCurriculumCloudLocal(
     payload.settings.activeSemester,
     defaultMaterials,
     payload.tkjRecords,
-    payload.tkjConfig
+    payload.tkjConfig,
+    {}
   );
   return {
     ...payload,
     availableMaterials: defaultMaterials,
+    semesterMaterials: {},
     classKkm: { ...DEFAULT_CLASS_KKM },
     semesterKkm: nextSemesterKkm,
     students: nextStudents,
@@ -2963,7 +3101,8 @@ export function applySaveTkjConfigCloudLocal(
     payload.settings.activeSemester,
     payload.availableMaterials,
     nextTkjRecords,
-    cleanConfig
+    cleanConfig,
+    payload.semesterMaterials
   );
   return {
     ok: true,
@@ -3049,7 +3188,8 @@ export function applySaveTkjRecordsBatchCloudLocal(
     payload.settings.activeSemester,
     payload.availableMaterials,
     nextTkjRecords,
-    cleanConfig
+    cleanConfig,
+    payload.semesterMaterials
   );
 
   return {
@@ -3087,7 +3227,8 @@ export function applyDeleteTkjRecordCloudLocal(
     payload.settings.activeSemester,
     payload.availableMaterials,
     nextTkjRecords,
-    cleanConfig
+    cleanConfig,
+    payload.semesterMaterials
   );
   return {
     ok: true,
@@ -3305,6 +3446,104 @@ export function applyImportPjokSchedulesCloudLocal(
     nextPayload: {
       ...payload,
       pjokSchedules: nextList,
+    },
+  };
+}
+
+export function applySavePjokAgendaEntryCloudLocal(
+  payload: AdminDashboardPayload,
+  input: Partial<PjokAgendaEntry> & {
+    date: string;
+    className: string;
+    materialTaught: string;
+    presentCount: number;
+    teachingNotes?: string;
+  }
+):
+  | {
+      ok: true;
+      entry: PjokAgendaEntry;
+      entries: PjokAgendaEntry[];
+      nextPayload: AdminDashboardPayload;
+    }
+  | { ok: false; error: string } {
+  const cleanClass = String(input.className ?? '').trim().slice(0, 32);
+  const cleanMaterial = String(input.materialTaught ?? '').trim().slice(0, 200);
+  if (!cleanClass) {
+    return { ok: false, error: 'Kelas wajib dipilih.' };
+  }
+  if (!cleanMaterial) {
+    return { ok: false, error: 'Materi yang diajarkan wajib diisi.' };
+  }
+
+  const existingList = normalizePjokAgendaList(payload.pjokAgendas ?? []);
+  const targetId = String(input.id ?? '').trim();
+  const idx = targetId ? existingList.findIndex((e) => e.id === targetId) : -1;
+  const nowIso = new Date().toISOString();
+
+  const normalized = normalizePjokAgendaEntry({
+    ...input,
+    id:
+      idx >= 0
+        ? existingList[idx].id
+        : targetId ||
+          `agd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    semester:
+      String(input.semester ?? payload.settings.activeSemester ?? '').trim() ||
+      payload.settings.activeSemester,
+    teacherName:
+      String(input.teacherName ?? payload.settings.teacherName ?? '').trim() ||
+      payload.settings.teacherName,
+    updatedAt: nowIso,
+  });
+
+  if (!normalized) {
+    return { ok: false, error: 'Format agenda pembelajaran tidak valid.' };
+  }
+
+  const nextList = sortPjokAgendaEntries(
+    idx >= 0
+      ? existingList.map((item, i) => (i === idx ? normalized : item))
+      : [normalized, ...existingList]
+  );
+  saveLocalAdminAgendas(nextList);
+
+  return {
+    ok: true,
+    entry: normalized,
+    entries: nextList,
+    nextPayload: {
+      ...payload,
+      pjokAgendas: nextList,
+    },
+  };
+}
+
+export function applyDeletePjokAgendaEntryCloudLocal(
+  payload: AdminDashboardPayload,
+  agendaId: string
+):
+  | {
+      ok: true;
+      deletedId: string;
+      entries: PjokAgendaEntry[];
+      nextPayload: AdminDashboardPayload;
+    }
+  | { ok: false; error: string } {
+  const existingList = normalizePjokAgendaList(payload.pjokAgendas ?? []);
+  const target = existingList.find((e) => e.id === agendaId);
+  if (!target) {
+    return { ok: false, error: 'Agenda pembelajaran tidak ditemukan.' };
+  }
+  const nextList = existingList.filter((e) => e.id !== agendaId);
+  saveLocalAdminAgendas(nextList);
+  return {
+    ok: true,
+    deletedId: target.id,
+    entries: nextList,
+    nextPayload: {
+      ...payload,
+      pjokAgendas: nextList,
     },
   };
 }
