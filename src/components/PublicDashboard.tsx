@@ -393,15 +393,6 @@ export function PublicDashboard({
         </div>
       </section>
 
-      {/* Jadwal Jam Pelajaran PJOK Per Kelas (Public, controllable via Admin Hide/Show) */}
-      {isScheduleMenuVisible && (
-        <PjokScheduleShowcase
-          entries={pjokSchedules}
-          settings={settings}
-          highlightedClass={selectedClass}
-        />
-      )}
-
       {/* Full-Width 4-Column KPI Strip */}
       <section
         aria-label="Ringkasan Nilai Kelas"
@@ -835,6 +826,15 @@ export function PublicDashboard({
           </div>
         )}
       </section>
+
+      {/* Jadwal Jam Pelajaran PJOK Per Kelas (Public, controllable via Admin Hide/Show) */}
+      {isScheduleMenuVisible && (
+        <PjokScheduleShowcase
+          entries={pjokSchedules}
+          settings={settings}
+          highlightedClass={selectedClass}
+        />
+      )}
 
       {/* Protected Individual Student Access CTA */}
       <section
