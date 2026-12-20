@@ -2,14 +2,18 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import express, { type NextFunction, type Request, type Response } from 'express';
+import { GoogleGenAI } from '@google/genai';
 import { createServer as createViteServer } from 'vite';
 import {
   DEFAULT_KKM,
+  appendChangeHistory,
   buildWhatsappUrl,
   dispatchWhatsappGateway,
+  getAiReferenceHistory,
   getAvailableClasses,
   getAvailableMaterials,
   getAvailableSemesters,
+  getChangeHistory,
   getClassKkmMap,
   getDb,
   getDefaultSnapshotInfo,
@@ -23,6 +27,7 @@ import {
   getSemesterMaterialsMap,
   getStudentLmsProgressMap,
   getAllStudentLmsProgress,
+  getTeachingResources,
   getTkjConfig,
   getTkjRecords,
   hashSecret,
@@ -34,9 +39,11 @@ import {
   saveDb,
 } from './src/server/db.ts';
 import type {
+  AiReferenceRecord,
   AttendanceMethod,
   AttendanceRecord,
   AttendanceStatus,
+  ChangeHistoryEntry,
   DeviceCategory,
   ExamQuestion,
   ExamSettings,
@@ -54,6 +61,8 @@ import type {
   SchoolSettings,
   StudentOnlineActivity,
   StudentPresenceRecord,
+  TeachingResourceGrade,
+  TeachingResourceItem,
   TkjAssessmentRecord,
   TkjConfig,
   TopStudentOverviewItem,
@@ -61,6 +70,20 @@ import type {
   VisitorPageKey,
   VisitorStatsSummary,
 } from './src/types.ts';
+import {
+  MAX_CHANGE_HISTORY_ENTRIES,
+  buildChangeHistoryEntry,
+  normalizeChangeHistoryList,
+  parseHistorySnapshot,
+} from './src/utils/changeHistory.ts';
+import {
+  createDefaultTeachingResources,
+  normalizeAiReferenceList,
+  normalizeAiReferenceRecord,
+  normalizeTeachingResourceItem,
+  normalizeTeachingResourceList,
+  sanitizeExternalUrl,
+} from './src/utils/teachingResources.ts';
 import {
   createDefaultPjokSchedules,
   getScheduleEntryMatchKey,
@@ -185,6 +208,94 @@ function requireAuth(role: 'student' | 'admin') {
     (req as Request & { auth?: AuthPayload }).auth = payload;
     next();
   };
+}
+
+let cachedFirebaseApiKey: string | null | undefined;
+function getFirebaseWebApiKey(): string | null {
+  if (cachedFirebaseApiKey !== undefined) return cachedFirebaseApiKey;
+  try {
+    const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    if (fs.existsSync(cfgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf-8')) as {
+        apiKey?: string;
+      };
+      cachedFirebaseApiKey =
+        typeof parsed.apiKey === 'string' && parsed.apiKey.trim()
+          ? parsed.apiKey.trim()
+          : null;
+      return cachedFirebaseApiKey;
+    }
+  } catch {
+    // ignore read failure
+  }
+  cachedFirebaseApiKey = null;
+  return null;
+}
+
+const AUTHORIZED_ADMIN_EMAILS = new Set(['galihcipta22@gmail.com']);
+
+async function requireAdminOrCloudToken(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  const bearer = extractBearer(req);
+  const localPayload = verifyToken(bearer);
+  if (localPayload && localPayload.role === 'admin') {
+    (req as Request & { auth?: AuthPayload }).auth = localPayload;
+    next();
+    return;
+  }
+
+  const firebaseIdTokenHeader = req.headers['x-firebase-id-token'];
+  const idToken =
+    typeof firebaseIdTokenHeader === 'string' && firebaseIdTokenHeader.trim()
+      ? firebaseIdTokenHeader.trim()
+      : bearer && !bearer.startsWith('cloud-admin:') && bearer.split('.').length === 3
+        ? bearer
+        : '';
+
+  if (idToken) {
+    const apiKey = getFirebaseWebApiKey();
+    if (apiKey) {
+      try {
+        const verifyRes = await fetch(
+          `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ idToken }),
+          }
+        );
+        if (verifyRes.ok) {
+          const data = (await verifyRes.json()) as {
+            users?: Array<{ email?: string; emailVerified?: boolean; localId?: string }>;
+          };
+          const user = data.users?.[0];
+          const email = String(user?.email ?? '').trim().toLowerCase();
+          if (user?.emailVerified && AUTHORIZED_ADMIN_EMAILS.has(email)) {
+            (req as Request & { auth?: AuthPayload }).auth = {
+              role: 'admin',
+              username: email,
+              exp: Date.now() + 3600_000,
+            };
+            next();
+            return;
+          }
+          res.status(403).json({
+            error: 'Akun Google ini tidak memiliki akses administrator.',
+          });
+          return;
+        }
+      } catch {
+        // fall through to 401
+      }
+    }
+  }
+
+  res.status(401).json({
+    error: 'Sesi admin tidak valid atau belum login. Silakan login ulang sebagai Admin.',
+  });
 }
 
 async function startServer() {
@@ -1463,6 +1574,9 @@ async function startServer() {
       futsalRegistrations: getFutsalRegistrations(db),
       pjokSchedules: getPjokSchedules(db),
       pjokAgendas: getPjokAgendas(db),
+      teachingResources: getTeachingResources(db),
+      aiReferenceHistory: getAiReferenceHistory(db),
+      changeHistory: getChangeHistory(db),
       tkjConfig,
       tkjRecords,
       onlineStudents: getSerializedOnlineStudents(),
@@ -4609,8 +4723,444 @@ async function startServer() {
       return;
     }
     db.pjokAgendas = filtered;
+    appendChangeHistory(
+      db,
+      buildChangeHistoryEntry({
+        actor: db.settings.teacherName,
+        scope: 'agendas',
+        action: 'Hapus Agenda Ajar',
+        summary: `Menghapus catatan agenda pembelajaran ID ${id}.`,
+        entityCount: 1,
+        snapshot: { version: 1, scope: 'agendas', pjokAgendas: list },
+      })
+    );
     saveDb(db);
     res.json({ ok: true, entries: filtered });
+  });
+
+  // 13b. Admin: Sumber Ajar (Curriculum Books, Guides, Links) CRUD
+  app.get('/api/admin/teaching-resources', requireAuth('admin'), (_req, res) => {
+    const db = getDb();
+    res.json({
+      resources: getTeachingResources(db),
+      aiReferences: getAiReferenceHistory(db),
+    });
+  });
+
+  app.post('/api/admin/teaching-resources', requireAuth('admin'), (req, res) => {
+    const body = (req.body ?? {}) as Partial<TeachingResourceItem>;
+    const safeUrl = sanitizeExternalUrl(body.url);
+    const title = String(body.title ?? '').trim().slice(0, 180);
+    if (!title) {
+      res.status(400).json({ error: 'Judul buku / sumber ajar wajib diisi.' });
+      return;
+    }
+    if (!safeUrl) {
+      res.status(400).json({
+        error: 'Link sumber ajar wajib berupa URL valid yang diawali http:// atau https://.',
+      });
+      return;
+    }
+    const db = getDb();
+    const currentList = getTeachingResources(db);
+    const normalized = normalizeTeachingResourceItem({
+      ...body,
+      title,
+      url: safeUrl,
+      id:
+        typeof body.id === 'string' && body.id.trim()
+          ? body.id.trim().slice(0, 96)
+          : `res-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      isDefault: false,
+      updatedAt: new Date().toISOString(),
+    });
+    if (!normalized) {
+      res.status(400).json({ error: 'Format sumber ajar tidak valid.' });
+      return;
+    }
+    const nextList = [
+      normalized,
+      ...currentList.filter((item) => item.id !== normalized.id),
+    ];
+    appendChangeHistory(
+      db,
+      buildChangeHistoryEntry({
+        actor: db.settings.teacherName,
+        scope: 'resources',
+        action: 'Tambah Sumber Ajar',
+        summary: `Menambahkan sumber ajar "${normalized.title}".`,
+        entityCount: 1,
+        snapshot: { version: 1, scope: 'resources', teachingResources: currentList },
+      })
+    );
+    db.teachingResources = nextList;
+    saveDb(db);
+    res.json({ ok: true, item: normalized, resources: nextList });
+  });
+
+  app.put('/api/admin/teaching-resources/:id', requireAuth('admin'), (req, res) => {
+    const { id } = req.params;
+    const body = (req.body ?? {}) as Partial<TeachingResourceItem>;
+    const db = getDb();
+    const currentList = getTeachingResources(db);
+    const idx = currentList.findIndex((item) => item.id === id);
+    if (idx < 0) {
+      res.status(404).json({ error: 'Sumber ajar tidak ditemukan.' });
+      return;
+    }
+    const safeUrl = sanitizeExternalUrl(body.url ?? currentList[idx].url);
+    if (!safeUrl) {
+      res.status(400).json({
+        error: 'Link sumber ajar wajib berupa URL valid (http:// atau https://).',
+      });
+      return;
+    }
+    const normalized = normalizeTeachingResourceItem({
+      ...currentList[idx],
+      ...body,
+      id: currentList[idx].id,
+      url: safeUrl,
+      updatedAt: new Date().toISOString(),
+    });
+    if (!normalized) {
+      res.status(400).json({ error: 'Format sumber ajar tidak valid.' });
+      return;
+    }
+    const nextList = currentList.map((item, i) => (i === idx ? normalized : item));
+    appendChangeHistory(
+      db,
+      buildChangeHistoryEntry({
+        actor: db.settings.teacherName,
+        scope: 'resources',
+        action: 'Edit Sumber Ajar',
+        summary: `Memperbarui sumber ajar "${normalized.title}".`,
+        entityCount: 1,
+        snapshot: { version: 1, scope: 'resources', teachingResources: currentList },
+      })
+    );
+    db.teachingResources = nextList;
+    saveDb(db);
+    res.json({ ok: true, item: normalized, resources: nextList });
+  });
+
+  app.delete('/api/admin/teaching-resources/:id', requireAuth('admin'), (req, res) => {
+    const { id } = req.params;
+    const db = getDb();
+    const currentList = getTeachingResources(db);
+    const target = currentList.find((item) => item.id === id);
+    if (!target) {
+      res.status(404).json({ error: 'Sumber ajar tidak ditemukan.' });
+      return;
+    }
+    const nextList = currentList.filter((item) => item.id !== id);
+    appendChangeHistory(
+      db,
+      buildChangeHistoryEntry({
+        actor: db.settings.teacherName,
+        scope: 'resources',
+        action: 'Hapus Sumber Ajar',
+        summary: `Menghapus sumber ajar "${target.title}".`,
+        entityCount: 1,
+        snapshot: { version: 1, scope: 'resources', teachingResources: currentList },
+      })
+    );
+    db.teachingResources = nextList;
+    saveDb(db);
+    res.json({ ok: true, resources: nextList });
+  });
+
+  app.post('/api/admin/teaching-resources/reset-defaults', requireAuth('admin'), (_req, res) => {
+    const db = getDb();
+    const currentList = getTeachingResources(db);
+    const defaults = createDefaultTeachingResources();
+    const customItems = currentList.filter((item) => !item.isDefault);
+    const nextList = [...defaults, ...customItems];
+    appendChangeHistory(
+      db,
+      buildChangeHistoryEntry({
+        actor: db.settings.teacherName,
+        scope: 'resources',
+        action: 'Reset Buku Bawaan',
+        summary: 'Memulihkan daftar buku resmi PJOK Kurikulum Merdeka bawaan.',
+        entityCount: defaults.length,
+        snapshot: { version: 1, scope: 'resources', teachingResources: currentList },
+      })
+    );
+    db.teachingResources = nextList;
+    saveDb(db);
+    res.json({ ok: true, resources: nextList });
+  });
+
+  // 13c. Admin: AI Assistant for PJOK Teaching References (server-side Gemini Interactions API)
+  app.post(
+    '/api/admin/ai/teaching-reference',
+    (req, res, next) => {
+      void requireAdminOrCloudToken(req, res, next);
+    },
+    async (req, res) => {
+      const apiKey = process.env.GEMINI_API_KEY?.trim();
+      if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+        res.status(503).json({
+          error:
+            'Kunci Gemini API belum dikonfigurasi. Silakan tambahkan GEMINI_API_KEY di panel Settings > Secrets.',
+        });
+        return;
+      }
+
+      const body = (req.body ?? {}) as {
+        prompt?: string;
+        gradeLevel?: TeachingResourceGrade;
+        materialName?: string;
+        topic?: string;
+      };
+      const cleanPrompt = String(body.prompt ?? '').trim().slice(0, 1000);
+      if (cleanPrompt.length < 4) {
+        res.status(400).json({
+          error: 'Pertanyaan terlalu singkat. Tuliskan kebutuhan bahan ajar minimal 4 karakter.',
+        });
+        return;
+      }
+
+      const gradeLevel: TeachingResourceGrade =
+        body.gradeLevel === 'VII' ||
+        body.gradeLevel === 'VIII' ||
+        body.gradeLevel === 'IX'
+          ? body.gradeLevel
+          : 'SEMUA';
+      const materialName = String(body.materialName ?? '').trim().slice(0, 120);
+
+      const db = getDb();
+      const resources = getTeachingResources(db);
+      const bookContext = resources
+        .slice(0, 12)
+        .map(
+          (r) =>
+            `- ${r.title} (${r.bookType}, Kelas ${r.gradeLevel}, ${r.publisher}): ${r.url}`
+        )
+        .join('\n');
+
+      const systemInstruction = [
+        'Anda adalah asisten kurikulum PJOK (Pendidikan Jasmani, Olahraga, dan Kesehatan) SMP yang berpengalaman dengan Kurikulum Merdeka (Fase D).',
+        'Jawab dalam bahasa Indonesia yang rapi, terstruktur, praktis, dan siap digunakan guru PJOK untuk menyusun modul ajar, tujuan pembelajaran, kegiatan inti, diferensiasi gerak, asesmen, refleksi, serta rekomendasi sumber buku/referensi.',
+        'Gunakan format markdown sederhana (judul bagian dengan ###, daftar poin dengan -, penebalan **...**). Jangan gunakan HTML mentah.',
+        'Jika menyebut buku resmi pemerintah, prioritaskan rujukan Buku Guru & Buku Siswa PJOK SMP Kemendikbudristek/Kemendikdasmen (SIBI: buku.kemendikdasmen.go.id / buku.kemdikbud.go.id). Jangan mengarang URL halaman PDF spesifik yang belum pasti.',
+        `Konteks Sekolah: ${db.settings.schoolName || 'SMP Negeri 2 Ciamis'} | Semester Aktif: ${db.settings.activeSemester || 'Ganjil'}.`,
+        gradeLevel !== 'SEMUA' ? `Fokus Jenjang: Kelas ${gradeLevel} SMP (Fase D).` : 'Fokus Jenjang: SMP Kelas VII-IX (Fase D).',
+        materialName ? `Fokus Materi Inti: ${materialName}.` : '',
+        bookContext ? `\nKatalog buku sumber yang tersedia di portal:\n${bookContext}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      try {
+        const ai = new GoogleGenAI({
+          apiKey,
+          httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+        });
+        const interaction = await ai.interactions.create({
+          model: 'gemini-helium',
+          input: cleanPrompt,
+          system_instruction: systemInstruction,
+          store: false,
+        });
+        const answer = String(interaction.output_text ?? '').trim();
+        if (!answer) {
+          res.status(502).json({
+            error: 'AI tidak mengembalikan jawaban. Silakan coba ulangi pertanyaan Anda.',
+          });
+          return;
+        }
+
+        const record: AiReferenceRecord = {
+          id: `air-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          prompt: cleanPrompt,
+          answer,
+          topic:
+            String(body.topic ?? '').trim().slice(0, 120) ||
+            (materialName ? `${materialName} (Kelas ${gradeLevel})` : cleanPrompt.slice(0, 72)),
+          gradeLevel,
+          ...(materialName ? { materialName } : {}),
+          createdAt: new Date().toISOString(),
+        };
+
+        const currentRefs = getAiReferenceHistory(db);
+        const nextRefs = [record, ...currentRefs].slice(0, 30);
+        db.aiReferenceHistory = nextRefs;
+        saveDb(db);
+
+        res.json({ ok: true, record, aiReferences: nextRefs });
+      } catch (err) {
+        const rawMsg = err instanceof Error ? err.message : String(err);
+        const lower = rawMsg.toLowerCase();
+        if (lower.includes('api_key_invalid') || lower.includes('403') || lower.includes('permission')) {
+          res.status(502).json({
+            error:
+              'Akses Gemini API ditolak atau kunci tidak valid. Periksa GEMINI_API_KEY di panel Settings > Secrets.',
+          });
+          return;
+        }
+        if (lower.includes('429') || lower.includes('quota') || lower.includes('rate')) {
+          res.status(429).json({
+            error:
+              'Batas permintaan AI sementara tercapai. Tunggu beberapa saat lalu coba kembali.',
+          });
+          return;
+        }
+        console.error('Gemini teaching reference error:', rawMsg);
+        res.status(502).json({
+          error: 'Gagal menghubungi layanan AI referensi ajar. Silakan coba kembali.',
+        });
+      }
+    }
+  );
+
+  app.delete('/api/admin/ai/teaching-reference/:id', requireAuth('admin'), (req, res) => {
+    const { id } = req.params;
+    const db = getDb();
+    const current = getAiReferenceHistory(db);
+    const next = current.filter((item) => item.id !== id);
+    db.aiReferenceHistory = next;
+    saveDb(db);
+    res.json({ ok: true, aiReferences: next });
+  });
+
+  // 13d. Admin: Change History & Restore
+  app.get('/api/admin/history', requireAuth('admin'), (_req, res) => {
+    const db = getDb();
+    res.json({ history: getChangeHistory(db) });
+  });
+
+  app.post('/api/admin/history/restore', requireAuth('admin'), (req, res) => {
+    const { revisionId } = (req.body ?? {}) as { revisionId?: string };
+    const cleanId = String(revisionId ?? '').trim();
+    if (!cleanId) {
+      res.status(400).json({ error: 'ID riwayat perubahan wajib dipilih.' });
+      return;
+    }
+    const db = getDb();
+    const history = getChangeHistory(db);
+    const entry = history.find((item) => item.id === cleanId);
+    if (!entry) {
+      res.status(404).json({ error: 'Riwayat perubahan tidak ditemukan.' });
+      return;
+    }
+    const snapshot = parseHistorySnapshot(entry);
+    if (!snapshot) {
+      res.status(400).json({
+        error: 'Entri riwayat ini tidak memiliki salinan pemulihan yang dapat dikembalikan.',
+      });
+      return;
+    }
+
+    // Build pre-restore backup entry so the rollback itself can be undone
+    const backupSnapshot: Record<string, unknown> = {
+      version: 1,
+      scope: 'restore',
+    };
+    if (snapshot.settings) backupSnapshot.settings = { ...db.settings };
+    if (snapshot.curriculum) {
+      backupSnapshot.curriculum = {
+        availableMaterials: getAvailableMaterials(db),
+        availableSemesters: getAvailableSemesters(db),
+        semesterKkm: getSemesterKkmMap(db),
+        classKkm: getClassKkmMap(db),
+        semesterMaterials: getSemesterMaterialsMap(db),
+      };
+    }
+    if (snapshot.pjokSchedules) backupSnapshot.pjokSchedules = getPjokSchedules(db);
+    if (snapshot.pjokAgendas) backupSnapshot.pjokAgendas = getPjokAgendas(db);
+    if (snapshot.teachingResources) backupSnapshot.teachingResources = getTeachingResources(db);
+    if (snapshot.examSettings) backupSnapshot.examSettings = getExamSettings(db);
+    if (snapshot.examQuestions) backupSnapshot.examQuestions = getExamQuestions(db);
+    if (snapshot.lmsModules) backupSnapshot.lmsModules = getLmsModules(db);
+    if (snapshot.futsalRegistrations) backupSnapshot.futsalRegistrations = getFutsalRegistrations(db);
+    if (snapshot.tkjConfig) backupSnapshot.tkjConfig = getTkjConfig(db);
+
+    if (snapshot.settings) {
+      db.settings = {
+        ...db.settings,
+        ...snapshot.settings,
+        logoUrl: snapshot.settings.logoUrl ?? db.settings.logoUrl,
+        heroImageUrl: snapshot.settings.heroImageUrl ?? db.settings.heroImageUrl,
+        whatsappGatewayToken:
+          snapshot.settings.whatsappGatewayToken ?? db.settings.whatsappGatewayToken,
+      };
+    }
+    if (snapshot.curriculum) {
+      if (Array.isArray(snapshot.curriculum.availableMaterials)) {
+        db.materials = snapshot.curriculum.availableMaterials;
+      }
+      if (Array.isArray(snapshot.curriculum.availableSemesters)) {
+        db.semesters = snapshot.curriculum.availableSemesters;
+      }
+      if (snapshot.curriculum.semesterKkm) db.semesterKkm = snapshot.curriculum.semesterKkm;
+      if (snapshot.curriculum.classKkm) db.classKkm = snapshot.curriculum.classKkm;
+      if (snapshot.curriculum.semesterMaterials) {
+        db.semesterMaterials = snapshot.curriculum.semesterMaterials;
+      }
+    }
+    if (snapshot.pjokSchedules) db.pjokSchedules = normalizePjokScheduleList(snapshot.pjokSchedules);
+    if (snapshot.pjokAgendas) db.pjokAgendas = normalizePjokAgendaList(snapshot.pjokAgendas);
+    if (snapshot.teachingResources) db.teachingResources = normalizeTeachingResourceList(snapshot.teachingResources);
+    if (snapshot.examSettings) db.examSettings = normalizeExamSettings(snapshot.examSettings);
+    if (snapshot.examQuestions) db.examQuestions = normalizeExamQuestionList(snapshot.examQuestions);
+    if (snapshot.lmsModules) db.lmsModules = normalizeLmsModuleList(snapshot.lmsModules);
+    if (snapshot.futsalRegistrations) db.futsalRegistrations = snapshot.futsalRegistrations;
+    if (snapshot.tkjConfig) db.tkjConfig = normalizeTkjConfig(snapshot.tkjConfig);
+
+    const applyPatch = <T extends { id: string }>(
+      list: T[],
+      patch: { before: T[]; addedIds: string[] }
+    ): T[] => {
+      const added = new Set(patch.addedIds ?? []);
+      const restoreMap = new Map(patch.before.map((item) => [item.id, item]));
+      const out: T[] = [];
+      const seen = new Set<string>();
+      for (const cur of list) {
+        if (added.has(cur.id)) continue;
+        if (restoreMap.has(cur.id)) {
+          out.push(restoreMap.get(cur.id)!);
+          seen.add(cur.id);
+        } else {
+          out.push(cur);
+        }
+      }
+      for (const [id, prev] of restoreMap.entries()) {
+        if (!seen.has(id)) out.push(prev);
+      }
+      return out;
+    };
+
+    if (snapshot.gradesPatch) {
+      db.grades = applyPatch(db.grades, snapshot.gradesPatch);
+    }
+    if (snapshot.attendancePatch) {
+      db.attendance = applyPatch(db.attendance, snapshot.attendancePatch);
+    }
+    if (snapshot.tkjRecordsPatch) {
+      db.tkjRecords = applyPatch(getTkjRecords(db), snapshot.tkjRecordsPatch);
+    }
+
+    const rollbackEntry = buildChangeHistoryEntry({
+      actor: db.settings.teacherName,
+      scope: 'restore',
+      action: 'Pulihkan Riwayat',
+      summary: `Mengembalikan data ke kondisi sebelum: "${entry.action}".`,
+      entityCount: entry.entityCount,
+      snapshot: backupSnapshot as unknown as Parameters<typeof buildChangeHistoryEntry>[0]['snapshot'],
+    });
+    const nextHistory = appendChangeHistory(db, rollbackEntry);
+    saveDb(db);
+    res.json({ ok: true, restoredFrom: entry.id, history: nextHistory });
+  });
+
+  app.delete('/api/admin/history/:id', requireAuth('admin'), (req, res) => {
+    const { id } = req.params;
+    const db = getDb();
+    const next = getChangeHistory(db).filter((item) => item.id !== id);
+    db.changeHistory = next;
+    saveDb(db);
+    res.json({ ok: true, history: next });
   });
 
   // 14. Admin: Hydrate server cache from Cloud Firestore snapshot (keeps multi-instance & local cache aligned)
@@ -4634,6 +5184,9 @@ async function startServer() {
       futsalRegistrations: FutsalRegistrationRecord[];
       pjokSchedules: PjokScheduleEntry[];
       pjokAgendas: PjokAgendaEntry[];
+      teachingResources: TeachingResourceItem[];
+      aiReferenceHistory: AiReferenceRecord[];
+      changeHistory: ChangeHistoryEntry[];
       tkjConfig: TkjConfig;
       tkjRecords: TkjAssessmentRecord[];
       forceOverwrite: boolean;
@@ -4651,6 +5204,25 @@ async function startServer() {
     }
     if (Array.isArray(body.pjokSchedules)) {
       db.pjokSchedules = normalizePjokScheduleList(body.pjokSchedules);
+    }
+    if (Array.isArray(body.teachingResources)) {
+      db.teachingResources = normalizeTeachingResourceList(body.teachingResources);
+    }
+    if (Array.isArray(body.aiReferenceHistory)) {
+      const mergedMap = new Map<string, AiReferenceRecord>();
+      getAiReferenceHistory(db).forEach((r) => mergedMap.set(r.id, r));
+      normalizeAiReferenceList(body.aiReferenceHistory).forEach((r) => mergedMap.set(r.id, r));
+      db.aiReferenceHistory = Array.from(mergedMap.values())
+        .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
+        .slice(0, 30);
+    }
+    if (Array.isArray(body.changeHistory)) {
+      const mergedMap = new Map<string, ChangeHistoryEntry>();
+      getChangeHistory(db).forEach((h) => mergedMap.set(h.id, h));
+      normalizeChangeHistoryList(body.changeHistory).forEach((h) => mergedMap.set(h.id, h));
+      db.changeHistory = Array.from(mergedMap.values())
+        .sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || ''))
+        .slice(0, MAX_CHANGE_HISTORY_ENTRIES);
     }
     if (Array.isArray(body.pjokAgendas)) {
       if (body.forceOverwrite || !Array.isArray(db.pjokAgendas) || db.pjokAgendas.length === 0) {

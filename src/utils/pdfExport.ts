@@ -3,6 +3,7 @@ import autoTable from 'jspdf-autotable';
 import { resolveCloudMediaUrl } from '../components/CloudImage.tsx';
 import type {
   AdminStudentSummary,
+  AiReferenceRecord,
   AttendanceRecord,
   GradeRecord,
   LmsModule,
@@ -10,7 +11,12 @@ import type {
   PjokAgendaEntry,
   SchoolSettings,
   StudentLmsSummary,
+  TeachingResourceItem,
 } from '../types.ts';
+import {
+  TEACHING_RESOURCE_GRADE_LABELS,
+  TEACHING_RESOURCE_TYPE_LABELS,
+} from './teachingResources.ts';
 import { formatIndonesianDateLabel } from './pjokSchedule.ts';
 import {
   formatKkmSummaryLabel,
@@ -1630,4 +1636,350 @@ export async function exportPjokAgendaToPdf(params: {
     .replace(/^_+|_+$/g, '');
   doc.save(`Agenda_Pembelajaran_PJOK_${periodMode}_${safePeriod}_${safeClass}.pdf`);
 }
+
+export async function exportTeachingResourcesToPdf(params: {
+  settings: SchoolSettings;
+  resources: TeachingResourceItem[];
+  availableMaterials: { code: string; name: string }[];
+  filterLabel?: string;
+}): Promise<void> {
+  const { settings, resources, availableMaterials, filterLabel = 'Semua Jenjang & Tipe' } = params;
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+  const logoPng = await loadLogoPngDataUrl(settings.logoUrl);
+
+  const matMap = new Map(availableMaterials.map((m) => [m.code, m.name]));
+  const bukuGuruCount = resources.filter((r) => r.bookType === 'BUKU_GURU').length;
+  const bukuSiswaCount = resources.filter((r) => r.bookType === 'BUKU_SISWA').length;
+
+  const startY = drawExecutiveFirstPageHeader({
+    doc,
+    settings,
+    logoPng,
+    kickerLabel: 'Katalog Sumber Ajar PJOK',
+    badgeLabel: 'KURIKULUM MERDEKA',
+    reportTitle: 'DAFTAR BUKU & SUMBER BELAJAR PJOK',
+    reportSubtitle:
+      'Kompilasi Buku Panduan Guru, Buku Siswa, Modul Ajar, dan Tautan Resmi Kurikulum Merdeka (Fase D)',
+    leftMeta: [
+      { label: 'Satuan Pend.', value: settings.schoolName || 'SMP Negeri 2 Ciamis' },
+      { label: 'Guru PJOK', value: settings.teacherName || '-' },
+      { label: 'Semester Aktif', value: settings.activeSemester || '-' },
+    ],
+    rightMeta: [
+      { label: 'Filter Katalog', value: filterLabel },
+      { label: 'Kurikulum', value: 'Kurikulum Merdeka (Fase D)' },
+      { label: 'Jumlah Sumber', value: `${resources.length} Dokumen / Link` },
+    ],
+    kpiCards: [
+      { label: 'TOTAL SUMBER', value: String(resources.length), sublabel: 'Buku & tautan aktif', accent: 'slate' },
+      { label: 'BUKU GURU', value: String(bukuGuruCount), sublabel: 'Panduan pendidik', accent: 'emerald' },
+      { label: 'BUKU SISWA', value: String(bukuSiswaCount), sublabel: 'Teks peserta didik', accent: 'amber' },
+      {
+        label: 'LAINNYA',
+        value: String(Math.max(0, resources.length - bukuGuruCount - bukuSiswaCount)),
+        sublabel: 'Modul, panduan & media',
+        accent: 'slate',
+      },
+    ],
+  });
+
+  const body =
+    resources.length > 0
+      ? resources.map((r, idx) => {
+          const matLabels =
+            r.materialCodes.length > 0
+              ? r.materialCodes
+                  .slice(0, 4)
+                  .map((c) => matMap.get(c) || c)
+                  .join(', ') + (r.materialCodes.length > 4 ? ` (+${r.materialCodes.length - 4})` : '')
+              : 'Lintas Materi';
+          return [
+            String(idx + 1),
+            sanitizePdfText(r.title),
+            sanitizePdfText(TEACHING_RESOURCE_TYPE_LABELS[r.bookType] || r.bookType),
+            sanitizePdfText(TEACHING_RESOURCE_GRADE_LABELS[r.gradeLevel] || r.gradeLevel),
+            sanitizePdfText(`${r.publisher}${r.year ? ` (${r.year})` : ''}`),
+            sanitizePdfText(matLabels),
+            sanitizePdfText(r.url),
+          ];
+        })
+      : [['-', 'Belum ada sumber ajar pada filter yang dipilih.', '-', '-', '-', '-', '-']];
+
+  autoTable(doc, {
+    startY,
+    margin: { top: 20, left: 12, right: 12, bottom: 18 },
+    head: [['No', 'Judul Buku / Sumber', 'Jenis', 'Jenjang', 'Penerbit / Tahun', 'Materi Terkait', 'Tautan Resmi']],
+    body,
+    theme: 'grid',
+    styles: {
+      fontSize: 7.5,
+      cellPadding: 2.3,
+      textColor: [15, 23, 42],
+      lineColor: [226, 232, 240],
+      lineWidth: 0.25,
+      valign: 'top',
+      overflow: 'linebreak',
+    },
+    headStyles: {
+      fillColor: [15, 23, 42],
+      textColor: [255, 255, 255],
+      fontStyle: 'bold',
+      fontSize: 7.6,
+    },
+    alternateRowStyles: { fillColor: [248, 250, 252] },
+    columnStyles: {
+      0: { halign: 'center', cellWidth: 9 },
+      1: { cellWidth: 64, fontStyle: 'bold' },
+      2: { cellWidth: 25 },
+      3: { cellWidth: 26 },
+      4: { cellWidth: 46 },
+      5: { cellWidth: 48 },
+      6: { cellWidth: 'auto', textColor: [4, 120, 87] },
+    },
+    didDrawPage: (data) => {
+      if (data.pageNumber > 1) {
+        drawContinuationHeader({
+          doc,
+          schoolName: settings.schoolName || 'SMP Negeri 2 Ciamis',
+          reportTitle: 'DAFTAR BUKU & SUMBER BELAJAR PJOK',
+          rightMeta: filterLabel,
+        });
+      }
+    },
+  });
+
+  drawFooterAndSignature({
+    doc,
+    settings,
+    reportTitle: 'DAFTAR BUKU & SUMBER BELAJAR PJOK',
+    continuationMeta: filterLabel,
+    legendLines: [
+      'Sumber resmi utama dapat diakses gratis melalui portal SIBI Kemendikdasmen / Kemendikbudristek.',
+      'Guru dapat menambahkan modul ajar, artikel, atau tautan video mandiri melalui menu Sumber Ajar.',
+    ],
+  });
+
+  doc.save(`Katalog_Sumber_Ajar_PJOK_${new Date().toISOString().slice(0, 10)}.pdf`);
+}
+
+export async function exportAiTeachingReferenceToPdf(params: {
+  settings: SchoolSettings;
+  records: AiReferenceRecord[];
+  title?: string;
+}): Promise<void> {
+  const { settings, records, title } = params;
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const logoPng = await loadLogoPngDataUrl(settings.logoUrl);
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const marginX = 12;
+  const usableW = pageWidth - marginX * 2;
+  const reportTitle = title || 'REFERENSI BAHAN AJAR PJOK (AI)';
+
+  let cursorY = drawExecutiveFirstPageHeader({
+    doc,
+    settings,
+    logoPng,
+    kickerLabel: 'Asisten Kurikulum PJOK',
+    badgeLabel: 'REFERENSI AI',
+    reportTitle,
+    reportSubtitle:
+      'Ringkasan rekomendasi bahan ajar, kegiatan pembelajaran, asesmen, dan sumber rujukan PJOK Kurikulum Merdeka',
+    leftMeta: [
+      { label: 'Satuan Pend.', value: settings.schoolName || 'SMP Negeri 2 Ciamis' },
+      { label: 'Guru PJOK', value: settings.teacherName || '-' },
+      { label: 'Semester Aktif', value: settings.activeSemester || '-' },
+    ],
+    rightMeta: [
+      { label: 'Jumlah Catatan', value: `${records.length} Referensi` },
+      { label: 'Kurikulum', value: 'Kurikulum Merdeka (Fase D)' },
+      {
+        label: 'Tanggal Cetak',
+        value: new Date().toLocaleDateString('id-ID', {
+          day: '2-digit',
+          month: 'short',
+          year: 'numeric',
+        }),
+      },
+    ],
+    kpiCards: [
+      { label: 'REFERENSI', value: String(records.length), sublabel: 'Tersimpan di dokumen', accent: 'emerald' },
+      {
+        label: 'JENJANG',
+        value:
+          records.length === 1
+            ? TEACHING_RESOURCE_GRADE_LABELS[records[0].gradeLevel]
+            : 'Fase D SMP',
+        sublabel: 'Kelas VII - IX',
+        accent: 'slate',
+      },
+      {
+        label: 'MATERI',
+        value:
+          records.length === 1 && records[0].materialName
+            ? records[0].materialName.slice(0, 18)
+            : 'Multi Topik',
+        sublabel: 'Sesuai permintaan guru',
+        accent: 'amber',
+      },
+    ],
+  });
+
+  const ensureSpace = (needed: number) => {
+    if (cursorY + needed > pageHeight - 20) {
+      doc.addPage();
+      drawContinuationHeader({
+        doc,
+        schoolName: settings.schoolName || 'SMP Negeri 2 Ciamis',
+        reportTitle,
+        rightMeta: settings.activeSemester || 'Kurikulum Merdeka',
+      });
+      cursorY = 23;
+    }
+  };
+
+  records.forEach((rec, recIdx) => {
+    ensureSpace(26);
+
+    // Header band per Q&A record
+    doc.setFillColor(236, 253, 245);
+    doc.setDrawColor(167, 243, 208);
+    doc.setLineWidth(0.3);
+    doc.roundedRect(marginX, cursorY, usableW, 13, 1.6, 1.6, 'FD');
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9.5);
+    doc.setTextColor(6, 95, 70);
+    doc.text(
+      fitTextToWidth(
+        doc,
+        `${recIdx + 1}. ${rec.topic || 'Referensi Pembelajaran PJOK'}`,
+        usableW - 6
+      ),
+      marginX + 3,
+      cursorY + 5.6
+    );
+
+    const dateLabel = new Date(rec.createdAt).toLocaleDateString('id-ID', {
+      day: '2-digit',
+      month: 'long',
+      year: 'numeric',
+    });
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.2);
+    doc.setTextColor(71, 85, 105);
+    doc.text(
+      fitTextToWidth(
+        doc,
+        `${TEACHING_RESOURCE_GRADE_LABELS[rec.gradeLevel]}${rec.materialName ? ` | Materi: ${rec.materialName}` : ''} | ${dateLabel}`,
+        usableW - 6
+      ),
+      marginX + 3,
+      cursorY + 10.3
+    );
+    cursorY += 16;
+
+    // Prompt block
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.setTextColor(51, 65, 85);
+    ensureSpace(8);
+    doc.text('Pertanyaan Guru:', marginX, cursorY);
+    cursorY += 4.2;
+
+    doc.setFont('helvetica', 'italic');
+    doc.setFontSize(8.3);
+    doc.setTextColor(30, 41, 59);
+    const promptLines = doc.splitTextToSize(sanitizePdfText(rec.prompt), usableW - 4) as string[];
+    promptLines.forEach((line) => {
+      ensureSpace(5);
+      doc.text(line, marginX + 2, cursorY);
+      cursorY += 4.2;
+    });
+    cursorY += 2.5;
+
+    // Answer body (simple markdown lines)
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.setTextColor(5, 150, 105);
+    ensureSpace(7);
+    doc.text('Rekomendasi Referensi Ajar:', marginX, cursorY);
+    cursorY += 4.5;
+
+    const rawLines = String(rec.answer ?? '').split(/\r?\n/);
+    for (const rawLine of rawLines) {
+      const trimmed = rawLine.trim();
+      if (!trimmed) {
+        cursorY += 2.2;
+        continue;
+      }
+
+      const headingMatch = trimmed.match(/^#{1,4}\s+(.*)$/);
+      if (headingMatch) {
+        ensureSpace(8);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(8.9);
+        doc.setTextColor(15, 23, 42);
+        const headingText = sanitizePdfText(headingMatch[1].replace(/\*\*/g, ''));
+        const wrapped = doc.splitTextToSize(headingText, usableW) as string[];
+        wrapped.forEach((l) => {
+          ensureSpace(5.2);
+          doc.text(l, marginX, cursorY);
+          cursorY += 4.6;
+        });
+        continue;
+      }
+
+      const isBullet = /^[-*•]\s+/.test(trimmed) || /^\d+[.)]\s+/.test(trimmed);
+      const cleanLine = sanitizePdfText(
+        trimmed.replace(/^[-*•]\s+/, '- ').replace(/\*\*/g, '')
+      );
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8.2);
+      doc.setTextColor(30, 41, 59);
+      const indent = isBullet ? 3.5 : 0;
+      const wrapped = doc.splitTextToSize(cleanLine, usableW - indent) as string[];
+      wrapped.forEach((l) => {
+        ensureSpace(4.8);
+        doc.text(l, marginX + indent, cursorY);
+        cursorY += 4.2;
+      });
+    }
+
+    cursorY += 6;
+    if (recIdx < records.length - 1) {
+      ensureSpace(4);
+      doc.setDrawColor(226, 232, 240);
+      doc.setLineWidth(0.3);
+      doc.line(marginX, cursorY - 2, pageWidth - marginX, cursorY - 2);
+      cursorY += 3;
+    }
+  });
+
+  // Update lastAutoTable position workaround for signature placement
+  (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable = {
+    finalY: Math.min(cursorY, pageHeight - 52),
+  };
+
+  drawFooterAndSignature({
+    doc,
+    settings,
+    reportTitle,
+    continuationMeta: settings.activeSemester || 'Kurikulum Merdeka',
+    legendLines: [
+      'Dokumen disusun menggunakan fitur Asisten Referensi Ajar AI pada Portal PJOK.',
+      'Guru diharapkan meninjau dan menyesuaikan aktivitas dengan kondisi sarana, prasarana, dan keamanan peserta didik.',
+    ],
+  });
+
+  const slug =
+    records.length === 1
+      ? records[0].topic
+          .replace(/[^A-Za-z0-9_-]+/g, '_')
+          .replace(/^_+|_+$/g, '')
+          .slice(0, 36)
+      : `Kumpulan_${records.length}_Referensi`;
+  doc.save(`Referensi_Ajar_PJOK_AI_${slug || 'Dokumen'}.pdf`);
+}
+
 

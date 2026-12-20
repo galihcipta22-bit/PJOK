@@ -511,6 +511,72 @@ export interface VisitorStatsSummary {
   updatedAt: string;
 }
 
+export type TeachingResourceType =
+  | 'BUKU_GURU'
+  | 'BUKU_SISWA'
+  | 'MODUL_AJAR'
+  | 'PANDUAN'
+  | 'VIDEO'
+  | 'ARTIKEL';
+
+export type TeachingResourceGrade = 'VII' | 'VIII' | 'IX' | 'SEMUA';
+
+export interface TeachingResourceItem {
+  id: string;
+  title: string;
+  bookType: TeachingResourceType;
+  gradeLevel: TeachingResourceGrade;
+  curriculum: string;
+  publisher: string;
+  author?: string;
+  year: string;
+  materialCodes: string[];
+  description: string;
+  url: string;
+  isDefault?: boolean;
+  updatedAt: string;
+}
+
+export interface AiReferenceRecord {
+  id: string;
+  prompt: string;
+  answer: string;
+  topic: string;
+  gradeLevel: TeachingResourceGrade;
+  materialName?: string;
+  createdAt: string;
+}
+
+export type ChangeHistoryScope =
+  | 'settings'
+  | 'curriculum'
+  | 'grades'
+  | 'students'
+  | 'attendance'
+  | 'tkj'
+  | 'schedule'
+  | 'agendas'
+  | 'resources'
+  | 'lms'
+  | 'exam'
+  | 'futsal'
+  | 'full'
+  | 'restore';
+
+export interface ChangeHistoryEntry {
+  id: string;
+  timestamp: string;
+  actor: string;
+  scope: ChangeHistoryScope;
+  action: string;
+  summary: string;
+  entityCount?: number;
+  restorable: boolean;
+  note?: string;
+  /** JSON-serialized ChangeHistorySnapshot (size-bounded for Firestore safety) */
+  snapshotJson?: string;
+}
+
 export interface AdminDashboardPayload {
   settings: SchoolSettings;
   students: AdminStudentSummary[];
@@ -536,4 +602,7 @@ export interface AdminDashboardPayload {
   tkjRecords?: TkjAssessmentRecord[];
   pjokSchedules?: PjokScheduleEntry[];
   pjokAgendas?: PjokAgendaEntry[];
+  teachingResources?: TeachingResourceItem[];
+  aiReferenceHistory?: AiReferenceRecord[];
+  changeHistory?: ChangeHistoryEntry[];
 }

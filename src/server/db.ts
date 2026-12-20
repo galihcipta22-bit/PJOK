@@ -2,9 +2,11 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
+  AiReferenceRecord,
   AttendanceMethod,
   AttendanceRecord,
   AttendanceStatus,
+  ChangeHistoryEntry,
   DefaultSnapshotInfo,
   ExamQuestion,
   ExamSettings,
@@ -20,10 +22,20 @@ import type {
   SchoolSettings,
   StudentPresenceRecord,
   StudentRecord,
+  TeachingResourceItem,
   TkjAssessmentRecord,
   TkjConfig,
   VisitorStatsSummary,
 } from '../types.ts';
+import {
+  MAX_CHANGE_HISTORY_ENTRIES,
+  normalizeChangeHistoryList,
+} from '../utils/changeHistory.ts';
+import {
+  createDefaultTeachingResources,
+  normalizeAiReferenceList,
+  normalizeTeachingResourceList,
+} from '../utils/teachingResources.ts';
 import {
   createDefaultPjokSchedules,
   normalizePjokAgendaList,
@@ -93,6 +105,9 @@ export interface DatabaseState {
   futsalRegistrations?: FutsalRegistrationRecord[];
   pjokSchedules?: PjokScheduleEntry[];
   pjokAgendas?: PjokAgendaEntry[];
+  teachingResources?: TeachingResourceItem[];
+  aiReferenceHistory?: AiReferenceRecord[];
+  changeHistory?: ChangeHistoryEntry[];
   tkjConfig?: TkjConfig;
   tkjRecords?: TkjAssessmentRecord[];
   visitorStats?: VisitorStatsSummary;
@@ -241,6 +256,18 @@ function applyDbMigrations(dbState: DatabaseState): boolean {
   }
   if (!Array.isArray(dbState.pjokAgendas)) {
     dbState.pjokAgendas = [];
+    needsMigration = true;
+  }
+  if (!Array.isArray(dbState.teachingResources) || dbState.teachingResources.length === 0) {
+    dbState.teachingResources = createDefaultTeachingResources();
+    needsMigration = true;
+  }
+  if (!Array.isArray(dbState.aiReferenceHistory)) {
+    dbState.aiReferenceHistory = [];
+    needsMigration = true;
+  }
+  if (!Array.isArray(dbState.changeHistory)) {
+    dbState.changeHistory = [];
     needsMigration = true;
   }
   if (!Array.isArray(dbState.semesters) || dbState.semesters.length === 0) {
@@ -1198,6 +1225,36 @@ export function getPjokSchedules(db: DatabaseState): PjokScheduleEntry[] {
 export function getPjokAgendas(db: DatabaseState): PjokAgendaEntry[] {
   if (!Array.isArray(db.pjokAgendas)) return [];
   return normalizePjokAgendaList(db.pjokAgendas);
+}
+
+export function getTeachingResources(db: DatabaseState): TeachingResourceItem[] {
+  if (!Array.isArray(db.teachingResources) || db.teachingResources.length === 0) {
+    return createDefaultTeachingResources();
+  }
+  return normalizeTeachingResourceList(db.teachingResources);
+}
+
+export function getAiReferenceHistory(db: DatabaseState): AiReferenceRecord[] {
+  if (!Array.isArray(db.aiReferenceHistory)) return [];
+  return normalizeAiReferenceList(db.aiReferenceHistory);
+}
+
+export function getChangeHistory(db: DatabaseState): ChangeHistoryEntry[] {
+  if (!Array.isArray(db.changeHistory)) return [];
+  return normalizeChangeHistoryList(db.changeHistory);
+}
+
+export function appendChangeHistory(
+  db: DatabaseState,
+  entry: ChangeHistoryEntry | null
+): ChangeHistoryEntry[] {
+  const current = getChangeHistory(db);
+  if (!entry) return current;
+  const next = [entry, ...current.filter((item) => item.id !== entry.id)]
+    .sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || ''))
+    .slice(0, MAX_CHANGE_HISTORY_ENTRIES);
+  db.changeHistory = next;
+  return next;
 }
 
 export async function dispatchWhatsappGateway(

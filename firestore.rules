@@ -952,5 +952,135 @@ service cloud.firestore {
         ]);
       allow delete: if isValidId(agendaId) && isAdmin();
     }
+
+    function isValidTeachingResourceDoc(data) {
+      return data.keys().hasAll([
+          'id', 'title', 'bookType', 'gradeLevel', 'url', 'ownerUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'title', 'bookType', 'gradeLevel', 'curriculum', 'publisher',
+          'author', 'year', 'materialCodes', 'description', 'url', 'isDefault',
+          'clientUpdatedAt', 'ownerUid', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 180 &&
+        data.bookType in ['BUKU_GURU', 'BUKU_SISWA', 'MODUL_AJAR', 'PANDUAN', 'VIDEO', 'ARTIKEL'] &&
+        data.gradeLevel in ['VII', 'VIII', 'IX', 'SEMUA'] &&
+        isOptionalString(data, 'curriculum', 80) &&
+        isOptionalString(data, 'publisher', 120) &&
+        isOptionalString(data, 'author', 120) &&
+        isOptionalString(data, 'year', 32) &&
+        (!('materialCodes' in data) || (data.materialCodes is list && data.materialCodes.size() <= 20)) &&
+        isOptionalString(data, 'description', 600) &&
+        data.url is string && data.url.size() >= 8 && data.url.size() <= 1000 &&
+        data.url.matches('^https?://.+') &&
+        (!('isDefault' in data) || data.isDefault is bool) &&
+        isOptionalString(data, 'clientUpdatedAt', 64) &&
+        isValidId(data.ownerUid) &&
+        data.ownerUid == request.auth.uid &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // Collection 21: /teaching_resources/{resourceId} (Admin-only PJOK books & links)
+    match /teaching_resources/{resourceId} {
+      allow get: if isValidId(resourceId) && isAdmin();
+      allow list: if isAdmin() && resource.data.ownerUid == request.auth.uid;
+      allow create: if isValidId(resourceId) &&
+        isAdmin() &&
+        isValidTeachingResourceDoc(incoming()) &&
+        incoming().id == resourceId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(resourceId) &&
+        isAdmin() &&
+        isValidTeachingResourceDoc(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(resourceId) && isAdmin();
+    }
+
+    function isValidAiReferenceDoc(data) {
+      return data.keys().hasAll([
+          'id', 'prompt', 'answer', 'topic', 'gradeLevel', 'ownerUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'prompt', 'answer', 'topic', 'gradeLevel', 'materialName',
+          'clientCreatedAt', 'ownerUid', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.prompt is string && data.prompt.size() >= 1 && data.prompt.size() <= 1000 &&
+        data.answer is string && data.answer.size() >= 1 && data.answer.size() <= 16000 &&
+        data.topic is string && data.topic.size() >= 1 && data.topic.size() <= 120 &&
+        data.gradeLevel in ['VII', 'VIII', 'IX', 'SEMUA'] &&
+        isOptionalString(data, 'materialName', 120) &&
+        isOptionalString(data, 'clientCreatedAt', 64) &&
+        isValidId(data.ownerUid) &&
+        data.ownerUid == request.auth.uid &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // Collection 22: /ai_references/{refId} (Admin-only saved AI teaching reference answers)
+    match /ai_references/{refId} {
+      allow get: if isValidId(refId) && isAdmin();
+      allow list: if isAdmin() && resource.data.ownerUid == request.auth.uid;
+      allow create: if isValidId(refId) &&
+        isAdmin() &&
+        isValidAiReferenceDoc(incoming()) &&
+        incoming().id == refId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(refId) &&
+        isAdmin() &&
+        isValidAiReferenceDoc(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(refId) && isAdmin();
+    }
+
+    function isValidChangeHistoryDoc(data) {
+      return data.keys().hasAll([
+          'id', 'timestamp', 'actor', 'scope', 'action', 'summary',
+          'restorable', 'ownerUid', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'timestamp', 'actor', 'scope', 'action', 'summary',
+          'entityCount', 'restorable', 'note', 'snapshotJson', 'ownerUid', 'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.timestamp is string && data.timestamp.size() >= 1 && data.timestamp.size() <= 64 &&
+        data.actor is string && data.actor.size() >= 1 && data.actor.size() <= 100 &&
+        data.scope in [
+          'settings', 'curriculum', 'grades', 'students', 'attendance', 'tkj',
+          'schedule', 'agendas', 'resources', 'lms', 'exam', 'futsal', 'full', 'restore'
+        ] &&
+        data.action is string && data.action.size() >= 1 && data.action.size() <= 80 &&
+        data.summary is string && data.summary.size() <= 260 &&
+        (!('entityCount' in data) || (data.entityCount is number && data.entityCount >= 0 && data.entityCount <= 100000)) &&
+        data.restorable is bool &&
+        isOptionalString(data, 'note', 280) &&
+        (!('snapshotJson' in data) || (data.snapshotJson is string && data.snapshotJson.size() <= 280000)) &&
+        isValidId(data.ownerUid) &&
+        data.ownerUid == request.auth.uid &&
+        data.createdAt is timestamp;
+    }
+
+    // Collection 23: /change_history/{revisionId} (Admin-only immutable change history & rollback snapshots)
+    match /change_history/{revisionId} {
+      allow get: if isValidId(revisionId) && isAdmin();
+      allow list: if isAdmin() && resource.data.ownerUid == request.auth.uid;
+      allow create: if isValidId(revisionId) &&
+        isAdmin() &&
+        isValidChangeHistoryDoc(incoming()) &&
+        incoming().id == revisionId &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(revisionId) && isAdmin();
+    }
   }
 }

@@ -626,6 +626,74 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "date", "semester", "className", "materialTaught", "presentCount", "teachingNotes", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "TeachingResource": {
+      "title": "TeachingResource",
+      "description": "Admin-only curated PJOK curriculum books, teacher guides, student books, and external links",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 180 },
+        "bookType": {
+          "type": "string",
+          "enum": ["BUKU_GURU", "BUKU_SISWA", "MODUL_AJAR", "PANDUAN", "VIDEO", "ARTIKEL"]
+        },
+        "gradeLevel": {
+          "type": "string",
+          "enum": ["VII", "VIII", "IX", "SEMUA"]
+        },
+        "curriculum": { "type": "string", "maxLength": 80 },
+        "publisher": { "type": "string", "maxLength": 120 },
+        "author": { "type": "string", "maxLength": 120 },
+        "year": { "type": "string", "maxLength": 32 },
+        "materialCodes": { "type": "array" },
+        "description": { "type": "string", "maxLength": 600 },
+        "url": { "type": "string", "maxLength": 1000 },
+        "isDefault": { "type": "boolean" },
+        "clientUpdatedAt": { "type": "string", "maxLength": 64 },
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "bookType", "gradeLevel", "url", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "AiReference": {
+      "title": "AiReference",
+      "description": "Admin-only saved AI-generated PJOK teaching reference answers for PDF export",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "prompt": { "type": "string", "maxLength": 1000 },
+        "answer": { "type": "string", "maxLength": 16000 },
+        "topic": { "type": "string", "maxLength": 120 },
+        "gradeLevel": { "type": "string", "enum": ["VII", "VIII", "IX", "SEMUA"] },
+        "materialName": { "type": "string", "maxLength": 120 },
+        "clientCreatedAt": { "type": "string", "maxLength": 64 },
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "prompt", "answer", "topic", "gradeLevel", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "ChangeHistory": {
+      "title": "ChangeHistory",
+      "description": "Admin-only immutable change history logs with bounded before-change snapshot for rollback",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "timestamp": { "type": "string", "maxLength": 64 },
+        "actor": { "type": "string", "maxLength": 100 },
+        "scope": { "type": "string", "maxLength": 32 },
+        "action": { "type": "string", "maxLength": 80 },
+        "summary": { "type": "string", "maxLength": 260 },
+        "entityCount": { "type": "number" },
+        "restorable": { "type": "boolean" },
+        "note": { "type": "string", "maxLength": 280 },
+        "snapshotJson": { "type": "string", "maxLength": 280000 },
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "timestamp", "actor", "scope", "action", "summary", "restorable", "ownerUid", "createdAt"]
     }
   },
   "firestore": {
@@ -708,6 +776,18 @@
     "/pjok_agendas/{agendaId}": {
       "schema": { "$ref": "#/entities/PjokAgendaEntry" },
       "description": "Admin-only PJOK teaching agenda logs (date, schedule material, attendance count, notes)"
+    },
+    "/teaching_resources/{resourceId}": {
+      "schema": { "$ref": "#/entities/TeachingResource" },
+      "description": "Admin-only PJOK teaching books, guides, and external links"
+    },
+    "/ai_references/{refId}": {
+      "schema": { "$ref": "#/entities/AiReference" },
+      "description": "Admin-only saved AI teaching reference Q&A entries"
+    },
+    "/change_history/{revisionId}": {
+      "schema": { "$ref": "#/entities/ChangeHistory" },
+      "description": "Admin-only immutable change history logs with bounded rollback snapshots"
     }
   }
 }

@@ -53,7 +53,16 @@ import {
   updateStudentPresenceInCloud,
   upsertTkjConfigToCloud,
 } from './lib/cloudStore.ts';
+import {
+  syncChangeHistoryEntryToCloud,
+  syncTeachingResourcesToCloud,
+} from './lib/cloudExtras.ts';
 import { auth } from './lib/firebase.ts';
+import {
+  MAX_CHANGE_HISTORY_ENTRIES,
+  capturePayloadDiffEntry,
+  saveLocalChangeHistory,
+} from './utils/changeHistory.ts';
 import type {
   AdminDashboardPayload,
   LmsModuleProgress,
@@ -906,7 +915,7 @@ export default function App() {
         ...prev.notifications,
       ];
 
-      const nextSnapshot: AdminDashboardPayload = {
+      const nextSnapshotBase: AdminDashboardPayload = {
         ...prev,
         students: nextStudents,
         grades: nextGrades,
@@ -914,8 +923,35 @@ export default function App() {
         availableSemesters: nextSemesters,
         defaultSnapshotInfo: defaultSnapshotInfo ?? prev.defaultSnapshotInfo,
       };
+      const gradeHistoryEntry = capturePayloadDiffEntry({
+        before: prev,
+        after: nextSnapshotBase,
+        scope: 'grades',
+        action: mutation.replaceAllGrades
+          ? 'Impor / Ganti Nilai'
+          : mutation.savedGrades.length > 1
+            ? `Ubah ${mutation.savedGrades.length} Nilai PJOK`
+            : 'Edit Nilai PJOK',
+      });
+      const nextHistory = gradeHistoryEntry
+        ? [gradeHistoryEntry, ...(prev.changeHistory ?? [])].slice(
+            0,
+            MAX_CHANGE_HISTORY_ENTRIES
+          )
+        : prev.changeHistory ?? [];
+      if (gradeHistoryEntry) saveLocalChangeHistory(nextHistory);
+
+      const nextSnapshot: AdminDashboardPayload = {
+        ...nextSnapshotBase,
+        changeHistory: nextHistory,
+      };
       adminDataRef.current = nextSnapshot;
       setAdminData(nextSnapshot);
+      if (gradeHistoryEntry && isFirebaseAdminReady()) {
+        void syncChangeHistoryEntryToCloud(gradeHistoryEntry, nextHistory).catch(
+          () => undefined
+        );
+      }
 
       if (isFirebaseAdminReady()) {
         try {
@@ -973,6 +1009,10 @@ export default function App() {
         | 'tkj_records'
         | 'schedule'
         | 'agendas'
+        | 'resources'
+        | 'ai_refs'
+        | 'history'
+        | 'restore'
         | 'full' = 'full',
       targetStudentIds?: string[],
       extraMeta?: {
@@ -980,20 +1020,63 @@ export default function App() {
         deletedTkjRecordIds?: string[];
         affectedAgendaIds?: string[];
         deletedAgendaIds?: string[];
+        deletedResourceIds?: string[];
+        historyAction?: string;
+        historySummary?: string;
       }
     ): Promise<{ cloudSynced: boolean; warning?: string }> => {
-      adminDataRef.current = nextPayload;
-      setAdminData(nextPayload);
-      if (scope === 'exam' && nextPayload.examSettings) {
+      const prevPayload = adminDataRef.current;
+      let payloadToCommit = nextPayload;
+      let recordedEntry = null as ReturnType<typeof capturePayloadDiffEntry>;
+
+      const mappedHistoryScope =
+        scope === 'config'
+          ? 'settings'
+          : scope === 'tkj_config' || scope === 'tkj_records'
+            ? 'tkj'
+            : scope === 'ai_refs' ||
+                scope === 'history' ||
+                scope === 'lms_progress' ||
+                scope === 'lms_progress_overwrite'
+              ? null
+              : scope;
+
+      if (prevPayload && mappedHistoryScope) {
+        recordedEntry = capturePayloadDiffEntry({
+          before: prevPayload,
+          after: nextPayload,
+          scope: mappedHistoryScope,
+          action: extraMeta?.historyAction,
+          summary: extraMeta?.historySummary,
+        });
+        if (recordedEntry) {
+          const nextHistory = [
+            recordedEntry,
+            ...(nextPayload.changeHistory ?? prevPayload.changeHistory ?? []),
+          ].slice(0, MAX_CHANGE_HISTORY_ENTRIES);
+          saveLocalChangeHistory(nextHistory);
+          payloadToCommit = {
+            ...nextPayload,
+            changeHistory: nextHistory,
+          };
+        }
+      }
+
+      adminDataRef.current = payloadToCommit;
+      setAdminData(payloadToCommit);
+      if (
+        (scope === 'exam' || scope === 'restore') &&
+        payloadToCommit.examSettings
+      ) {
         setPublicExam({
-          settings: normalizeExamSettings(nextPayload.examSettings),
-          questions: normalizeExamQuestionList(nextPayload.examQuestions),
+          settings: normalizeExamSettings(payloadToCommit.examSettings),
+          questions: normalizeExamQuestionList(payloadToCommit.examQuestions),
         });
       }
-      if (scope === 'schedule') {
+      if (scope === 'schedule' || scope === 'restore') {
         const localSched: PublicSchedulePayload = {
-          entries: normalizePjokScheduleList(nextPayload.pjokSchedules ?? []),
-          publicEnabled: nextPayload.settings.pjokScheduleMenuEnabled !== false,
+          entries: normalizePjokScheduleList(payloadToCommit.pjokSchedules ?? []),
+          publicEnabled: payloadToCommit.settings.pjokScheduleMenuEnabled !== false,
           updatedAt: new Date().toISOString(),
         };
         setPublicSchedule(localSched);
@@ -1002,44 +1085,63 @@ export default function App() {
 
       if (isFirebaseAdminReady()) {
         try {
+          if (recordedEntry) {
+            void syncChangeHistoryEntryToCloud(
+              recordedEntry,
+              payloadToCommit.changeHistory ?? []
+            ).catch(() => undefined);
+          }
+
           if (scope === 'config') {
-            await syncConfigAndOverviewToCloud(nextPayload);
+            await syncConfigAndOverviewToCloud(payloadToCommit);
           } else if (scope === 'attendance') {
-            await syncAttendanceDeltaToCloud(nextPayload);
+            await syncAttendanceDeltaToCloud(payloadToCommit);
           } else if (scope === 'students') {
-            await syncStudentsDeltaToCloud(nextPayload);
+            await syncStudentsDeltaToCloud(payloadToCommit);
           } else if (scope === 'exam') {
-            await syncExamBankToCloud(nextPayload);
+            await syncExamBankToCloud(payloadToCommit);
           } else if (scope === 'lms') {
-            await syncLmsModulesToCloud(nextPayload);
+            await syncLmsModulesToCloud(payloadToCommit);
           } else if (
             scope === 'lms_progress' ||
             scope === 'lms_progress_overwrite'
           ) {
             await syncStudentLmsProgressDeltaToCloud(
-              nextPayload,
+              payloadToCommit,
               targetStudentIds,
               scope === 'lms_progress_overwrite'
             );
           } else if (scope === 'futsal') {
-            await syncFutsalRegistrationsToCloud(nextPayload);
+            await syncFutsalRegistrationsToCloud(payloadToCommit);
           } else if (scope === 'tkj_config') {
-            await upsertTkjConfigToCloud(nextPayload);
+            await upsertTkjConfigToCloud(payloadToCommit);
           } else if (scope === 'tkj_records') {
-            await syncTkjRecordsDeltaToCloud(nextPayload, {
+            await syncTkjRecordsDeltaToCloud(payloadToCommit, {
               affectedRecordIds: extraMeta?.affectedTkjRecordIds,
               deletedRecordIds: extraMeta?.deletedTkjRecordIds,
               affectedStudentIds: targetStudentIds,
             });
           } else if (scope === 'schedule') {
-            await syncPjokScheduleToCloud(nextPayload);
+            await syncPjokScheduleToCloud(payloadToCommit);
           } else if (scope === 'agendas') {
-            await syncPjokAgendasDeltaToCloud(nextPayload, {
+            await syncPjokAgendasDeltaToCloud(payloadToCommit, {
               affectedAgendaIds: extraMeta?.affectedAgendaIds,
               deletedAgendaIds: extraMeta?.deletedAgendaIds,
             });
+          } else if (scope === 'resources') {
+            await syncTeachingResourcesToCloud(
+              payloadToCommit.teachingResources ?? [],
+              extraMeta?.deletedResourceIds
+            );
+          } else if (scope === 'ai_refs' || scope === 'history') {
+            // already handled individually by caller via cloudExtras
+          } else if (scope === 'restore') {
+            await syncFullDatabaseToCloud(payloadToCommit);
+            await syncTeachingResourcesToCloud(
+              payloadToCommit.teachingResources ?? []
+            );
           } else {
-            await syncFullDatabaseToCloud(nextPayload);
+            await syncFullDatabaseToCloud(payloadToCommit);
           }
           clearPendingCloudSync();
           setAdminCloudWarning(null);
@@ -1049,11 +1151,19 @@ export default function App() {
             scope !== 'futsal' &&
             scope !== 'tkj_config' &&
             scope !== 'tkj_records' &&
-            scope !== 'agendas'
+            scope !== 'agendas' &&
+            scope !== 'resources' &&
+            scope !== 'ai_refs' &&
+            scope !== 'history'
           ) {
             void fetchPublicOverview(selectedClass, selectedSemester);
             void fetchPublicExam();
-            if (scope === 'schedule' || scope === 'config' || scope === 'full') {
+            if (
+              scope === 'schedule' ||
+              scope === 'config' ||
+              scope === 'restore' ||
+              scope === 'full'
+            ) {
               void fetchPublicSchedule();
             }
           }

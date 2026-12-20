@@ -25,7 +25,9 @@ import {
   FileText,
   GraduationCap,
   HeartPulse,
+  History,
   ImagePlus,
+  Library,
   Lock,
   Menu,
   MessageCircle,
@@ -120,12 +122,20 @@ import {
   subscribePublicVisitorStatsFromCloud,
   uploadMediaAssetIfDataUrl,
 } from '../lib/cloudStore.ts';
+import {
+  deleteAiReferenceFromCloud,
+  deleteChangeHistoryEntryFromCloud,
+  syncAiReferenceToCloud,
+} from '../lib/cloudExtras.ts';
+import { auth } from '../lib/firebase.ts';
 import type {
   AdminDashboardPayload,
   AdminStudentSummary,
+  AiReferenceRecord,
   AttendanceMethod,
   AttendanceRecord,
   AttendanceStatus,
+  ChangeHistoryEntry,
   DefaultSnapshotInfo,
   ExamQuestion,
   ExamSettings,
@@ -141,10 +151,27 @@ import type {
   PjokScheduleEntry,
   SchoolSettings,
   StudentPresenceRecord,
+  TeachingResourceGrade,
+  TeachingResourceItem,
+  TeachingResourceType,
   TkjAssessmentRecord,
   TkjConfig,
   VisitorStatsSummary,
 } from '../types.ts';
+import {
+  applySnapshotToPayload,
+  normalizeChangeHistoryList,
+  parseHistorySnapshot,
+  saveLocalChangeHistory,
+} from '../utils/changeHistory.ts';
+import {
+  createDefaultTeachingResources,
+  normalizeAiReferenceList,
+  normalizeTeachingResourceItem,
+  normalizeTeachingResourceList,
+  saveLocalAiReferences,
+  saveLocalTeachingResources,
+} from '../utils/teachingResources.ts';
 import {
   createDefaultPjokSchedules,
   normalizePjokAgendaList,
@@ -227,6 +254,8 @@ import {
   matchesTextColumnFilter,
 } from '../utils/tableFilter.ts';
 import { AdminFutsalTab } from './AdminFutsalTab.tsx';
+import { AdminHistoryTab } from './AdminHistoryTab.tsx';
+import { AdminResourcesTab } from './AdminResourcesTab.tsx';
 import { AdminScheduleTab } from './AdminScheduleTab.tsx';
 import { AdminTkjTab } from './AdminTkjTab.tsx';
 import { AdminVisitorStatsTab } from './AdminVisitorStatsTab.tsx';
@@ -279,6 +308,10 @@ interface AdminDashboardProps {
       | 'futsal'
       | 'schedule'
       | 'agendas'
+      | 'resources'
+      | 'ai_refs'
+      | 'history'
+      | 'restore'
       | 'tkj_config'
       | 'tkj_records'
       | 'full',
@@ -288,6 +321,9 @@ interface AdminDashboardProps {
       deletedTkjRecordIds?: string[];
       affectedAgendaIds?: string[];
       deletedAgendaIds?: string[];
+      deletedResourceIds?: string[];
+      historyAction?: string;
+      historySummary?: string;
     }
   ) => Promise<{ cloudSynced: boolean; warning?: string }>;
   onLmsProgressSync?: (
@@ -305,6 +341,7 @@ type AdminTab =
   | 'grades'
   | 'tkj'
   | 'schedule'
+  | 'resources'
   | 'curriculum'
   | 'attendance'
   | 'students'
@@ -312,6 +349,7 @@ type AdminTab =
   | 'exam'
   | 'lms'
   | 'futsal'
+  | 'history'
   | 'settings';
 
 type ImportMode = 'merge' | 'replace';
@@ -1082,6 +1120,24 @@ export function AdminDashboard({
   const pjokAgendas = useMemo(
     () => normalizePjokAgendaList(payload.pjokAgendas ?? []),
     [payload.pjokAgendas]
+  );
+
+  // Sumber Ajar & Riwayat Perubahan State
+  const [savingResource, setSavingResource] = useState(false);
+  const [restoringHistoryId, setRestoringHistoryId] = useState<string | null>(null);
+  const teachingResources = useMemo(() => {
+    if (Array.isArray(payload.teachingResources) && payload.teachingResources.length > 0) {
+      return normalizeTeachingResourceList(payload.teachingResources);
+    }
+    return createDefaultTeachingResources();
+  }, [payload.teachingResources]);
+  const aiReferences = useMemo(
+    () => normalizeAiReferenceList(payload.aiReferenceHistory ?? []),
+    [payload.aiReferenceHistory]
+  );
+  const changeHistory = useMemo(
+    () => normalizeChangeHistoryList(payload.changeHistory ?? []),
+    [payload.changeHistory]
   );
 
   useEffect(() => {
@@ -6709,6 +6765,372 @@ export function AdminDashboard({
     }
   }
 
+  async function handleSaveTeachingResource(
+    input: Partial<TeachingResourceItem> & {
+      title: string;
+      url: string;
+      bookType: TeachingResourceType;
+      gradeLevel: TeachingResourceGrade;
+    }
+  ): Promise<{ ok: boolean; error?: string }> {
+    setSavingResource(true);
+    setFeedbackBanner(null);
+    try {
+      const isEditing = Boolean(input.id);
+      const apiRes = await tryJsonApiFetchWithRetry<{
+        ok?: boolean;
+        error?: string;
+        resources?: TeachingResourceItem[];
+      }>(
+        isEditing
+          ? `/api/admin/teaching-resources/${encodeURIComponent(input.id!)}`
+          : '/api/admin/teaching-resources',
+        {
+          method: isEditing ? 'PUT' : 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify(input),
+        },
+        isCloudAdminToken(token)
+      );
+
+      let nextResources: TeachingResourceItem[];
+      if (apiRes.reachable) {
+        if (!apiRes.ok) {
+          return {
+            ok: false,
+            error: apiRes.data?.error || 'Gagal menyimpan sumber ajar.',
+          };
+        }
+        nextResources = Array.isArray(apiRes.data?.resources)
+          ? normalizeTeachingResourceList(apiRes.data.resources)
+          : teachingResources;
+      } else {
+        const normalized = normalizeTeachingResourceItem({
+          ...input,
+          id:
+            input.id ||
+            `res-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          isDefault: Boolean(input.isDefault),
+          updatedAt: new Date().toISOString(),
+        });
+        if (!normalized) {
+          return { ok: false, error: 'Judul atau URL sumber ajar tidak valid.' };
+        }
+        nextResources = isEditing
+          ? teachingResources.map((r) => (r.id === normalized.id ? normalized : r))
+          : [normalized, ...teachingResources];
+      }
+
+      saveLocalTeachingResources(nextResources);
+      const nextPayload: AdminDashboardPayload = {
+        ...payload,
+        teachingResources: nextResources,
+      };
+      if (onCommitCloudPayload) {
+        await onCommitCloudPayload(nextPayload, 'resources', undefined, {
+          historyAction: isEditing ? 'Edit Sumber Ajar' : 'Tambah Sumber Ajar',
+          historySummary: `${isEditing ? 'Memperbarui' : 'Menambahkan'} sumber ajar "${input.title}".`,
+        });
+      }
+      setFeedbackBanner({
+        type: 'success',
+        text: isEditing
+          ? `Sumber ajar "${input.title}" berhasil diperbarui.`
+          : `Sumber ajar "${input.title}" berhasil ditambahkan.`,
+      });
+      return { ok: true };
+    } finally {
+      setSavingResource(false);
+    }
+  }
+
+  async function handleDeleteTeachingResource(
+    id: string
+  ): Promise<{ ok: boolean; error?: string }> {
+    setSavingResource(true);
+    setFeedbackBanner(null);
+    try {
+      const target = teachingResources.find((r) => r.id === id);
+      const apiRes = await tryJsonApiFetchWithRetry<{
+        ok?: boolean;
+        error?: string;
+        resources?: TeachingResourceItem[];
+      }>(
+        `/api/admin/teaching-resources/${encodeURIComponent(id)}`,
+        {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${token}` },
+        },
+        isCloudAdminToken(token)
+      );
+
+      let nextResources: TeachingResourceItem[];
+      if (apiRes.reachable) {
+        if (!apiRes.ok) {
+          return { ok: false, error: apiRes.data?.error || 'Gagal menghapus sumber ajar.' };
+        }
+        nextResources = Array.isArray(apiRes.data?.resources)
+          ? normalizeTeachingResourceList(apiRes.data.resources)
+          : teachingResources.filter((r) => r.id !== id);
+      } else {
+        nextResources = teachingResources.filter((r) => r.id !== id);
+      }
+
+      saveLocalTeachingResources(nextResources);
+      const nextPayload: AdminDashboardPayload = {
+        ...payload,
+        teachingResources: nextResources,
+      };
+      if (onCommitCloudPayload) {
+        await onCommitCloudPayload(nextPayload, 'resources', undefined, {
+          deletedResourceIds: [id],
+          historyAction: 'Hapus Sumber Ajar',
+          historySummary: `Menghapus sumber ajar "${target?.title || id}".`,
+        });
+      }
+      setFeedbackBanner({
+        type: 'success',
+        text: 'Sumber ajar berhasil dihapus.',
+      });
+      return { ok: true };
+    } finally {
+      setSavingResource(false);
+    }
+  }
+
+  async function handleResetTeachingResources(): Promise<{ ok: boolean; error?: string }> {
+    setSavingResource(true);
+    setFeedbackBanner(null);
+    try {
+      const apiRes = await tryJsonApiFetchWithRetry<{
+        ok?: boolean;
+        error?: string;
+        resources?: TeachingResourceItem[];
+      }>(
+        '/api/admin/teaching-resources/reset-defaults',
+        {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}` },
+        },
+        isCloudAdminToken(token)
+      );
+
+      let nextResources: TeachingResourceItem[];
+      if (apiRes.reachable && apiRes.ok && Array.isArray(apiRes.data?.resources)) {
+        nextResources = normalizeTeachingResourceList(apiRes.data.resources);
+      } else {
+        const defaults = createDefaultTeachingResources();
+        const custom = teachingResources.filter((r) => !r.isDefault);
+        nextResources = [...defaults, ...custom];
+      }
+
+      saveLocalTeachingResources(nextResources);
+      if (onCommitCloudPayload) {
+        await onCommitCloudPayload(
+          { ...payload, teachingResources: nextResources },
+          'resources',
+          undefined,
+          {
+            historyAction: 'Reset Buku Bawaan',
+            historySummary: 'Memulihkan katalog buku resmi PJOK Kurikulum Merdeka.',
+          }
+        );
+      }
+      setFeedbackBanner({
+        type: 'success',
+        text: 'Daftar buku resmi PJOK Kurikulum Merdeka berhasil dipulihkan.',
+      });
+      return { ok: true };
+    } finally {
+      setSavingResource(false);
+    }
+  }
+
+  async function handleAskAiReference(params: {
+    prompt: string;
+    gradeLevel: TeachingResourceGrade;
+    materialName?: string;
+    topic?: string;
+  }): Promise<{ ok: boolean; record?: AiReferenceRecord; error?: string }> {
+    try {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      };
+      if (auth.currentUser) {
+        const idToken = await auth.currentUser.getIdToken().catch(() => '');
+        if (idToken) {
+          headers['X-Firebase-Id-Token'] = idToken;
+        }
+      }
+
+      const res = await fetch('/api/admin/ai/teaching-reference', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(params),
+      });
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      if (!contentType.includes('application/json')) {
+        return {
+          ok: false,
+          error: 'Server AI sedang tidak tersedia. Pastikan aplikasi berjalan dengan server backend.',
+        };
+      }
+      const data = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        record?: AiReferenceRecord;
+        aiReferences?: AiReferenceRecord[];
+      };
+      if (!res.ok || !data.record) {
+        return {
+          ok: false,
+          error: data.error || 'Gagal mendapatkan referensi ajar dari AI.',
+        };
+      }
+
+      const nextRefs = normalizeAiReferenceList([
+        data.record,
+        ...aiReferences.filter((r) => r.id !== data.record!.id),
+      ]);
+      saveLocalAiReferences(nextRefs);
+      if (isFirebaseAdminReady()) {
+        await syncAiReferenceToCloud(data.record).catch(() => undefined);
+      }
+      if (onCommitCloudPayload) {
+        await onCommitCloudPayload(
+          { ...payload, aiReferenceHistory: nextRefs },
+          'ai_refs'
+        );
+      }
+      return { ok: true, record: data.record };
+    } catch {
+      return {
+        ok: false,
+        error: 'Gagal terhubung ke layanan AI referensi ajar. Periksa koneksi Anda.',
+      };
+    }
+  }
+
+  async function handleDeleteAiReference(
+    id: string
+  ): Promise<{ ok: boolean; error?: string }> {
+    const nextRefs = aiReferences.filter((r) => r.id !== id);
+    saveLocalAiReferences(nextRefs);
+    if (isFirebaseAdminReady()) {
+      await deleteAiReferenceFromCloud(id).catch(() => undefined);
+    }
+    if (!isCloudAdminToken(token)) {
+      void fetch(`/api/admin/ai/teaching-reference/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      }).catch(() => undefined);
+    }
+    if (onCommitCloudPayload) {
+      await onCommitCloudPayload(
+        { ...payload, aiReferenceHistory: nextRefs },
+        'ai_refs'
+      );
+    }
+    setFeedbackBanner({
+      type: 'success',
+      text: 'Catatan referensi AI berhasil dihapus.',
+    });
+    return { ok: true };
+  }
+
+  async function handleRestoreHistory(
+    entry: ChangeHistoryEntry
+  ): Promise<{ ok: boolean; error?: string }> {
+    const snapshot = parseHistorySnapshot(entry);
+    if (!snapshot) {
+      return {
+        ok: false,
+        error: 'Entri riwayat ini tidak memiliki salinan pemulihan yang valid.',
+      };
+    }
+    setRestoringHistoryId(entry.id);
+    setFeedbackBanner(null);
+    try {
+      const { nextPayload, touchedScopes } = applySnapshotToPayload(payload, snapshot);
+      if (touchedScopes.length === 0) {
+        return {
+          ok: false,
+          error: 'Tidak ada data yang dapat dikembalikan dari entri riwayat ini.',
+        };
+      }
+
+      if (!isCloudAdminToken(token)) {
+        const apiRes = await tryJsonApiFetchWithRetry<{ ok?: boolean; error?: string }>(
+          '/api/admin/history/restore',
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({ revisionId: entry.id }),
+          },
+          false
+        );
+        if (apiRes.reachable && !apiRes.ok) {
+          return {
+            ok: false,
+            error: apiRes.data?.error || 'Gagal memulihkan data di server.',
+          };
+        }
+      }
+
+      if (onCommitCloudPayload) {
+        await onCommitCloudPayload(nextPayload, 'restore', undefined, {
+          historyAction: 'Pulihkan Riwayat',
+          historySummary: `Mengembalikan data ke kondisi sebelum: "${entry.action}".`,
+        });
+      } else {
+        await onRefresh('full');
+      }
+
+      setFeedbackBanner({
+        type: 'success',
+        text: `Data berhasil dikembalikan ke kondisi sebelum "${entry.action}". Kondisi sebelumnya sudah dicadangkan otomatis.`,
+      });
+      return { ok: true };
+    } catch {
+      return {
+        ok: false,
+        error: 'Terjadi kesalahan saat mengembalikan data.',
+      };
+    } finally {
+      setRestoringHistoryId(null);
+    }
+  }
+
+  async function handleDeleteHistoryEntry(
+    id: string
+  ): Promise<{ ok: boolean; error?: string }> {
+    const nextHistory = changeHistory.filter((h) => h.id !== id);
+    saveLocalChangeHistory(nextHistory);
+    if (isFirebaseAdminReady()) {
+      await deleteChangeHistoryEntryFromCloud(id).catch(() => undefined);
+    }
+    if (!isCloudAdminToken(token)) {
+      void fetch(`/api/admin/history/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      }).catch(() => undefined);
+    }
+    if (onCommitCloudPayload) {
+      await onCommitCloudPayload(
+        { ...payload, changeHistory: nextHistory },
+        'history'
+      );
+    }
+    return { ok: true };
+  }
+
   async function handleSaveTkjConfig(
     nextConfig: TkjConfig
   ): Promise<{ ok: boolean; error?: string }> {
@@ -7838,6 +8260,14 @@ export function AdminDashboard({
               mobileCenter: false,
             },
             {
+              id: 'resources',
+              label: 'Sumber Ajar & AI',
+              mobileLabel: 'Sumber',
+              icon: Library,
+              mobilePrimary: false,
+              mobileCenter: false,
+            },
+            {
               id: 'curriculum',
               label: 'Materi & Semester',
               mobileLabel: 'Materi',
@@ -7890,6 +8320,14 @@ export function AdminDashboard({
               label: 'Ekskul Futsal',
               mobileLabel: 'Futsal',
               icon: Trophy,
+              mobilePrimary: false,
+              mobileCenter: false,
+            },
+            {
+              id: 'history',
+              label: 'Riwayat Perubahan',
+              mobileLabel: 'Riwayat',
+              icon: History,
               mobilePrimary: false,
               mobileCenter: false,
             },
@@ -7978,11 +8416,13 @@ export function AdminDashboard({
           const isMoreTabActive =
             activeTab === 'tkj' ||
             activeTab === 'schedule' ||
+            activeTab === 'resources' ||
             activeTab === 'curriculum' ||
             activeTab === 'students' ||
             activeTab === 'exam' ||
             activeTab === 'lms' ||
             activeTab === 'futsal' ||
+            activeTab === 'history' ||
             activeTab === 'settings';
           return (
             <button
@@ -8042,11 +8482,13 @@ export function AdminDashboard({
                 [
                   { id: 'tkj', label: '(TKJ) - Tes Kebugaran Jasmani', icon: HeartPulse },
                   { id: 'schedule', label: 'Jadwal Pelajaran PJOK', icon: CalendarDays },
+                  { id: 'resources', label: 'Sumber Ajar & AI', icon: Library },
                   { id: 'curriculum', label: 'Materi & Semester', icon: BookOpen },
                   { id: 'students', label: 'Data Siswa & Foto', icon: Users },
                   { id: 'exam', label: 'Bank Soal Ujian', icon: ClipboardList },
                   { id: 'lms', label: 'LMS & LK Materi', icon: GraduationCap },
                   { id: 'futsal', label: 'Ekskul Futsal', icon: Trophy },
+                  { id: 'history', label: 'Riwayat Perubahan', icon: History },
                   { id: 'settings', label: 'Pengaturan & Logo', icon: Settings },
                 ] as const
               ).map((item) => {
@@ -16915,6 +17357,32 @@ export function AdminDashboard({
           onImportEntries={handleImportScheduleEntries}
           onSaveAgenda={handleSaveAgendaEntry}
           onDeleteAgenda={handleDeleteAgendaEntry}
+        />
+      )}
+
+      {/* Tab: Sumber Ajar (Buku Kurikulum Merdeka, Link & Tanya AI PDF) */}
+      {activeTab === 'resources' && (
+        <AdminResourcesTab
+          settings={settings}
+          resources={teachingResources}
+          aiReferences={aiReferences}
+          availableMaterials={availableMaterials}
+          savingResource={savingResource}
+          onSaveResource={handleSaveTeachingResource}
+          onDeleteResource={handleDeleteTeachingResource}
+          onResetDefaults={handleResetTeachingResources}
+          onAskAiReference={handleAskAiReference}
+          onDeleteAiReference={handleDeleteAiReference}
+        />
+      )}
+
+      {/* Tab: Riwayat Perubahan & Pemulihan (Rollback) */}
+      {activeTab === 'history' && (
+        <AdminHistoryTab
+          history={changeHistory}
+          restoringId={restoringHistoryId}
+          onRestore={handleRestoreHistory}
+          onDeleteEntry={handleDeleteHistoryEntry}
         />
       )}
 

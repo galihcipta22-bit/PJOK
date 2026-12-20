@@ -81,6 +81,7 @@ import {
   readLocalFutsalRegistrations,
   saveLocalFutsalRegistrations,
 } from './cloudAdminOperations.ts';
+import { loadCloudExtras } from './cloudExtras.ts';
 import {
   DEFAULT_CLASS_KKM,
   DEFAULT_SEED_SCORE,
@@ -6545,6 +6546,8 @@ export async function loadAdminDashboardFromCloud(
   );
   saveLocalAdminAgendas(effectivePjokAgendas);
 
+  const cloudExtras = await loadCloudExtras(ownerUid);
+
   const loadedPayload: AdminDashboardPayload = {
     settings,
     students: studentsWithLms,
@@ -6568,6 +6571,9 @@ export async function loadAdminDashboardFromCloud(
     futsalRegistrations: mergedFutsalRegistrations,
     pjokSchedules: finalScheduleEntries,
     pjokAgendas: effectivePjokAgendas,
+    teachingResources: cloudExtras.teachingResources,
+    aiReferenceHistory: cloudExtras.aiReferenceHistory,
+    changeHistory: cloudExtras.changeHistory,
     tkjConfig: effectiveTkjConfig,
     tkjRecords: effectiveTkjRecords,
     defaultSnapshotInfo: fallbackPayload?.defaultSnapshotInfo,
