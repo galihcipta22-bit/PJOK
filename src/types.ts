@@ -9,12 +9,18 @@ export type MaterialCode = string;
 export interface MaterialDefinition {
   code: string;
   name: string;
+  /** Batas nilai ketuntasan minimum (0–100) untuk materi inti ini (KKTP). Jika kosong, mengikuti KKM. */
+  kktp?: number;
+  /** Deskripsi singkat ruang lingkup atau capaian pembelajaran materi inti. */
+  description?: string;
 }
 
 export interface SchoolSettings {
   schoolName: string;
   teacherName: string;
   teacherNip: string;
+  principalName?: string;
+  principalNip?: string;
   schoolAddress: string;
   activeSemester: string;
   logoUrl: string;
@@ -240,7 +246,7 @@ export interface PublicOverviewResponse {
   availableSemesters: string[];
   semesterKkm: Record<string, number>;
   classKkm?: Record<string, number>;
-  availableMaterials: { code: MaterialCode; name: string }[];
+  availableMaterials: MaterialDefinition[];
   semesterMaterials?: Record<string, MaterialCode[]>;
   selectedClass: string;
   selectedSemester: string;
@@ -421,7 +427,7 @@ export interface StudentPortalPayload {
   availableSemesters: string[];
   semesterKkm: Record<string, number>;
   classKkm?: Record<string, number>;
-  availableMaterials: { code: MaterialCode; name: string }[];
+  availableMaterials: MaterialDefinition[];
   semesterMaterials?: Record<string, MaterialCode[]>;
   futStats: FutCardStats;
   talent: TalentRecommendation;
@@ -547,6 +553,38 @@ export interface AiReferenceRecord {
   createdAt: string;
 }
 
+export interface LessonPlanRecord {
+  id: string;
+  title: string;
+  curriculum: string;
+  schoolName: string;
+  teacherName: string;
+  teacherNip: string;
+  principalName?: string;
+  principalNip?: string;
+  academicYear: string;
+  gradeLevel: TeachingResourceGrade;
+  materialCode?: string;
+  materialName: string;
+  duration: string;
+  meetingCount: string;
+  kktp?: number;
+  learningModel: string;
+  profilPelajarPancasila: string;
+  facilities: string;
+  learningObjectives: string;
+  meaningfulUnderstanding: string;
+  openingActivity: string;
+  coreActivity: string;
+  closingActivity: string;
+  assessment: string;
+  enrichmentRemedial: string;
+  references: string;
+  source: 'manual' | 'ai';
+  createdAt: string;
+  updatedAt: string;
+}
+
 export type ChangeHistoryScope =
   | 'settings'
   | 'curriculum'
@@ -587,7 +625,7 @@ export interface AdminDashboardPayload {
   availableSemesters: string[];
   semesterKkm: Record<string, number>;
   classKkm?: Record<string, number>;
-  availableMaterials: { code: MaterialCode; name: string }[];
+  availableMaterials: MaterialDefinition[];
   semesterMaterials?: Record<string, MaterialCode[]>;
   defaultSnapshotInfo?: DefaultSnapshotInfo;
   examSettings?: ExamSettings;
@@ -604,5 +642,6 @@ export interface AdminDashboardPayload {
   pjokAgendas?: PjokAgendaEntry[];
   teachingResources?: TeachingResourceItem[];
   aiReferenceHistory?: AiReferenceRecord[];
+  lessonPlans?: LessonPlanRecord[];
   changeHistory?: ChangeHistoryEntry[];
 }

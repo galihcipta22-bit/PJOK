@@ -12,6 +12,7 @@ import type {
   ExamSettings,
   FutsalRegistrationRecord,
   GradeRecord,
+  LessonPlanRecord,
   LmsModule,
   LmsModuleProgress,
   MaterialCode,
@@ -27,6 +28,9 @@ import type {
   TkjConfig,
   VisitorStatsSummary,
 } from '../types.ts';
+import {
+  normalizeLessonPlanList,
+} from '../utils/lessonPlans.ts';
 import {
   MAX_CHANGE_HISTORY_ENTRIES,
   normalizeChangeHistoryList,
@@ -53,6 +57,7 @@ import {
   DEFAULT_SEMESTERS,
   PJOK_MATERIALS,
   extractActiveClasses,
+  getDefaultMaterialList,
   hasLegacyDefaultMaterials,
   isLegacy18SeedStudents,
   isOldDeterministicSeedGrades,
@@ -60,6 +65,7 @@ import {
   isPrevious7DefaultMaterials,
   migrateLegacyGrades,
   normalizeClassKkmMap,
+  normalizeMaterialList,
   normalizeSemesterMaterialsMap,
   reconcileAllGradesConsistency,
   stripSeedDefaultAttendance,
@@ -107,6 +113,7 @@ export interface DatabaseState {
   pjokAgendas?: PjokAgendaEntry[];
   teachingResources?: TeachingResourceItem[];
   aiReferenceHistory?: AiReferenceRecord[];
+  lessonPlans?: LessonPlanRecord[];
   changeHistory?: ChangeHistoryEntry[];
   tkjConfig?: TkjConfig;
   tkjRecords?: TkjAssessmentRecord[];
@@ -200,17 +207,11 @@ function readDefaultSnapshotFileSafe(): DefaultSnapshotFile | null {
 function applyDbMigrations(dbState: DatabaseState): boolean {
   let needsMigration = false;
   if (hasLegacyDefaultMaterials(dbState.materials)) {
-    dbState.materials = PJOK_MATERIALS.map((m) => ({
-      code: m.code,
-      name: m.name,
-    }));
+    dbState.materials = getDefaultMaterialList();
     dbState.grades = migrateLegacyGrades(dbState.grades);
     needsMigration = true;
   } else if (isPrevious7DefaultMaterials(dbState.materials)) {
-    dbState.materials = PJOK_MATERIALS.map((m) => ({
-      code: m.code,
-      name: m.name,
-    }));
+    dbState.materials = getDefaultMaterialList();
     needsMigration = true;
   }
   if (isOldDeterministicSeedGrades(dbState.grades)) {
@@ -264,6 +265,10 @@ function applyDbMigrations(dbState: DatabaseState): boolean {
   }
   if (!Array.isArray(dbState.aiReferenceHistory)) {
     dbState.aiReferenceHistory = [];
+    needsMigration = true;
+  }
+  if (!Array.isArray(dbState.lessonPlans)) {
+    dbState.lessonPlans = [];
     needsMigration = true;
   }
   if (!Array.isArray(dbState.changeHistory)) {
@@ -433,6 +438,8 @@ function createSeedDatabase(): DatabaseState {
     schoolName: 'SMPN 2 Ciamis',
     teacherName: 'Galih Cipta Setia, S.Pd.',
     teacherNip: '19890526 202221 1 006',
+    principalName: '',
+    principalNip: '',
     schoolAddress:
       'Jl. Jend. Sudirman No. 241, Sindangrasa, Kec. Ciamis, Kabupaten Ciamis, Jawa Barat 46215',
     activeSemester: 'Ganjil 2026/2027',
@@ -882,7 +889,7 @@ function createSeedDatabase(): DatabaseState {
       displayName: 'Galih Cipta Setia, S.Pd.',
       nip: '19890526 202221 1 006',
     },
-    materials: PJOK_MATERIALS.map((m) => ({ code: m.code, name: m.name })),
+    materials: getDefaultMaterialList(),
     semesters: [...DEFAULT_SEMESTERS],
     semesterKkm: Object.fromEntries(
       DEFAULT_SEMESTERS.map((s) => [s, DEFAULT_KKM])
@@ -1107,10 +1114,7 @@ export function getAvailableClasses(db: DatabaseState): string[] {
 }
 
 export function getAvailableMaterials(db: DatabaseState): MaterialDefinition[] {
-  if (Array.isArray(db.materials) && db.materials.length > 0) {
-    return db.materials;
-  }
-  return PJOK_MATERIALS.map((m) => ({ code: m.code, name: m.name }));
+  return normalizeMaterialList(db.materials);
 }
 
 export function getAvailableSemesters(db: DatabaseState): string[] {
@@ -1237,6 +1241,11 @@ export function getTeachingResources(db: DatabaseState): TeachingResourceItem[] 
 export function getAiReferenceHistory(db: DatabaseState): AiReferenceRecord[] {
   if (!Array.isArray(db.aiReferenceHistory)) return [];
   return normalizeAiReferenceList(db.aiReferenceHistory);
+}
+
+export function getLessonPlans(db: DatabaseState): LessonPlanRecord[] {
+  if (!Array.isArray(db.lessonPlans)) return [];
+  return normalizeLessonPlanList(db.lessonPlans);
 }
 
 export function getChangeHistory(db: DatabaseState): ChangeHistoryEntry[] {

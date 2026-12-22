@@ -20,6 +20,7 @@ import {
   getExamQuestions,
   getExamSettings,
   getFutsalRegistrations,
+  getLessonPlans,
   getLmsModules,
   getPjokAgendas,
   getPjokSchedules,
@@ -50,6 +51,7 @@ import type {
   FutsalGenderCategory,
   FutsalRegistrationRecord,
   GradeRecord,
+  LessonPlanRecord,
   LmsModule,
   LmsModuleProgress,
   MaterialCode,
@@ -85,6 +87,11 @@ import {
   sanitizeExternalUrl,
 } from './src/utils/teachingResources.ts';
 import {
+  MAX_LESSON_PLANS,
+  normalizeLessonPlanList,
+  normalizeLessonPlanRecord,
+} from './src/utils/lessonPlans.ts';
+import {
   createDefaultPjokSchedules,
   getScheduleEntryMatchKey,
   normalizePjokAgendaEntry,
@@ -116,7 +123,11 @@ import {
   analyzeTalent,
   computeAttendanceRate,
   computeFutStats,
+  getDefaultMaterialList,
   normalizeClassKkmMap,
+  normalizeMaterialDescription,
+  normalizeMaterialKktp,
+  normalizeMaterialList,
   normalizeSemesterMaterialsMap,
   reconcileAllGradesConsistency,
   resolveActiveMaterialsForSemester,
@@ -959,6 +970,8 @@ async function startServer() {
       availableMaterials: activeSemMaterials.map((m) => ({
         code: m.code as MaterialCode,
         name: m.name,
+        ...(m.kktp !== undefined ? { kktp: m.kktp } : {}),
+        ...(m.description ? { description: m.description } : {}),
       })),
       semesterMaterials,
       selectedClass,
@@ -1204,6 +1217,8 @@ async function startServer() {
     const availableMaterials = getAvailableMaterials(db).map((m) => ({
       code: m.code as MaterialCode,
       name: m.name,
+      ...(m.kktp !== undefined ? { kktp: m.kktp } : {}),
+      ...(m.description ? { description: m.description } : {}),
     }));
     const semesterMaterials = getSemesterMaterialsMap(db);
     const activeSemMaterials = resolveActiveMaterialsForSemester(
@@ -1507,6 +1522,8 @@ async function startServer() {
     const availableMaterials = getAvailableMaterials(db).map((m) => ({
       code: m.code as MaterialCode,
       name: m.name,
+      ...(m.kktp !== undefined ? { kktp: m.kktp } : {}),
+      ...(m.description ? { description: m.description } : {}),
     }));
     const semesterMaterials = getSemesterMaterialsMap(db);
     const activeSemMaterials = resolveActiveMaterialsForSemester(
@@ -1576,6 +1593,7 @@ async function startServer() {
       pjokAgendas: getPjokAgendas(db),
       teachingResources: getTeachingResources(db),
       aiReferenceHistory: getAiReferenceHistory(db),
+      lessonPlans: getLessonPlans(db),
       changeHistory: getChangeHistory(db),
       tkjConfig,
       tkjRecords,
@@ -3124,10 +3142,12 @@ async function startServer() {
 
   // 12. Admin: Create or Edit Materi Inti PJOK (cascades to grades)
   app.post('/api/admin/materials', requireAuth('admin'), (req, res) => {
-    const { originalCode, code, name } = req.body as {
+    const { originalCode, code, name, kktp, description } = req.body as {
       originalCode?: string;
       code?: string;
       name?: string;
+      kktp?: number | string | null;
+      description?: string | null;
     };
 
     const trimmedName = String(name ?? '').trim();
@@ -3144,8 +3164,25 @@ async function startServer() {
       return;
     }
 
+    const hasKktpInput =
+      kktp !== undefined && kktp !== null && String(kktp).trim() !== '';
+    const parsedKktp = hasKktpInput ? normalizeMaterialKktp(kktp) : undefined;
+    if (hasKktpInput && parsedKktp === undefined) {
+      res
+        .status(400)
+        .json({ error: 'Nilai KKTP harus berupa angka 0 sampai 100.' });
+      return;
+    }
+    const cleanDescription = normalizeMaterialDescription(description);
+
     const db = getDb();
     const materials = [...getAvailableMaterials(db)];
+    const nextMaterialObj = {
+      code: rawCode,
+      name: trimmedName,
+      ...(parsedKktp !== undefined ? { kktp: parsedKktp } : {}),
+      ...(cleanDescription ? { description: cleanDescription } : {}),
+    };
 
     if (originalCode) {
       const targetIndex = materials.findIndex((m) => m.code === originalCode);
@@ -3162,7 +3199,7 @@ async function startServer() {
         });
         return;
       }
-      materials[targetIndex] = { code: rawCode, name: trimmedName };
+      materials[targetIndex] = nextMaterialObj;
 
       // Cascade update existing grade records
       db.grades.forEach((g) => {
@@ -3190,7 +3227,7 @@ async function startServer() {
         });
         return;
       }
-      materials.push({ code: rawCode, name: trimmedName });
+      materials.push(nextMaterialObj);
       if (db.semesterMaterials) {
         const nextSemMats: Record<string, MaterialCode[]> = {};
         Object.entries(db.semesterMaterials).forEach(([sem, codes]) => {
@@ -3433,10 +3470,7 @@ async function startServer() {
     requireAuth('admin'),
     (_req, res) => {
       const db = getDb();
-      db.materials = PJOK_MATERIALS.map((m) => ({
-        code: m.code,
-        name: m.name,
-      }));
+      db.materials = getDefaultMaterialList();
       db.classKkm = { ...DEFAULT_CLASS_KKM };
       const semesters = getAvailableSemesters(db);
       db.semesters = semesters;
@@ -5024,6 +5058,277 @@ async function startServer() {
     res.json({ ok: true, aiReferences: next });
   });
 
+  // 13c-bis. Admin: RPP / Modul Ajar CRUD + Gemini AI Generator
+  app.get('/api/admin/lesson-plans', requireAuth('admin'), (_req, res) => {
+    const db = getDb();
+    res.json({ lessonPlans: getLessonPlans(db) });
+  });
+
+  app.post('/api/admin/lesson-plans', requireAuth('admin'), (req, res) => {
+    const normalized = normalizeLessonPlanRecord({
+      ...(req.body ?? {}),
+      updatedAt: new Date().toISOString(),
+    });
+    if (!normalized) {
+      res.status(400).json({
+        error: 'Judul RPP dan Materi Inti wajib diisi.',
+      });
+      return;
+    }
+    const db = getDb();
+    const current = getLessonPlans(db);
+    const existing = current.find((item) => item.id === normalized.id);
+    const saved: LessonPlanRecord = {
+      ...normalized,
+      createdAt: existing?.createdAt || normalized.createdAt || new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    const next = normalizeLessonPlanList([
+      saved,
+      ...current.filter((item) => item.id !== saved.id),
+    ]).slice(0, MAX_LESSON_PLANS);
+    db.lessonPlans = next;
+    saveDb(db);
+    res.json({ ok: true, plan: saved, lessonPlans: next });
+  });
+
+  app.delete('/api/admin/lesson-plans/:id', requireAuth('admin'), (req, res) => {
+    const { id } = req.params;
+    const db = getDb();
+    const current = getLessonPlans(db);
+    const next = current.filter((item) => item.id !== id);
+    db.lessonPlans = next;
+    saveDb(db);
+    res.json({ ok: true, lessonPlans: next });
+  });
+
+  app.post(
+    '/api/admin/ai/generate-rpp',
+    (req, res, next) => {
+      void requireAdminOrCloudToken(req, res, next);
+    },
+    async (req, res) => {
+      const apiKey = process.env.GEMINI_API_KEY?.trim();
+      if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+        res.status(503).json({
+          error:
+            'Kunci Gemini API belum dikonfigurasi. Silakan tambahkan GEMINI_API_KEY di panel Settings > Secrets.',
+        });
+        return;
+      }
+
+      const body = (req.body ?? {}) as {
+        gradeLevel?: TeachingResourceGrade;
+        materialCode?: string;
+        materialName?: string;
+        materialDescription?: string;
+        kktp?: number;
+        duration?: string;
+        meetingCount?: string;
+        learningModel?: string;
+        customNotes?: string;
+      };
+
+      const materialName = String(body.materialName ?? '').trim().slice(0, 120);
+      if (materialName.length < 2) {
+        res.status(400).json({
+          error: 'Nama Materi Inti wajib dipilih atau diisi untuk membuat RPP.',
+        });
+        return;
+      }
+
+      const gradeLevel: TeachingResourceGrade =
+        body.gradeLevel === 'VII' ||
+        body.gradeLevel === 'VIII' ||
+        body.gradeLevel === 'IX' ||
+        body.gradeLevel === 'SEMUA'
+          ? body.gradeLevel
+          : 'VII';
+      const duration = String(body.duration ?? '2 x 40 Menit (1 Pertemuan)').trim().slice(0, 80);
+      const meetingCount = String(body.meetingCount ?? '1 Pertemuan').trim().slice(0, 60);
+      const learningModel = String(body.learningModel ?? 'Problem Based Learning (PBL)')
+        .trim()
+        .slice(0, 120);
+      const materialCode = String(body.materialCode ?? '').trim().slice(0, 64);
+      const materialDescription = String(body.materialDescription ?? '').trim().slice(0, 800);
+      const customNotes = String(body.customNotes ?? '').trim().slice(0, 800);
+      const rawKktp = body.kktp !== undefined && body.kktp !== null ? Number(body.kktp) : NaN;
+      const kktp =
+        Number.isFinite(rawKktp) && rawKktp >= 0 && rawKktp <= 100
+          ? Math.round(rawKktp)
+          : 78;
+
+      const db = getDb();
+      const resources = getTeachingResources(db);
+      const bookContext = resources
+        .slice(0, 10)
+        .map((r) => `- ${r.title} (${r.bookType}, Kelas ${r.gradeLevel}, ${r.publisher}): ${r.url}`)
+        .join('\n');
+
+      const schoolName = db.settings.schoolName || 'SMP Negeri 2 Ciamis';
+      const activeSemester = db.settings.activeSemester || 'Semester Ganjil';
+      const gradeLabel =
+        gradeLevel === 'SEMUA' ? 'SMP Kelas VII-IX (Fase D)' : `Kelas ${gradeLevel} SMP (Fase D)`;
+
+      const systemInstruction = [
+        'Anda adalah penyusun perangkat ajar / RPP & Modul Ajar PJOK SMP profesional sesuai Kurikulum Merdeka (Fase D) Kemendikdasmen.',
+        'Hasilkan konten yang sangat rapi, operasional, siap pakai di lapangan/kelas, menggunakan bahasa Indonesia formal yang jelas.',
+        'Gunakan baris baru (\\n) dan penomoran 1., 2., 3. atau tanda minus (-) agar mudah dibaca pada dokumen PDF dan Word. Jangan gunakan HTML atau markdown bold (**).',
+        `Sekolah: ${schoolName} | Semester/Tahun: ${activeSemester} | Jenjang: ${gradeLabel}.`,
+        `Materi Inti: ${materialName} | KKTP: ${kktp} | Model: ${learningModel} | Alokasi: ${duration} (${meetingCount}).`,
+        materialDescription ? `Deskripsi Materi Inti: ${materialDescription}` : '',
+        bookContext ? `\nKatalog buku sumber yang tersedia di portal sekolah (prioritaskan untuk daftar pustaka):\n${bookContext}` : '',
+        'Kembalikan HANYA objek JSON sesuai skema yang diberikan.',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const userPrompt = [
+        `Buatkan RPP / Modul Ajar PJOK lengkap untuk materi "${materialName}" pada ${gradeLabel}.`,
+        `Alokasi waktu: ${duration} (${meetingCount}). Model pembelajaran: ${learningModel}. Batas KKTP: ${kktp}.`,
+        materialDescription ? `Fokus cakupan materi: ${materialDescription}.` : '',
+        customNotes ? `Catatan / kebutuhan khusus guru: ${customNotes}.` : '',
+        'Pastikan bagian coreActivity memuat sintaks model pembelajaran secara runtut lengkap dengan estimasi menit, variasi/modifikasi gerak, serta aspek keselamatan kerja. Bagian assessment memuat asesmen sikap (Profil Pelajar Pancasila), pengetahuan, dan keterampilan praktik beserta rubrik skor ringkas.',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      try {
+        const ai = new GoogleGenAI({
+          apiKey,
+          httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+        });
+        const interaction = await ai.interactions.create({
+          model: 'gemini-helium',
+          input: userPrompt,
+          system_instruction: systemInstruction,
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: {
+              type: 'object',
+              properties: {
+                title: { type: 'string' },
+                profilPelajarPancasila: { type: 'string' },
+                facilities: { type: 'string' },
+                learningObjectives: { type: 'string' },
+                meaningfulUnderstanding: { type: 'string' },
+                openingActivity: { type: 'string' },
+                coreActivity: { type: 'string' },
+                closingActivity: { type: 'string' },
+                assessment: { type: 'string' },
+                enrichmentRemedial: { type: 'string' },
+                references: { type: 'string' },
+              },
+              required: [
+                'title',
+                'profilPelajarPancasila',
+                'facilities',
+                'learningObjectives',
+                'meaningfulUnderstanding',
+                'openingActivity',
+                'coreActivity',
+                'closingActivity',
+                'assessment',
+                'enrichmentRemedial',
+                'references',
+              ],
+            },
+          },
+          store: false,
+        });
+
+        const rawText = String(interaction.output_text ?? '').trim();
+        if (!rawText) {
+          res.status(502).json({
+            error: 'AI tidak mengembalikan konten RPP. Silakan coba beberapa saat lagi.',
+          });
+          return;
+        }
+
+        const cleanedJson = rawText
+          .replace(/^```(?:json)?\s*/i, '')
+          .replace(/\s*```$/i, '')
+          .trim();
+
+        let parsed: Record<string, unknown>;
+        try {
+          parsed = JSON.parse(cleanedJson) as Record<string, unknown>;
+        } catch {
+          res.status(502).json({
+            error: 'Format respons AI tidak valid. Silakan tekan tombol Generate ulang.',
+          });
+          return;
+        }
+
+        const now = new Date().toISOString();
+        const draft = normalizeLessonPlanRecord({
+          id: `rpp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          title:
+            String(parsed.title ?? '').trim() ||
+            `RPP / Modul Ajar ${materialName} (${gradeLabel})`,
+          curriculum: 'Kurikulum Merdeka (Fase D)',
+          schoolName,
+          teacherName: db.settings.teacherName || '',
+          teacherNip: db.settings.teacherNip || '',
+          principalName: db.settings.principalName || '',
+          principalNip: db.settings.principalNip || '',
+          academicYear: activeSemester,
+          gradeLevel,
+          ...(materialCode ? { materialCode } : {}),
+          materialName,
+          duration,
+          meetingCount,
+          kktp,
+          learningModel,
+          profilPelajarPancasila: parsed.profilPelajarPancasila,
+          facilities: parsed.facilities,
+          learningObjectives: parsed.learningObjectives,
+          meaningfulUnderstanding: parsed.meaningfulUnderstanding,
+          openingActivity: parsed.openingActivity,
+          coreActivity: parsed.coreActivity,
+          closingActivity: parsed.closingActivity,
+          assessment: parsed.assessment,
+          enrichmentRemedial: parsed.enrichmentRemedial,
+          references: parsed.references,
+          source: 'ai',
+          createdAt: now,
+          updatedAt: now,
+        });
+
+        if (!draft) {
+          res.status(502).json({
+            error: 'Konten RPP dari AI belum lengkap. Silakan coba ulangi kembali.',
+          });
+          return;
+        }
+
+        res.json({ ok: true, draft });
+      } catch (err) {
+        const rawMsg = err instanceof Error ? err.message : String(err);
+        const lower = rawMsg.toLowerCase();
+        if (lower.includes('api_key_invalid') || lower.includes('403') || lower.includes('permission')) {
+          res.status(502).json({
+            error:
+              'Akses Gemini API ditolak atau kunci tidak valid. Periksa GEMINI_API_KEY di panel Settings > Secrets.',
+          });
+          return;
+        }
+        if (lower.includes('429') || lower.includes('quota') || lower.includes('rate')) {
+          res.status(429).json({
+            error:
+              'Batas permintaan AI sementara tercapai. Tunggu beberapa saat lalu coba kembali.',
+          });
+          return;
+        }
+        console.error('Gemini RPP generation error:', rawMsg);
+        res.status(502).json({
+          error: 'Gagal membuat RPP otomatis melalui AI. Silakan coba kembali.',
+        });
+      }
+    }
+  );
+
   // 13d. Admin: Change History & Restore
   app.get('/api/admin/history', requireAuth('admin'), (_req, res) => {
     const db = getDb();
@@ -5171,7 +5476,7 @@ async function startServer() {
       grades: GradeRecord[];
       attendance: AttendanceRecord[];
       notifications: NotificationRecord[];
-      availableMaterials: { code: string; name: string }[];
+      availableMaterials: { code: string; name: string; kktp?: number; description?: string }[];
       availableSemesters: string[];
       semesterKkm: Record<string, number>;
       classKkm: Record<string, number>;
@@ -5186,6 +5491,7 @@ async function startServer() {
       pjokAgendas: PjokAgendaEntry[];
       teachingResources: TeachingResourceItem[];
       aiReferenceHistory: AiReferenceRecord[];
+      lessonPlans: LessonPlanRecord[];
       changeHistory: ChangeHistoryEntry[];
       tkjConfig: TkjConfig;
       tkjRecords: TkjAssessmentRecord[];
@@ -5215,6 +5521,19 @@ async function startServer() {
       db.aiReferenceHistory = Array.from(mergedMap.values())
         .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
         .slice(0, 30);
+    }
+    if (Array.isArray(body.lessonPlans)) {
+      const mergedMap = new Map<string, LessonPlanRecord>();
+      getLessonPlans(db).forEach((p) => mergedMap.set(p.id, p));
+      normalizeLessonPlanList(body.lessonPlans).forEach((p) => {
+        const existing = mergedMap.get(p.id);
+        if (!existing || (p.updatedAt || '') >= (existing.updatedAt || '')) {
+          mergedMap.set(p.id, p);
+        }
+      });
+      db.lessonPlans = Array.from(mergedMap.values())
+        .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''))
+        .slice(0, MAX_LESSON_PLANS);
     }
     if (Array.isArray(body.changeHistory)) {
       const mergedMap = new Map<string, ChangeHistoryEntry>();
@@ -5271,7 +5590,7 @@ async function startServer() {
       };
     }
     if (Array.isArray(body.availableMaterials) && body.availableMaterials.length > 0) {
-      db.materials = body.availableMaterials;
+      db.materials = normalizeMaterialList(body.availableMaterials);
     }
     if (Array.isArray(body.availableSemesters) && body.availableSemesters.length > 0) {
       db.semesters = body.availableSemesters;

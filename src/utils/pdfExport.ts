@@ -427,10 +427,18 @@ function drawFooterAndSignature(params: {
     sigY = 25;
   }
 
-  // Left legend/notes box
+  const principalNameRaw = sanitizePdfText((settings.principalName || '').trim());
+  const principalNipRaw = sanitizePdfText((settings.principalNip || '').trim());
+  const hasPrincipal = Boolean(principalNameRaw || principalNipRaw);
+
+  // Left legend/notes box (placed above signatures if principal signature is active so nothing overlaps)
   if (legendLines.length > 0) {
-    const boxW = Math.min(108, pageWidth - marginX * 2 - 72);
-    const boxH = Math.max(22, 8 + legendLines.length * 4.2);
+    const boxW = hasPrincipal
+      ? pageWidth - marginX * 2
+      : Math.min(108, pageWidth - marginX * 2 - 72);
+    const boxH = hasPrincipal
+      ? Math.max(14, 7 + legendLines.length * 3.8)
+      : Math.max(22, 8 + legendLines.length * 4.2);
     doc.setFillColor(248, 250, 252);
     doc.setDrawColor(226, 232, 240);
     doc.setLineWidth(0.3);
@@ -439,7 +447,7 @@ function drawFooterAndSignature(params: {
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(7.5);
     doc.setTextColor(51, 65, 85);
-    doc.text('Catatan & Keterangan:', marginX + 3, sigY + 5);
+    doc.text('Catatan & Keterangan:', marginX + 3, sigY + 4.8);
 
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7);
@@ -448,26 +456,66 @@ function drawFooterAndSignature(params: {
       doc.text(
         fitTextToWidth(doc, `- ${line}`, boxW - 6),
         marginX + 3,
-        sigY + 9.5 + idx * 4.1
+        sigY + (hasPrincipal ? 8.8 : 9.5) + idx * (hasPrincipal ? 3.7 : 4.1)
       );
     });
+
+    if (hasPrincipal) {
+      sigY += boxH + 5;
+      if (sigY + 32 > pageHeight - 16) {
+        doc.addPage();
+        drawContinuationHeader({
+          doc,
+          schoolName: settings.schoolName || 'SMP Negeri 2 Ciamis',
+          reportTitle,
+          rightMeta: continuationMeta,
+        });
+        sigY = 25;
+      }
+    }
   }
 
-  // Right-aligned signature block
-  const sigX = pageWidth - marginX - 64;
+  // Left signature block: Kepala Sekolah (shown when configured in Pengaturan Sekolah)
+  const teacherName = sanitizePdfText(settings.teacherName || 'Guru PJOK');
+  const teacherNip = sanitizePdfText(settings.teacherNip || '-');
   const dateStr = new Date().toLocaleDateString('id-ID', {
     day: 'numeric',
     month: 'long',
     year: 'numeric',
   });
+
+  if (hasPrincipal) {
+    const pSigX = marginX + 8;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    doc.setTextColor(51, 65, 85);
+    doc.text('Mengetahui,', pSigX, sigY + 3);
+    doc.text('Kepala Sekolah,', pSigX, sigY + 7.5);
+
+    const pDisplayName = principalNameRaw || '( ........................................ )';
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9);
+    doc.setTextColor(15, 23, 42);
+    doc.text(pDisplayName, pSigX, sigY + 24.5);
+
+    const pNameW = Math.min(72, Math.max(40, doc.getTextWidth(pDisplayName) + 2));
+    doc.setDrawColor(15, 23, 42);
+    doc.setLineWidth(0.25);
+    doc.line(pSigX, sigY + 25.5, pSigX + pNameW, sigY + 25.5);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(71, 85, 105);
+    doc.text(`NIP. ${principalNipRaw || '..................................'}`, pSigX, sigY + 29.5);
+  }
+
+  // Right-aligned signature block: Guru PJOK
+  const sigX = pageWidth - marginX - 64;
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.5);
   doc.setTextColor(51, 65, 85);
   doc.text(`Ciamis, ${dateStr}`, sigX, sigY + 3);
   doc.text('Guru Mata Pelajaran PJOK,', sigX, sigY + 7.5);
-
-  const teacherName = sanitizePdfText(settings.teacherName || 'Guru PJOK');
-  const teacherNip = sanitizePdfText(settings.teacherNip || '-');
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9);
@@ -1405,6 +1453,19 @@ export function generateMonthlyPdfReport(params: {
   if (drawSigY > 170) {
     doc.addPage();
     drawSigY = 24;
+  }
+
+  const mPrincipalName = sanitizePdfText((settings.principalName || '').trim());
+  const mPrincipalNip = sanitizePdfText((settings.principalNip || '').trim());
+  if (mPrincipalName || mPrincipalNip) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9.5);
+    doc.text('Mengetahui,', 24, drawSigY);
+    doc.text('Kepala Sekolah,', 24, drawSigY + 5);
+    doc.setFont('helvetica', 'bold');
+    doc.text(mPrincipalName || '( ........................................ )', 24, drawSigY + 23);
+    doc.setFont('helvetica', 'normal');
+    doc.text(`NIP. ${mPrincipalNip || '..................................'}`, 24, drawSigY + 28);
   }
 
   doc.setFont('helvetica', 'normal');

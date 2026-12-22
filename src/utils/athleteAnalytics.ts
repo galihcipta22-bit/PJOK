@@ -2,6 +2,7 @@ import type {
   AttendanceRecord,
   FutCardStats,
   GradeRecord,
+  MaterialDefinition,
   StudentPortalPayload,
   StudentRecord,
   TalentRecommendation,
@@ -17,15 +18,138 @@ import { mergeStudentLmsProgressMaps } from './lmsDefaults.ts';
 import { buildFutTkjAttributes } from './tkjAssessment.ts';
 
 export const PJOK_MATERIALS = [
-  { code: 'ATLETIK', name: 'Atletik & Lari Sprint' },
-  { code: 'BOLA_BASKET', name: 'Permainan Bola Basket' },
-  { code: 'BOLA_VOLI', name: 'Permainan Bola Voli' },
-  { code: 'SEPAK_BOLA_FUTSAL', name: 'Permainan Bola Sepak/Futsal' },
-  { code: 'KEBUGARAN_TKJ', name: 'Kebugaran Jasmani (TKJ)' },
-  { code: 'SENAM_IRAMA', name: 'Senam Irama' },
-  { code: 'BULU_TANGKIS', name: 'Bulu Tangkis' },
-  { code: 'AKTIFITAS_AKUATIK', name: 'Aktifitas Aquatik' },
+  {
+    code: 'ATLETIK',
+    name: 'Atletik & Lari Sprint',
+    description:
+      'Penguasaan teknik dasar jalan cepat, lari sprint jarak pendek, start jongkok, ayunan lengan, dan sikap finis untuk meningkatkan kecepatan serta daya tahan.',
+  },
+  {
+    code: 'BOLA_BASKET',
+    name: 'Permainan Bola Basket',
+    description:
+      'Keterampilan variasi gerak spesifik passing (chest pass, bounce pass), dribbling, shooting, lay-up, dan kerja sama tim dalam permainan invasi bola basket.',
+  },
+  {
+    code: 'BOLA_VOLI',
+    name: 'Permainan Bola Voli',
+    description:
+      'Teknik dasar servis bawah/atas, passing bawah, passing atas, dan pola permainan net sederhana dengan koordinasi gerak serta sportivitas tim.',
+  },
+  {
+    code: 'SEPAK_BOLA_FUTSAL',
+    name: 'Permainan Bola Sepak/Futsal',
+    description:
+      'Variasi teknik menendang, menghentikan/mengontrol bola, menggiring bola (dribbling), serta taktik menyerang dan bertahan secara kolektif.',
+  },
+  {
+    code: 'KEBUGARAN_TKJ',
+    name: 'Kebugaran Jasmani (TKJ)',
+    description:
+      'Pengukuran dan peningkatan komponen kebugaran jasmani terkait kesehatan dan keterampilan: daya tahan, kekuatan, kecepatan, kelincahan, kelenturan, dan daya ledak.',
+  },
+  {
+    code: 'SENAM_IRAMA',
+    name: 'Senam Irama',
+    description:
+      'Rangkaian gerak berirama memadukan variasi langkah kaki dan ayunan lengan secara harmonis mengikuti irama musik, ketukan, dan keluwesan gerak.',
+  },
+  {
+    code: 'BULU_TANGKIS',
+    name: 'Bulu Tangkis',
+    description:
+      'Penguasaan pegangan raket (grip), footwork dasar, servis forehand/backhand, pukulan lob, dan dropshot dalam permainan net bulu tangkis.',
+  },
+  {
+    code: 'AKTIFITAS_AKUATIK',
+    name: 'Aktifitas Aquatik',
+    description:
+      'Pengenalan air, keselamatan di kolam renang, koordinasi gerak kaki, lengan, pernapasan, serta meluncur pada aktivitas renang gaya dasar.',
+  },
 ] as const;
+
+export const MAX_MATERIAL_DESCRIPTION_LENGTH = 400;
+
+export function normalizeMaterialKktp(val: unknown): number | undefined {
+  if (val === null || val === undefined || val === '') return undefined;
+  const num = Number(val);
+  if (!Number.isFinite(num)) return undefined;
+  const rounded = Math.round(num);
+  if (rounded < 0 || rounded > 100) return undefined;
+  return rounded;
+}
+
+export function normalizeMaterialDescription(val: unknown): string | undefined {
+  if (typeof val !== 'string') return undefined;
+  const trimmed = val.trim();
+  if (!trimmed) return undefined;
+  return trimmed.slice(0, MAX_MATERIAL_DESCRIPTION_LENGTH);
+}
+
+export function getDefaultMaterialDescription(code: string): string | undefined {
+  const upper = String(code ?? '').trim().toUpperCase();
+  const match = PJOK_MATERIALS.find((m) => m.code === upper);
+  return match?.description;
+}
+
+export function getDefaultMaterialList(): MaterialDefinition[] {
+  return PJOK_MATERIALS.map((m) => ({
+    code: m.code,
+    name: m.name,
+    description: m.description,
+  }));
+}
+
+export function normalizeMaterialDefinition(
+  raw: unknown
+): MaterialDefinition | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const rec = raw as Record<string, unknown>;
+  const name = String(rec.name ?? '').trim();
+  const code = String(rec.code ?? name)
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  if (!code || !name) return null;
+  const kktp = normalizeMaterialKktp(rec.kktp);
+  const description =
+    normalizeMaterialDescription(rec.description) ??
+    getDefaultMaterialDescription(code);
+  return {
+    code,
+    name,
+    ...(kktp !== undefined ? { kktp } : {}),
+    ...(description ? { description } : {}),
+  };
+}
+
+export function normalizeMaterialList(rawList: unknown): MaterialDefinition[] {
+  if (!Array.isArray(rawList) || rawList.length === 0) {
+    return getDefaultMaterialList();
+  }
+  const normalized: MaterialDefinition[] = [];
+  const seen = new Set<string>();
+  for (const item of rawList) {
+    const mat = normalizeMaterialDefinition(item);
+    if (!mat || seen.has(mat.code)) continue;
+    seen.add(mat.code);
+    normalized.push(mat);
+  }
+  return normalized.length > 0 ? normalized : getDefaultMaterialList();
+}
+
+export function resolveMaterialKktp(
+  material: Pick<MaterialDefinition, 'kktp'> | null | undefined,
+  fallbackKkm: number
+): number {
+  const kktp = normalizeMaterialKktp(material?.kktp);
+  if (kktp !== undefined) return kktp;
+  const fallback = Number(fallbackKkm);
+  return Number.isFinite(fallback) && fallback >= 0 && fallback <= 100
+    ? Math.round(fallback)
+    : 78;
+}
 
 export type GradeLevelKey = '7' | '8' | '9';
 

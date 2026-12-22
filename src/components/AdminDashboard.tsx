@@ -125,7 +125,9 @@ import {
 import {
   deleteAiReferenceFromCloud,
   deleteChangeHistoryEntryFromCloud,
+  deleteLessonPlanFromCloud,
   syncAiReferenceToCloud,
+  syncLessonPlanToCloud,
 } from '../lib/cloudExtras.ts';
 import { auth } from '../lib/firebase.ts';
 import type {
@@ -142,6 +144,7 @@ import type {
   FutsalGenderCategory,
   FutsalRegistrationRecord,
   GradeRecord,
+  LessonPlanRecord,
   LmsModule,
   LmsModuleProgress,
   MaterialCode,
@@ -164,6 +167,12 @@ import {
   parseHistorySnapshot,
   saveLocalChangeHistory,
 } from '../utils/changeHistory.ts';
+import {
+  normalizeLessonPlanList,
+  normalizeLessonPlanRecord,
+  readLocalLessonPlans,
+  saveLocalLessonPlans,
+} from '../utils/lessonPlans.ts';
 import {
   createDefaultTeachingResources,
   normalizeAiReferenceList,
@@ -220,6 +229,7 @@ import {
   normalizeLmsModuleList,
 } from '../utils/lmsDefaults.ts';
 import {
+  MAX_MATERIAL_DESCRIPTION_LENGTH,
   analyzeTalent,
   computeFutStats,
   extractActiveClasses,
@@ -228,6 +238,7 @@ import {
   resolveActiveMaterialsForSemester,
   resolveEffectiveKkm,
   resolveMaterialCodeAlias,
+  resolveMaterialKktp,
 } from '../utils/athleteAnalytics.ts';
 import {
   buildAutoGradeDescription,
@@ -310,6 +321,7 @@ interface AdminDashboardProps {
       | 'agendas'
       | 'resources'
       | 'ai_refs'
+      | 'lesson_plans'
       | 'history'
       | 'restore'
       | 'tkj_config'
@@ -932,10 +944,14 @@ export function AdminDashboard({
     originalCode?: string;
     code: string;
     name: string;
+    kktp: string;
+    description: string;
     codeTouched?: boolean;
   }>({
     code: '',
     name: '',
+    kktp: '',
+    description: '',
     codeTouched: false,
   });
   const [savingMaterial, setSavingMaterial] = useState(false);
@@ -1124,6 +1140,7 @@ export function AdminDashboard({
 
   // Sumber Ajar & Riwayat Perubahan State
   const [savingResource, setSavingResource] = useState(false);
+  const [savingLessonPlan, setSavingLessonPlan] = useState(false);
   const [restoringHistoryId, setRestoringHistoryId] = useState<string | null>(null);
   const teachingResources = useMemo(() => {
     if (Array.isArray(payload.teachingResources) && payload.teachingResources.length > 0) {
@@ -1135,6 +1152,12 @@ export function AdminDashboard({
     () => normalizeAiReferenceList(payload.aiReferenceHistory ?? []),
     [payload.aiReferenceHistory]
   );
+  const lessonPlans = useMemo(() => {
+    if (Array.isArray(payload.lessonPlans)) {
+      return normalizeLessonPlanList(payload.lessonPlans);
+    }
+    return readLocalLessonPlans();
+  }, [payload.lessonPlans]);
   const changeHistory = useMemo(
     () => normalizeChangeHistoryList(payload.changeHistory ?? []),
     [payload.changeHistory]
@@ -1968,6 +1991,15 @@ export function AdminDashboard({
         classKkm,
       });
 
+      const selectedMatObj = isSingleMaterial
+        ? availableMaterials.find(
+            (m) => m.code === effectiveRecapMaterialFilter
+          )
+        : undefined;
+      const effectiveThreshold = isSingleMaterial
+        ? resolveMaterialKktp(selectedMatObj, activeKkm)
+        : activeKkm;
+
       const focusScore =
         recapScoreFocus === 'KETERAMPILAN'
           ? avgKeterampilan
@@ -1978,13 +2010,15 @@ export function AdminDashboard({
       const status: 'TUNTAS' | 'BELUM_TUNTAS' | 'BELUM_DINILAI' =
         focusScore === null
           ? 'BELUM_DINILAI'
-          : focusScore >= activeKkm
+          : focusScore >= effectiveThreshold
             ? 'TUNTAS'
             : 'BELUM_TUNTAS';
 
       const statusLabel =
         status === 'TUNTAS'
-          ? 'Tuntas KKM'
+          ? isSingleMaterial
+            ? 'Tuntas KKTP'
+            : 'Tuntas KKM'
           : status === 'BELUM_TUNTAS'
             ? 'Belum Tuntas'
             : 'Belum Dinilai';
@@ -4540,8 +4574,25 @@ export function AdminDashboard({
 
   async function handleSaveMaterial(e: FormEvent) {
     e.preventDefault();
-    setSavingMaterial(true);
     setFeedbackBanner(null);
+
+    const kktpRaw = editingMaterial.kktp.trim();
+    if (kktpRaw !== '') {
+      const kktpNum = Number(kktpRaw);
+      if (!Number.isFinite(kktpNum) || kktpNum < 0 || kktpNum > 100) {
+        setFeedbackBanner({
+          type: 'error',
+          text: 'Nilai KKTP harus berupa angka 0 sampai 100 (atau kosongkan untuk mengikuti KKM).',
+        });
+        return;
+      }
+    }
+    const parsedKktpPayload = kktpRaw !== '' ? Math.round(Number(kktpRaw)) : null;
+    const trimmedDesc = editingMaterial.description
+      .trim()
+      .slice(0, MAX_MATERIAL_DESCRIPTION_LENGTH);
+
+    setSavingMaterial(true);
     try {
       const apiRes = await tryJsonApiFetchWithRetry<{ error?: string }>(
         '/api/admin/materials',
@@ -4555,6 +4606,8 @@ export function AdminDashboard({
             originalCode: editingMaterial.originalCode,
             code: editingMaterial.code,
             name: editingMaterial.name,
+            kktp: parsedKktpPayload,
+            description: trimmedDesc,
           }),
         },
         isCloudAdminToken(token)
@@ -4573,6 +4626,8 @@ export function AdminDashboard({
           originalCode: editingMaterial.originalCode,
           code: editingMaterial.code,
           name: editingMaterial.name,
+          kktp: parsedKktpPayload,
+          description: trimmedDesc,
         });
         if (!localRes.ok) {
           setFeedbackBanner({ type: 'error', text: localRes.error });
@@ -4590,10 +4645,16 @@ export function AdminDashboard({
       setFeedbackBanner({
         type: 'success',
         text: isEdit
-          ? `Materi "${editingMaterial.name}" berhasil diperbarui dan disinkronkan ke seluruh data nilai & grafik.`
+          ? `Materi "${editingMaterial.name}" (KKTP & deskripsi) berhasil diperbarui dan disinkronkan ke seluruh data nilai & rapor.`
           : `Materi baru "${editingMaterial.name}" berhasil ditambahkan ke portal.`,
       });
-      setEditingMaterial({ code: '', name: '', codeTouched: false });
+      setEditingMaterial({
+        code: '',
+        name: '',
+        kktp: '',
+        description: '',
+        codeTouched: false,
+      });
       if (apiRes.reachable) {
         await onRefresh();
       }
@@ -4639,7 +4700,13 @@ export function AdminDashboard({
       }
 
       if (editingMaterial.originalCode === code) {
-        setEditingMaterial({ code: '', name: '', codeTouched: false });
+        setEditingMaterial({
+          code: '',
+          name: '',
+          kktp: '',
+          description: '',
+          codeTouched: false,
+        });
       }
       setFeedbackBanner({
         type: 'success',
@@ -7042,6 +7109,136 @@ export function AdminDashboard({
     return { ok: true };
   }
 
+  async function handleSaveLessonPlan(
+    planInput: LessonPlanRecord
+  ): Promise<{ ok: boolean; plan?: LessonPlanRecord; error?: string }> {
+    const normalized = normalizeLessonPlanRecord({
+      ...planInput,
+      updatedAt: new Date().toISOString(),
+    });
+    if (!normalized) {
+      return { ok: false, error: 'Judul RPP dan Materi Inti wajib diisi.' };
+    }
+    setSavingLessonPlan(true);
+    try {
+      const existing = lessonPlans.find((item) => item.id === normalized.id);
+      const saved: LessonPlanRecord = {
+        ...normalized,
+        createdAt: existing?.createdAt || normalized.createdAt || new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+      const nextPlans = normalizeLessonPlanList([
+        saved,
+        ...lessonPlans.filter((item) => item.id !== saved.id),
+      ]);
+      saveLocalLessonPlans(nextPlans);
+
+      if (isFirebaseAdminReady()) {
+        await syncLessonPlanToCloud(saved).catch(() => undefined);
+      }
+      if (!isCloudAdminToken(token)) {
+        void fetch('/api/admin/lesson-plans', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify(saved),
+        }).catch(() => undefined);
+      }
+      if (onCommitCloudPayload) {
+        await onCommitCloudPayload(
+          { ...payload, lessonPlans: nextPlans },
+          'lesson_plans'
+        );
+      }
+      return { ok: true, plan: saved };
+    } finally {
+      setSavingLessonPlan(false);
+    }
+  }
+
+  async function handleDeleteLessonPlan(
+    id: string
+  ): Promise<{ ok: boolean; error?: string }> {
+    const nextPlans = lessonPlans.filter((item) => item.id !== id);
+    saveLocalLessonPlans(nextPlans);
+    if (isFirebaseAdminReady()) {
+      await deleteLessonPlanFromCloud(id).catch(() => undefined);
+    }
+    if (!isCloudAdminToken(token)) {
+      void fetch(`/api/admin/lesson-plans/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      }).catch(() => undefined);
+    }
+    if (onCommitCloudPayload) {
+      await onCommitCloudPayload(
+        { ...payload, lessonPlans: nextPlans },
+        'lesson_plans'
+      );
+    }
+    return { ok: true };
+  }
+
+  async function handleGenerateAiLessonPlan(params: {
+    gradeLevel: TeachingResourceGrade;
+    materialCode?: string;
+    materialName: string;
+    materialDescription?: string;
+    kktp?: number;
+    duration: string;
+    meetingCount: string;
+    learningModel: string;
+    customNotes?: string;
+  }): Promise<{ ok: boolean; draft?: LessonPlanRecord; error?: string }> {
+    try {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      };
+      if (auth.currentUser) {
+        const idToken = await auth.currentUser.getIdToken().catch(() => '');
+        if (idToken) {
+          headers['X-Firebase-Id-Token'] = idToken;
+        }
+      }
+      const res = await fetch('/api/admin/ai/generate-rpp', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(params),
+      });
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      if (!contentType.includes('application/json')) {
+        return {
+          ok: false,
+          error: 'Server AI sedang tidak tersedia. Pastikan aplikasi berjalan dengan server backend.',
+        };
+      }
+      const data = (await res.json()) as {
+        ok?: boolean;
+        draft?: LessonPlanRecord;
+        error?: string;
+      };
+      if (!res.ok || !data.draft) {
+        return {
+          ok: false,
+          error: data.error || 'Gagal menyusun RPP otomatis dengan AI.',
+        };
+      }
+      const normalized = normalizeLessonPlanRecord(data.draft);
+      if (!normalized) {
+        return { ok: false, error: 'Hasil RPP dari AI belum lengkap.' };
+      }
+      return { ok: true, draft: normalized };
+    } catch {
+      return {
+        ok: false,
+        error: 'Gagal terhubung ke layanan AI pembuat RPP. Periksa koneksi Anda.',
+      };
+    }
+  }
+
   async function handleRestoreHistory(
     entry: ChangeHistoryEntry
   ): Promise<{ ok: boolean; error?: string }> {
@@ -8030,6 +8227,7 @@ export function AdminDashboard({
       praktikScore: number | null;
       pengetahuanScore: number | null;
       avg: number | null;
+      threshold: number;
       kind: 'BELOW_KKM' | 'EMPTY';
       note: string;
       remedialDetail?: string;
@@ -8043,6 +8241,7 @@ export function AdminDashboard({
         classKkm,
       });
       semesterActiveMaterials.forEach((mat) => {
+        const matKktp = resolveMaterialKktp(mat, activeKkm);
         const g = grades.find(
           (item) =>
             item.studentId === stu.id &&
@@ -8053,9 +8252,9 @@ export function AdminDashboard({
         const k = g?.pengetahuanScore ?? null;
         const avg = p !== null && k !== null ? Math.round((p + k) / 2) : (p ?? k);
         const isBelow =
-          (p !== null && p < activeKkm) ||
-          (k !== null && k < activeKkm) ||
-          (avg !== null && avg < activeKkm);
+          (p !== null && p < matKktp) ||
+          (k !== null && k < matKktp) ||
+          (avg !== null && avg < matKktp);
         const isEmpty = p === null || k === null;
 
         if (isBelow || isEmpty) {
@@ -8066,12 +8265,13 @@ export function AdminDashboard({
             praktikScore: p,
             pengetahuanScore: k,
             avg,
+            threshold: matKktp,
             kind: isBelow ? 'BELOW_KKM' : 'EMPTY',
             note:
               g?.teacherNote ||
               (isEmpty
                 ? 'Silakan minta nilai dengan praktik atau tugas.'
-                : 'Di bawah KKM — perlu perbaikan.'),
+                : `Di bawah KKTP (${matKktp}) — perlu perbaikan.`),
             remedialDetail: g?.remedialDetail,
           });
         }
@@ -8261,7 +8461,7 @@ export function AdminDashboard({
             },
             {
               id: 'resources',
-              label: 'Sumber Ajar & AI',
+              label: 'Sumber Ajar & RPP',
               mobileLabel: 'Sumber',
               icon: Library,
               mobilePrimary: false,
@@ -8482,7 +8682,7 @@ export function AdminDashboard({
                 [
                   { id: 'tkj', label: '(TKJ) - Tes Kebugaran Jasmani', icon: HeartPulse },
                   { id: 'schedule', label: 'Jadwal Pelajaran PJOK', icon: CalendarDays },
-                  { id: 'resources', label: 'Sumber Ajar & AI', icon: Library },
+                  { id: 'resources', label: 'Sumber Ajar & RPP', icon: Library },
                   { id: 'curriculum', label: 'Materi & Semester', icon: BookOpen },
                   { id: 'students', label: 'Data Siswa & Foto', icon: Users },
                   { id: 'exam', label: 'Bank Soal Ujian', icon: ClipboardList },
@@ -11403,20 +11603,22 @@ export function AdminDashboard({
                   </h3>
                   <p className="text-[11px] text-slate-500">
                     Daftar otomatis materi siswa yang nilainya masih kosong atau di bawah{' '}
+                    <span className="font-semibold text-slate-700">KKTP masing-masing materi</span>{' '}
+                    (bawaan:{' '}
                     {formatKkmSummaryLabel({
                       classFilter,
                       semester: semesterFilter,
                       semesterKkm,
                       classKkm,
                     })}
-                    . Klik untuk tambah detail/perbaikan.
+                    ). Klik untuk tambah detail/perbaikan.
                   </p>
                 </div>
               </div>
 
               {followUpIssues.length === 0 ? (
                 <p className="mt-3 text-xs text-emerald-700 font-medium">
-                  Seluruh siswa pada cakupan ini sudah tuntas di atas KKM pada semua materi inti.
+                  Seluruh siswa pada cakupan ini sudah tuntas di atas KKTP pada semua materi inti.
                 </p>
               ) : (
                 <div className="mt-3 max-h-96 flex-1 overflow-y-auto divide-y divide-slate-100 lg:h-0 lg:min-h-[280px] lg:max-h-none">
@@ -11442,7 +11644,7 @@ export function AdminDashboard({
                             }
                           >
                             {item.kind === 'BELOW_KKM'
-                              ? `Di Bawah KKM (${item.avg ?? '-'})`
+                              ? `Di Bawah KKTP ${item.threshold} (${item.avg ?? '-'})`
                               : 'Nilai Kosong'}
                           </span>
                         </p>
@@ -11494,8 +11696,9 @@ export function AdminDashboard({
                   Materi Inti PJOK ({availableMaterials.length})
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Tambah atau ubah materi inti. Perubahan otomatis disinkronkan
-                  ke form nilai, grafik publik, dan rapor siswa.
+                  Kelola materi inti, deskripsi capaian, dan{' '}
+                  <span className="font-semibold text-slate-700">KKTP</span>{' '}
+                  (batas nilai ketuntasan minimum per setiap materi inti).
                 </p>
               </div>
               <button
@@ -11530,6 +11733,8 @@ export function AdminDashboard({
                       setEditingMaterial({
                         code: '',
                         name: '',
+                        kktp: '',
+                        description: '',
                         codeTouched: false,
                       })
                     }
@@ -11541,7 +11746,7 @@ export function AdminDashboard({
               </div>
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
-                <div className="sm:col-span-7">
+                <div className="sm:col-span-6">
                   <label className="block text-[11px] font-semibold text-slate-700">
                     Nama Materi PJOK
                   </label>
@@ -11569,7 +11774,7 @@ export function AdminDashboard({
                     className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-emerald-500 focus:outline-none"
                   />
                 </div>
-                <div className="sm:col-span-5">
+                <div className="sm:col-span-4">
                   <label className="block text-[11px] font-semibold text-slate-700">
                     Kode Materi
                   </label>
@@ -11590,6 +11795,63 @@ export function AdminDashboard({
                     className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-slate-900 focus:border-emerald-500 focus:outline-none"
                   />
                 </div>
+                <div className="sm:col-span-2">
+                  <label
+                    htmlFor="material-kktp-input"
+                    className="block text-[11px] font-semibold text-slate-700"
+                    title="Kriteria Ketuntasan Tujuan Pembelajaran (batas minimum nilai per materi inti)"
+                  >
+                    KKTP
+                  </label>
+                  <input
+                    id="material-kktp-input"
+                    type="number"
+                    min={0}
+                    max={100}
+                    step={1}
+                    value={editingMaterial.kktp}
+                    onChange={(e) =>
+                      setEditingMaterial((prev) => ({
+                        ...prev,
+                        kktp: e.target.value,
+                      }))
+                    }
+                    placeholder={String(semesterKkm[settings.activeSemester] ?? 78)}
+                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 font-mono text-xs text-slate-900 tabular-nums focus:border-emerald-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="material-description-input"
+                    className="block text-[11px] font-semibold text-slate-700"
+                  >
+                    Deskripsi Materi Inti
+                  </label>
+                  <span className="font-mono text-[10px] text-slate-400 tabular-nums">
+                    {editingMaterial.description.length}/{MAX_MATERIAL_DESCRIPTION_LENGTH}
+                  </span>
+                </div>
+                <textarea
+                  id="material-description-input"
+                  rows={2}
+                  maxLength={MAX_MATERIAL_DESCRIPTION_LENGTH}
+                  value={editingMaterial.description}
+                  onChange={(e) =>
+                    setEditingMaterial((prev) => ({
+                      ...prev,
+                      description: e.target.value,
+                    }))
+                  }
+                  placeholder="Ringkasan ruang lingkup, teknik dasar, atau tujuan pembelajaran materi inti ini..."
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs leading-relaxed text-slate-900 focus:border-emerald-500 focus:outline-none"
+                />
+                <p className="mt-1 text-[10px] text-slate-500">
+                  <span className="font-semibold text-slate-700">KKTP</span> adalah batas ketuntasan minimum khusus materi ini (kosongkan jika mengikuti KKM).{' '}
+                  <span className="font-semibold text-slate-700">KKM</span> adalah batas minimum rata-rata keseluruhan nilai akhir.
+                </p>
               </div>
 
               <button
@@ -11682,15 +11944,37 @@ export function AdminDashboard({
                     }`}
                   >
                     <div className="min-w-0 flex-1">
-                      <p
-                        className={`font-semibold ${
-                          isActiveInSem
-                            ? 'text-slate-900'
-                            : 'text-slate-500 line-through decoration-slate-300'
-                        }`}
-                      >
-                        {mat.name}
-                      </p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p
+                          className={`font-semibold ${
+                            isActiveInSem
+                              ? 'text-slate-900'
+                              : 'text-slate-500 line-through decoration-slate-300'
+                          }`}
+                        >
+                          {mat.name}
+                        </p>
+                        <span
+                          className={`inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums ${
+                            typeof mat.kktp === 'number'
+                              ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                              : 'border-slate-200 bg-slate-100 text-slate-600'
+                          }`}
+                          title={
+                            typeof mat.kktp === 'number'
+                              ? `KKTP khusus materi ini: ${mat.kktp}`
+                              : `Belum diatur khusus — mengikuti KKM aktif (${semesterKkm[curriculumMaterialSemester] ?? 78})`
+                          }
+                        >
+                          KKTP {resolveMaterialKktp(mat, semesterKkm[curriculumMaterialSemester] ?? 78)}
+                          {typeof mat.kktp !== 'number' ? ' (ikut KKM)' : ''}
+                        </span>
+                      </div>
+                      {mat.description && (
+                        <p className="mt-1 text-[11px] leading-relaxed text-slate-600 line-clamp-2">
+                          {mat.description}
+                        </p>
+                      )}
                       <p className="mt-0.5 font-mono text-[11px] text-slate-500 tabular-nums">
                         {mat.code} · {usageCount} data nilai · Aktif di{' '}
                         {activeSemCount}/{availableSemesters.length} semester
@@ -11740,6 +12024,8 @@ export function AdminDashboard({
                             originalCode: mat.code,
                             code: mat.code,
                             name: mat.name,
+                            kktp: typeof mat.kktp === 'number' ? String(mat.kktp) : '',
+                            description: mat.description ?? '',
                             codeTouched: true,
                           })
                         }
@@ -11772,8 +12058,9 @@ export function AdminDashboard({
                   Periode, Semester & KKM ({availableSemesters.length})
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Kelola KKM per tingkat kelas (Kelas 7: {classKkm['7'] ?? 78}) dan
-                  tahun ajaran aktif. Perubahan langsung disinkronkan ke rapor siswa.
+                  <span className="font-semibold text-slate-700">KKM</span> adalah batas nilai minimum pada{' '}
+                  <span className="font-semibold text-slate-700">nilai rata-rata keseluruhan nilai akhir</span>{' '}
+                  (Kelas 7: {classKkm['7'] ?? 78}). Untuk batas minimum per materi inti, atur KKTP di samping kiri.
                 </p>
               </div>
               <Calendar className="h-5 w-5 shrink-0 text-emerald-600" />
@@ -14352,6 +14639,45 @@ export function AdminDashboard({
                     }))
                   }
                   placeholder="Contoh: 19890526 202221 1 006"
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">
+                  Nama Kepala Sekolah (Tanda Tangan Semua Dokumen)
+                </label>
+                <input
+                  type="text"
+                  value={draftSettings.principalName ?? ''}
+                  onChange={(e) =>
+                    setDraftSettings((p) => ({
+                      ...p,
+                      principalName: e.target.value,
+                    }))
+                  }
+                  maxLength={120}
+                  placeholder="Contoh: H. Ahmad Suryadi, S.Pd., M.Pd."
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                />
+                <p className="mt-1 text-[10px] text-slate-500">
+                  Otomatis tampil di semua cetak PDF (Nilai, Agenda, Sumber Ajar, Referensi AI, RPP) &amp; Word (.docx).
+                </p>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">
+                  NIP Kepala Sekolah
+                </label>
+                <input
+                  type="text"
+                  value={draftSettings.principalNip ?? ''}
+                  onChange={(e) =>
+                    setDraftSettings((p) => ({
+                      ...p,
+                      principalNip: e.target.value,
+                    }))
+                  }
+                  maxLength={64}
+                  placeholder="Contoh: 19690101 199512 1 001"
                   className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs"
                 />
               </div>
@@ -17368,11 +17694,17 @@ export function AdminDashboard({
           aiReferences={aiReferences}
           availableMaterials={availableMaterials}
           savingResource={savingResource}
+          lessonPlans={lessonPlans}
+          savingLessonPlan={savingLessonPlan}
+          fallbackKkm={payload.semesterKkm?.[settings.activeSemester] ?? 78}
           onSaveResource={handleSaveTeachingResource}
           onDeleteResource={handleDeleteTeachingResource}
           onResetDefaults={handleResetTeachingResources}
           onAskAiReference={handleAskAiReference}
           onDeleteAiReference={handleDeleteAiReference}
+          onSaveLessonPlan={handleSaveLessonPlan}
+          onDeleteLessonPlan={handleDeleteLessonPlan}
+          onGenerateAiLessonPlan={handleGenerateAiLessonPlan}
         />
       )}
 
@@ -17864,6 +18196,7 @@ export function AdminDashboard({
                     semesterKkm,
                     classKkm,
                   });
+                  const materialKktp = resolveMaterialKktp(mat, kkmVal);
                   const p = g?.praktikScore ?? null;
                   const k = g?.pengetahuanScore ?? null;
                   const avg =
@@ -17872,9 +18205,9 @@ export function AdminDashboard({
                       : (p ?? k);
                   const isEmpty = p === null && k === null;
                   const isPartial = (p === null) !== (k === null);
-                  const pBelow = p !== null && p < kkmVal;
-                  const kBelow = k !== null && k < kkmVal;
-                  const avgBelow = avg !== null && avg < kkmVal;
+                  const pBelow = p !== null && p < materialKktp;
+                  const kBelow = k !== null && k < materialKktp;
+                  const avgBelow = avg !== null && avg < materialKktp;
                   const isBelow = pBelow || kBelow || avgBelow;
                   const statusKey: 'BELOW_KKM' | 'EMPTY' | 'PARTIAL' | 'TUNTAS' =
                     isBelow
@@ -17890,7 +18223,7 @@ export function AdminDashboard({
                     (isEmpty || isPartial
                       ? 'Silakan minta nilai dengan praktik atau tugas.'
                       : isBelow
-                        ? 'Nilai di bawah KKM — perlu perbaikan.'
+                        ? `Nilai di bawah KKTP (${materialKktp}) — perlu perbaikan.`
                         : '-');
 
                   const unifiedK =
@@ -17911,6 +18244,7 @@ export function AdminDashboard({
 
                   return {
                     mat,
+                    materialKktp,
                     g,
                     p,
                     k,
@@ -18053,7 +18387,7 @@ export function AdminDashboard({
                           >
                             <option value="ALL">Status: Semua Materi</option>
                             <option value="TUNTAS">Tuntas</option>
-                            <option value="BELOW_KKM">Di Bawah KKM</option>
+                            <option value="BELOW_KKM">Di Bawah KKTP</option>
                             <option value="PARTIAL">Belum Lengkap</option>
                             <option value="EMPTY">Nilai Kosong</option>
                           </select>
@@ -18118,13 +18452,25 @@ export function AdminDashboard({
                                 }`}
                               >
                                 <div className="flex items-start justify-between gap-2">
-                                  <p className="text-sm font-bold leading-snug text-slate-900">
-                                    {mat.name}
-                                  </p>
+                                  <div className="min-w-0">
+                                    <p className="text-sm font-bold leading-snug text-slate-900">
+                                      {mat.name}
+                                    </p>
+                                    <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                                      <span className="inline-flex items-center rounded border border-slate-200 bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700 tabular-nums">
+                                        KKTP {row.materialKktp}
+                                      </span>
+                                    </div>
+                                    {mat.description && (
+                                      <p className="mt-1 text-[11px] leading-snug text-slate-500 line-clamp-2">
+                                        {mat.description}
+                                      </p>
+                                    )}
+                                  </div>
                                   <span className="shrink-0 rounded-md px-2 py-0.5 text-[11px] font-semibold">
                                     {isBelow ? (
                                       <span className="font-bold text-red-600">
-                                        Di Bawah KKM
+                                        Di Bawah KKTP
                                       </span>
                                     ) : isEmpty ? (
                                       <span className="text-amber-700">
@@ -18346,7 +18692,7 @@ export function AdminDashboard({
                               >
                                 <option value="ALL">Semua</option>
                                 <option value="TUNTAS">Tuntas</option>
-                                <option value="BELOW_KKM">Di Bawah KKM</option>
+                                <option value="BELOW_KKM">Di Bawah KKTP</option>
                                 <option value="PARTIAL">Belum Lengkap</option>
                                 <option value="EMPTY">Nilai Kosong</option>
                               </select>
@@ -18428,8 +18774,20 @@ export function AdminDashboard({
                                         : ''
                                   }
                                 >
-                                  <td className="py-2.5 pr-3 font-semibold text-slate-900">
-                                    {mat.name}
+                                  <td className="py-2.5 pr-3">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <span className="font-semibold text-slate-900">
+                                        {mat.name}
+                                      </span>
+                                      <span className="inline-flex items-center rounded border border-slate-200 bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700 tabular-nums">
+                                        KKTP {row.materialKktp}
+                                      </span>
+                                    </div>
+                                    {mat.description && (
+                                      <p className="mt-0.5 max-w-[260px] text-[10px] leading-snug text-slate-500 line-clamp-2">
+                                        {mat.description}
+                                      </p>
+                                    )}
                                   </td>
                                   <td
                                     className={`py-2.5 px-2 text-right font-mono tabular-nums ${
@@ -18467,7 +18825,7 @@ export function AdminDashboard({
                                   <td className="py-2.5 px-2 font-semibold">
                                     {isBelow ? (
                                       <span className="font-bold text-red-600">
-                                        Di Bawah KKM
+                                        Di Bawah KKTP
                                       </span>
                                     ) : isEmpty ? (
                                       <span className="text-amber-700">

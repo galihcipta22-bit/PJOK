@@ -64,7 +64,10 @@ import {
   analyzeTalent,
   computeFutStats,
   extractActiveClasses,
+  getDefaultMaterialList,
   normalizeClassKkmMap,
+  normalizeMaterialDescription,
+  normalizeMaterialKktp,
   normalizeSemesterMaterialsMap,
   reconcileAllGradesConsistency,
   resolveActiveMaterialsForSemester,
@@ -1785,7 +1788,13 @@ export function applySaveSettingsCloudLocal(
 
 export function applySaveMaterialCloudLocal(
   payload: AdminDashboardPayload,
-  params: { originalCode?: string; code?: string; name?: string }
+  params: {
+    originalCode?: string;
+    code?: string;
+    name?: string;
+    kktp?: number | string | null;
+    description?: string | null;
+  }
 ):
   | {
       ok: true;
@@ -1806,6 +1815,26 @@ export function applySaveMaterialCloudLocal(
       error: 'Kode dan Nama Materi Inti PJOK wajib diisi.',
     };
   }
+
+  const hasKktpInput =
+    params.kktp !== undefined &&
+    params.kktp !== null &&
+    String(params.kktp).trim() !== '';
+  const parsedKktp = hasKktpInput ? normalizeMaterialKktp(params.kktp) : undefined;
+  if (hasKktpInput && parsedKktp === undefined) {
+    return {
+      ok: false,
+      error: 'Nilai KKTP harus berupa angka 0 sampai 100.',
+    };
+  }
+  const cleanDescription = normalizeMaterialDescription(params.description);
+
+  const nextMaterialObj: MaterialDefinition = {
+    code: rawCode,
+    name: trimmedName,
+    ...(parsedKktp !== undefined ? { kktp: parsedKktp } : {}),
+    ...(cleanDescription ? { description: cleanDescription } : {}),
+  };
 
   const materials = [...payload.availableMaterials];
   let nextGrades = payload.grades;
@@ -1829,7 +1858,7 @@ export function applySaveMaterialCloudLocal(
         error: `Kode materi "${rawCode}" sudah digunakan oleh materi lain.`,
       };
     }
-    materials[targetIdx] = { code: rawCode, name: trimmedName };
+    materials[targetIdx] = nextMaterialObj;
     nextGrades = payload.grades.map((g) =>
       g.materialCode === params.originalCode
         ? { ...g, materialCode: rawCode, materialName: trimmedName }
@@ -1853,7 +1882,7 @@ export function applySaveMaterialCloudLocal(
         error: `Materi dengan kode "${rawCode}" sudah terdaftar.`,
       };
     }
-    materials.push({ code: rawCode, name: trimmedName });
+    materials.push(nextMaterialObj);
     const updatedMap: Record<string, MaterialCode[]> = {};
     Object.entries(nextSemesterMaterials).forEach(([sem, codes]) => {
       if (!Array.isArray(codes) || codes.length === 0) return;
@@ -2190,10 +2219,7 @@ export function applySaveClassKkmCloudLocal(
 export function applyResetDefaultCurriculumCloudLocal(
   payload: AdminDashboardPayload
 ): AdminDashboardPayload {
-  const defaultMaterials = PJOK_MATERIALS.map((m) => ({
-    code: m.code,
-    name: m.name,
-  }));
+  const defaultMaterials = getDefaultMaterialList();
   const nextSemesterKkm = Object.fromEntries(
     payload.availableSemesters.map((sem) => [sem, DEFAULT_KKM])
   );

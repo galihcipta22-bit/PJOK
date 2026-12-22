@@ -149,6 +149,8 @@ const FALLBACK_SETTINGS: SchoolSettings = {
   schoolName: 'SMPN 2 Ciamis',
   teacherName: 'Galih Cipta Setia, S.Pd.',
   teacherNip: '19890526 202221 1 006',
+  principalName: '',
+  principalNip: '',
   schoolAddress:
     'Jl. Jend. Sudirman No. 241, Sindangrasa, Kec. Ciamis, Kabupaten Ciamis, Jawa Barat 46215',
   activeSemester: 'Ganjil 2026/2027',
@@ -1011,6 +1013,7 @@ export default function App() {
         | 'agendas'
         | 'resources'
         | 'ai_refs'
+        | 'lesson_plans'
         | 'history'
         | 'restore'
         | 'full' = 'full',
@@ -1035,6 +1038,7 @@ export default function App() {
           : scope === 'tkj_config' || scope === 'tkj_records'
             ? 'tkj'
             : scope === 'ai_refs' ||
+                scope === 'lesson_plans' ||
                 scope === 'history' ||
                 scope === 'lms_progress' ||
                 scope === 'lms_progress_overwrite'
@@ -1133,7 +1137,7 @@ export default function App() {
               payloadToCommit.teachingResources ?? [],
               extraMeta?.deletedResourceIds
             );
-          } else if (scope === 'ai_refs' || scope === 'history') {
+          } else if (scope === 'ai_refs' || scope === 'lesson_plans' || scope === 'history') {
             // already handled individually by caller via cloudExtras
           } else if (scope === 'restore') {
             await syncFullDatabaseToCloud(payloadToCommit);
@@ -1154,6 +1158,7 @@ export default function App() {
             scope !== 'agendas' &&
             scope !== 'resources' &&
             scope !== 'ai_refs' &&
+            scope !== 'lesson_plans' &&
             scope !== 'history'
           ) {
             void fetchPublicOverview(selectedClass, selectedSemester);

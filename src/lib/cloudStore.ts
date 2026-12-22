@@ -91,6 +91,7 @@ import {
   computeAttendanceRate,
   computeFutStats,
   extractActiveClasses,
+  getDefaultMaterialList,
   hasLegacyDefaultMaterials,
   isFactorySeedGrade,
   isLegacy18SeedStudents,
@@ -99,6 +100,7 @@ import {
   isPrevious7DefaultMaterials,
   migrateLegacyGrades,
   normalizeClassKkmMap,
+  normalizeMaterialList,
   normalizeSemesterMaterialsMap,
   reconcileAllGradesConsistency,
   resolveActiveMaterialsForSemester,
@@ -557,6 +559,8 @@ function buildPublicSettings(
     schoolName: settings.schoolName,
     teacherName: settings.teacherName,
     teacherNip: settings.teacherNip || '',
+    principalName: settings.principalName || '',
+    principalNip: settings.principalNip || '',
     schoolAddress: settings.schoolAddress || '',
     activeSemester: settings.activeSemester,
     logoUrl: settings.logoUrl || '',
@@ -902,6 +906,8 @@ function computeOverviewSnapshot(params: {
     availableMaterials: activeSemMaterials.map((m) => ({
       code: m.code as MaterialCode,
       name: m.name,
+      ...(m.kktp !== undefined ? { kktp: m.kktp } : {}),
+      ...(m.description ? { description: m.description } : {}),
     })),
     ...(semesterMaterials ? { semesterMaterials } : {}),
     selectedClass,
@@ -1026,6 +1032,8 @@ function buildStudentReportPayload(params: {
     availableMaterials: materials.map((m) => ({
       code: m.code as MaterialCode,
       name: m.name,
+      ...(m.kktp !== undefined ? { kktp: m.kktp } : {}),
+      ...(m.description ? { description: m.description } : {}),
     })),
     ...(semesterMaterials ? { semesterMaterials } : {}),
     futStats,
@@ -1095,8 +1103,8 @@ function normalizeStudentReport(
     DEFAULT_SEMESTERS[2];
   const effectiveMaterials =
     payload.availableMaterials?.length > 0
-      ? payload.availableMaterials
-      : PJOK_MATERIALS.map((m) => ({ code: m.code, name: m.name }));
+      ? normalizeMaterialList(payload.availableMaterials)
+      : getDefaultMaterialList();
   const reconciled = reconcileAllGradesConsistency({
     students: [payload.student],
     materials: effectiveMaterials,
@@ -3703,6 +3711,8 @@ export async function syncConfigAndOverviewToCloud(
       schoolName: cleanSettings.schoolName,
       teacherName: cleanSettings.teacherName,
       teacherNip: cleanSettings.teacherNip || '',
+      principalName: (cleanSettings.principalName || '').slice(0, 120),
+      principalNip: (cleanSettings.principalNip || '').slice(0, 64),
       schoolAddress: cleanSettings.schoolAddress || '',
       activeSemester: cleanSettings.activeSemester,
       logoUrl: cleanSettings.logoUrl || '',
@@ -3738,6 +3748,8 @@ export async function syncConfigAndOverviewToCloud(
       !stableEqual(existingCfg.schoolName, configFields.schoolName) ||
       !stableEqual(existingCfg.teacherName, configFields.teacherName) ||
       !stableEqual(existingCfg.teacherNip, configFields.teacherNip) ||
+      !stableEqual(existingCfg.principalName ?? '', configFields.principalName) ||
+      !stableEqual(existingCfg.principalNip ?? '', configFields.principalNip) ||
       !stableEqual(existingCfg.schoolAddress, configFields.schoolAddress) ||
       !stableEqual(existingCfg.activeSemester, configFields.activeSemester) ||
       !stableEqual(existingCfg.logoUrl, configFields.logoUrl) ||
@@ -5116,6 +5128,8 @@ async function syncFullDatabaseToCloudInternal(
     schoolName: cleanSettings.schoolName,
     teacherName: cleanSettings.teacherName,
     teacherNip: cleanSettings.teacherNip || '',
+    principalName: (cleanSettings.principalName || '').slice(0, 120),
+    principalNip: (cleanSettings.principalNip || '').slice(0, 64),
     schoolAddress: cleanSettings.schoolAddress || '',
     activeSemester: cleanSettings.activeSemester,
     logoUrl: cleanSettings.logoUrl || '',
@@ -5766,6 +5780,8 @@ export async function loadAdminDashboardFromCloud(
     schoolName: String(cfg.schoolName ?? 'SMPN 2 Ciamis'),
     teacherName: String(cfg.teacherName ?? 'Galih Cipta Setia, S.Pd.'),
     teacherNip: normalizeTeacherNip(rawTeacherNip),
+    principalName: String(cfg.principalName ?? ''),
+    principalNip: String(cfg.principalNip ?? ''),
     schoolAddress: String(cfg.schoolAddress ?? ''),
     activeSemester: String(cfg.activeSemester ?? DEFAULT_SEMESTERS[2]),
     logoUrl: String(cfg.logoUrl ?? ''),
@@ -5793,14 +5809,14 @@ export async function loadAdminDashboardFromCloud(
 
   const rawMaterials: MaterialDefinition[] = Array.isArray(cfg.materials)
     ? (cfg.materials as MaterialDefinition[])
-    : PJOK_MATERIALS.map((m) => ({ code: m.code, name: m.name }));
+    : getDefaultMaterialList();
 
   const legacyMaterialsDetected = hasLegacyDefaultMaterials(rawMaterials);
   const previous7MaterialsDetected = isPrevious7DefaultMaterials(rawMaterials);
   const availableMaterials: MaterialDefinition[] =
     legacyMaterialsDetected || previous7MaterialsDetected
-      ? PJOK_MATERIALS.map((m) => ({ code: m.code, name: m.name }))
-      : rawMaterials;
+      ? getDefaultMaterialList()
+      : normalizeMaterialList(rawMaterials);
 
   const availableSemesters: string[] = Array.isArray(cfg.semesters)
     ? (cfg.semesters as string[])
@@ -6573,6 +6589,7 @@ export async function loadAdminDashboardFromCloud(
     pjokAgendas: effectivePjokAgendas,
     teachingResources: cloudExtras.teachingResources,
     aiReferenceHistory: cloudExtras.aiReferenceHistory,
+    lessonPlans: cloudExtras.lessonPlans,
     changeHistory: cloudExtras.changeHistory,
     tkjConfig: effectiveTkjConfig,
     tkjRecords: effectiveTkjRecords,

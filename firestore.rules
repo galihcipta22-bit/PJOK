@@ -77,7 +77,7 @@ service cloud.firestore {
     function isValidAppConfig(data) {
       return data.keys().hasAll(['id', 'schoolName', 'teacherName', 'activeSemester', 'ownerUid', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly([
-          'id', 'schoolName', 'teacherName', 'teacherNip', 'schoolAddress',
+          'id', 'schoolName', 'teacherName', 'teacherNip', 'principalName', 'principalNip', 'schoolAddress',
           'activeSemester', 'logoUrl', 'heroImageUrl', 'whatsappGatewayUrl', 'whatsappGatewayToken',
           'socialLinks', 'materials', 'semesters', 'semesterKkm', 'classKkm', 'semesterMaterials', 'lmsMenuEnabled', 'futsalMenuEnabled', 'pjokScheduleMenuEnabled',
           'ownerUid', 'createdAt', 'updatedAt'
@@ -86,6 +86,8 @@ service cloud.firestore {
         data.schoolName is string && data.schoolName.size() >= 1 && data.schoolName.size() <= 120 &&
         data.teacherName is string && data.teacherName.size() >= 1 && data.teacherName.size() <= 120 &&
         isOptionalString(data, 'teacherNip', 64) &&
+        isOptionalString(data, 'principalName', 120) &&
+        isOptionalString(data, 'principalNip', 64) &&
         isOptionalString(data, 'schoolAddress', 300) &&
         data.activeSemester is string && data.activeSemester.size() >= 1 && data.activeSemester.size() <= 64 &&
         isOptionalString(data, 'logoUrl', 500) &&
@@ -370,7 +372,7 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'schoolName', 'teacherName', 'teacherNip', 'schoolAddress',
+          'schoolName', 'teacherName', 'teacherNip', 'principalName', 'principalNip', 'schoolAddress',
           'activeSemester', 'logoUrl', 'heroImageUrl', 'whatsappGatewayUrl', 'whatsappGatewayToken',
           'socialLinks', 'materials', 'semesters', 'semesterKkm', 'classKkm', 'semesterMaterials',
           'lmsMenuEnabled', 'futsalMenuEnabled', 'pjokScheduleMenuEnabled', 'updatedAt'
@@ -1081,6 +1083,82 @@ service cloud.firestore {
         incoming().createdAt == request.time;
       allow update: if false;
       allow delete: if isValidId(revisionId) && isAdmin();
+    }
+
+    function isValidLessonPlanDoc(data) {
+      return data.keys().hasAll([
+          'id', 'title', 'materialName', 'gradeLevel', 'source', 'ownerUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'title', 'curriculum', 'schoolName', 'teacherName', 'teacherNip',
+          'principalName', 'principalNip',
+          'academicYear', 'gradeLevel', 'materialCode', 'materialName', 'duration',
+          'meetingCount', 'kktp', 'learningModel', 'profilPelajarPancasila', 'facilities',
+          'learningObjectives', 'meaningfulUnderstanding', 'openingActivity', 'coreActivity',
+          'closingActivity', 'assessment', 'enrichmentRemedial', 'references', 'source',
+          'clientCreatedAt', 'clientUpdatedAt', 'ownerUid', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 180 &&
+        isOptionalString(data, 'curriculum', 100) &&
+        isOptionalString(data, 'schoolName', 140) &&
+        isOptionalString(data, 'teacherName', 120) &&
+        isOptionalString(data, 'teacherNip', 64) &&
+        isOptionalString(data, 'principalName', 120) &&
+        isOptionalString(data, 'principalNip', 64) &&
+        isOptionalString(data, 'academicYear', 80) &&
+        data.gradeLevel in ['VII', 'VIII', 'IX', 'SEMUA'] &&
+        isOptionalString(data, 'materialCode', 64) &&
+        data.materialName is string && data.materialName.size() >= 1 && data.materialName.size() <= 120 &&
+        isOptionalString(data, 'duration', 80) &&
+        isOptionalString(data, 'meetingCount', 60) &&
+        isOptionalScore(data, 'kktp') &&
+        isOptionalString(data, 'learningModel', 120) &&
+        isOptionalString(data, 'profilPelajarPancasila', 1200) &&
+        isOptionalString(data, 'facilities', 1200) &&
+        isOptionalString(data, 'learningObjectives', 6000) &&
+        isOptionalString(data, 'meaningfulUnderstanding', 6000) &&
+        isOptionalString(data, 'openingActivity', 6000) &&
+        isOptionalString(data, 'coreActivity', 6000) &&
+        isOptionalString(data, 'closingActivity', 6000) &&
+        isOptionalString(data, 'assessment', 6000) &&
+        isOptionalString(data, 'enrichmentRemedial', 1200) &&
+        isOptionalString(data, 'references', 1200) &&
+        data.source in ['manual', 'ai'] &&
+        isOptionalString(data, 'clientCreatedAt', 64) &&
+        isOptionalString(data, 'clientUpdatedAt', 64) &&
+        isValidId(data.ownerUid) &&
+        data.ownerUid == request.auth.uid &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // Collection 24: /lesson_plans/{planId} (Admin-only PJOK RPP / Modul Ajar documents)
+    match /lesson_plans/{planId} {
+      allow get: if isValidId(planId) && isAdmin();
+      allow list: if isAdmin() && resource.data.ownerUid == request.auth.uid;
+      allow create: if isValidId(planId) &&
+        isAdmin() &&
+        isValidLessonPlanDoc(incoming()) &&
+        incoming().id == planId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(planId) &&
+        isAdmin() &&
+        isValidLessonPlanDoc(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'curriculum', 'schoolName', 'teacherName', 'teacherNip',
+          'academicYear', 'gradeLevel', 'materialCode', 'materialName', 'duration',
+          'meetingCount', 'kktp', 'learningModel', 'profilPelajarPancasila', 'facilities',
+          'learningObjectives', 'meaningfulUnderstanding', 'openingActivity', 'coreActivity',
+          'closingActivity', 'assessment', 'enrichmentRemedial', 'references', 'source',
+          'clientCreatedAt', 'clientUpdatedAt', 'updatedAt'
+        ]);
+      allow delete: if isValidId(planId) && isAdmin();
     }
   }
 }

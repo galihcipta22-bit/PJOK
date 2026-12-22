@@ -10,6 +10,7 @@ import type {
   GradeRecord,
   LmsModule,
   MaterialCode,
+  MaterialDefinition,
   PjokAgendaEntry,
   PjokScheduleEntry,
   SchoolSettings,
@@ -50,7 +51,7 @@ export interface ChangeHistorySnapshot {
   settings?: Partial<SchoolSettings>;
   /** Full prior curriculum config */
   curriculum?: {
-    availableMaterials?: { code: MaterialCode; name: string }[];
+    availableMaterials?: MaterialDefinition[];
     availableSemesters?: string[];
     semesterKkm?: Record<string, number>;
     classKkm?: Record<string, number>;

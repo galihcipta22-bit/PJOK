@@ -44,6 +44,7 @@ import {
   resolveActiveMaterialsForSemester,
   resolveEffectiveKkm,
   resolveMaterialCodeAlias,
+  resolveMaterialKktp,
 } from '../utils/athleteAnalytics.ts';
 import {
   DEFAULT_EXAM_QUESTIONS,
@@ -646,6 +647,8 @@ export function StudentPortal({
     const rows: Array<{
       materialCode: string;
       materialName: string;
+      kktp: number;
+      description?: string;
       praktikScore: number | null;
       pengetahuanScore: number | null;
       avg: number | null;
@@ -658,9 +661,14 @@ export function StudentPortal({
     }> = [];
 
     const seen = new Set<string>();
-    const pushItem = (code: string, name: string) => {
+    const pushItem = (
+      code: string,
+      name: string,
+      meta?: { kktp?: number; description?: string }
+    ) => {
       if (seen.has(code)) return;
       seen.add(code);
+      const rowKktp = resolveMaterialKktp(meta, currentKkm);
       const g =
         gradeByCode.get(code) ??
         gradeByCode.get(resolveMaterialCodeAlias(code));
@@ -671,12 +679,14 @@ export function StudentPortal({
       const isEmpty = p === null && k === null;
       const isPartial = (p === null) !== (k === null);
       const isBelowKkm =
-        (p !== null && p < currentKkm) ||
-        (k !== null && k < currentKkm) ||
-        (avg !== null && avg < currentKkm);
+        (p !== null && p < rowKktp) ||
+        (k !== null && k < rowKktp) ||
+        (avg !== null && avg < rowKktp);
       rows.push({
         materialCode: code,
         materialName: g?.materialName || name,
+        kktp: rowKktp,
+        ...(meta?.description ? { description: meta.description } : {}),
         praktikScore: p,
         pengetahuanScore: k,
         avg,
@@ -694,7 +704,7 @@ export function StudentPortal({
         resolveMaterialCodeAlias(m.code)
       )
     );
-    activeMats.forEach((m) => pushItem(m.code, m.name));
+    activeMats.forEach((m) => pushItem(m.code, m.name, m));
     if (activeMats.length === 0) {
       semesterGrades.forEach((g) => pushItem(g.materialCode, g.materialName));
     } else {
@@ -908,7 +918,7 @@ export function StudentPortal({
               <span className="text-emerald-700">{completionSummary.tuntas} Tuntas</span>
               {' · '}
               <span className={completionSummary.belowKkm > 0 ? 'text-red-600 font-bold' : 'text-slate-600'}>
-                {completionSummary.belowKkm} &lt; KKM
+                {completionSummary.belowKkm} &lt; KKTP
               </span>
               {' · '}
               <span className={completionSummary.empty > 0 ? 'text-amber-700' : 'text-slate-600'}>
@@ -1503,11 +1513,11 @@ export function StudentPortal({
           ) : (
             materialRows.map((row) => {
               const pBelow =
-                row.praktikScore !== null && row.praktikScore < currentKkm;
+                row.praktikScore !== null && row.praktikScore < row.kktp;
               const kBelow =
                 row.pengetahuanScore !== null &&
-                row.pengetahuanScore < currentKkm;
-              const avgBelow = row.avg !== null && row.avg < currentKkm;
+                row.pengetahuanScore < row.kktp;
+              const avgBelow = row.avg !== null && row.avg < row.kktp;
 
               const defaultEmptyMsg =
                 'Silakan minta nilai dengan praktik atau tugas.';
@@ -1518,7 +1528,7 @@ export function StudentPortal({
                     'Sebagian komponen nilai masih kosong — silakan minta nilai dengan praktik atau tugas.'
                   : row.isBelowKkm
                     ? row.teacherNote ||
-                      'Nilai di bawah KKM — silakan temui guru untuk perbaikan praktik atau tugas.'
+                      `Nilai di bawah KKTP (${row.kktp}) — silakan temui guru untuk perbaikan praktik atau tugas.`
                     : row.teacherNote;
 
               return (
@@ -1537,14 +1547,24 @@ export function StudentPortal({
                       <h3 className="text-sm font-bold text-slate-900 leading-snug">
                         {row.materialName}
                       </h3>
-                      <p className="font-mono text-[10px] text-slate-400">
-                        {row.materialCode}
-                      </p>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                        <span className="font-mono text-[10px] text-slate-400">
+                          {row.materialCode}
+                        </span>
+                        <span className="inline-flex items-center rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700 tabular-nums">
+                          KKTP {row.kktp}
+                        </span>
+                      </div>
+                      {row.description && (
+                        <p className="mt-1 text-[11px] leading-snug text-slate-500">
+                          {row.description}
+                        </p>
+                      )}
                     </div>
                     <span className="shrink-0 text-[11px] font-semibold">
                       {row.isBelowKkm ? (
                         <span className="font-bold text-red-600">
-                          Di Bawah KKM
+                          Di Bawah KKTP
                         </span>
                       ) : row.isEmpty ? (
                         <span className="text-amber-700">Nilai Kosong</span>
@@ -1680,11 +1700,11 @@ export function StudentPortal({
               ) : (
                 materialRows.map((row) => {
                   const pBelow =
-                    row.praktikScore !== null && row.praktikScore < currentKkm;
+                    row.praktikScore !== null && row.praktikScore < row.kktp;
                   const kBelow =
                     row.pengetahuanScore !== null &&
-                    row.pengetahuanScore < currentKkm;
-                  const avgBelow = row.avg !== null && row.avg < currentKkm;
+                    row.pengetahuanScore < row.kktp;
+                  const avgBelow = row.avg !== null && row.avg < row.kktp;
 
                   const defaultEmptyMsg =
                     'Silakan minta nilai dengan praktik atau tugas.';
@@ -1695,7 +1715,7 @@ export function StudentPortal({
                         'Sebagian komponen nilai masih kosong — silakan minta nilai dengan praktik atau tugas.'
                       : row.isBelowKkm
                         ? row.teacherNote ||
-                          'Nilai di bawah KKM — silakan temui guru untuk perbaikan praktik atau tugas.'
+                          `Nilai di bawah KKTP (${row.kktp}) — silakan temui guru untuk perbaikan praktik atau tugas.`
                         : row.teacherNote;
 
                   return (
@@ -1709,11 +1729,23 @@ export function StudentPortal({
                             : 'hover:bg-slate-50'
                       }
                     >
-                      <td className="py-3 pr-4 font-semibold text-slate-900">
-                        {row.materialName}
+                      <td className="py-3 pr-4">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-semibold text-slate-900">
+                            {row.materialName}
+                          </span>
+                          <span className="inline-flex items-center rounded border border-slate-200 bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700 tabular-nums">
+                            KKTP {row.kktp}
+                          </span>
+                        </div>
                         <div className="font-mono text-[10px] font-normal text-slate-400">
                           {row.materialCode}
                         </div>
+                        {row.description && (
+                          <p className="mt-1 max-w-[280px] text-[11px] font-normal leading-snug text-slate-500">
+                            {row.description}
+                          </p>
+                        )}
                       </td>
                       <td
                         className={`py-3 px-3 text-right font-mono tabular-nums ${
@@ -1753,7 +1785,7 @@ export function StudentPortal({
                       <td className="py-3 px-3 text-xs font-semibold">
                         {row.isBelowKkm ? (
                           <span className="font-bold text-red-600">
-                            Di Bawah KKM
+                            Di Bawah KKTP
                           </span>
                         ) : row.isEmpty ? (
                           <span className="text-amber-700">Nilai Kosong</span>

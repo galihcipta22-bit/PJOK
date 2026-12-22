@@ -11,8 +11,18 @@ import {
 import type {
   AiReferenceRecord,
   ChangeHistoryEntry,
+  LessonPlanRecord,
   TeachingResourceItem,
 } from '../types.ts';
+import {
+  LESSON_PLAN_MAX_LONG,
+  LESSON_PLAN_MAX_MEDIUM,
+  LESSON_PLAN_MAX_SHORT,
+  normalizeLessonPlanList,
+  normalizeLessonPlanRecord,
+  readLocalLessonPlans,
+  saveLocalLessonPlans,
+} from '../utils/lessonPlans.ts';
 import {
   MAX_CHANGE_HISTORY_ENTRIES,
   MAX_HISTORY_SNAPSHOT_CHARS,
@@ -184,12 +194,74 @@ export async function deleteChangeHistoryEntryFromCloud(
   await deleteDoc(doc(db, 'change_history', safeId)).catch(() => undefined);
 }
 
+export async function syncLessonPlanToCloud(
+  plan: LessonPlanRecord
+): Promise<LessonPlanRecord> {
+  const norm = normalizeLessonPlanRecord(plan) ?? plan;
+  const current = readLocalLessonPlans();
+  const next = normalizeLessonPlanList([
+    norm,
+    ...current.filter((p) => p.id !== norm.id),
+  ]);
+  saveLocalLessonPlans(next);
+
+  const user = auth.currentUser;
+  if (!user) return norm;
+  const id = sanitizeId(norm.id, 'rpp');
+  await setDoc(doc(db, 'lesson_plans', id), {
+    id,
+    title: norm.title.slice(0, LESSON_PLAN_MAX_SHORT),
+    curriculum: norm.curriculum.slice(0, 100),
+    schoolName: norm.schoolName.slice(0, 140),
+    teacherName: norm.teacherName.slice(0, 120),
+    teacherNip: norm.teacherNip.slice(0, 64),
+    ...(norm.principalName ? { principalName: norm.principalName.slice(0, 120) } : {}),
+    ...(norm.principalNip ? { principalNip: norm.principalNip.slice(0, 64) } : {}),
+    academicYear: norm.academicYear.slice(0, 80),
+    gradeLevel: norm.gradeLevel,
+    ...(norm.materialCode ? { materialCode: norm.materialCode.slice(0, 64) } : {}),
+    materialName: norm.materialName.slice(0, 120),
+    duration: norm.duration.slice(0, 80),
+    meetingCount: norm.meetingCount.slice(0, 60),
+    ...(typeof norm.kktp === 'number' ? { kktp: norm.kktp } : {}),
+    learningModel: norm.learningModel.slice(0, 120),
+    profilPelajarPancasila: norm.profilPelajarPancasila.slice(0, LESSON_PLAN_MAX_MEDIUM),
+    facilities: norm.facilities.slice(0, LESSON_PLAN_MAX_MEDIUM),
+    learningObjectives: norm.learningObjectives.slice(0, LESSON_PLAN_MAX_LONG),
+    meaningfulUnderstanding: norm.meaningfulUnderstanding.slice(0, LESSON_PLAN_MAX_LONG),
+    openingActivity: norm.openingActivity.slice(0, LESSON_PLAN_MAX_LONG),
+    coreActivity: norm.coreActivity.slice(0, LESSON_PLAN_MAX_LONG),
+    closingActivity: norm.closingActivity.slice(0, LESSON_PLAN_MAX_LONG),
+    assessment: norm.assessment.slice(0, LESSON_PLAN_MAX_LONG),
+    enrichmentRemedial: norm.enrichmentRemedial.slice(0, LESSON_PLAN_MAX_MEDIUM),
+    references: norm.references.slice(0, LESSON_PLAN_MAX_MEDIUM),
+    source: norm.source,
+    clientCreatedAt: norm.createdAt.slice(0, 64),
+    clientUpdatedAt: norm.updatedAt.slice(0, 64),
+    ownerUid: user.uid,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+  return norm;
+}
+
+export async function deleteLessonPlanFromCloud(id: string): Promise<void> {
+  const next = readLocalLessonPlans().filter((p) => p.id !== id);
+  saveLocalLessonPlans(next);
+
+  const user = auth.currentUser;
+  if (!user) return;
+  const safeId = sanitizeId(id, 'rpp');
+  await deleteDoc(doc(db, 'lesson_plans', safeId)).catch(() => undefined);
+}
+
 export async function loadCloudExtras(ownerUid: string): Promise<{
   teachingResources: TeachingResourceItem[];
   aiReferenceHistory: AiReferenceRecord[];
+  lessonPlans: LessonPlanRecord[];
   changeHistory: ChangeHistoryEntry[];
 }> {
-  const [resSnap, aiSnap, histSnap] = await Promise.all([
+  const [resSnap, aiSnap, histSnap, rppSnap] = await Promise.all([
     getDocs(
       query(collection(db, 'teaching_resources'), where('ownerUid', '==', ownerUid))
     ).catch(() => null),
@@ -198,6 +270,9 @@ export async function loadCloudExtras(ownerUid: string): Promise<{
     ).catch(() => null),
     getDocs(
       query(collection(db, 'change_history'), where('ownerUid', '==', ownerUid))
+    ).catch(() => null),
+    getDocs(
+      query(collection(db, 'lesson_plans'), where('ownerUid', '==', ownerUid))
     ).catch(() => null),
   ]);
 
@@ -275,9 +350,52 @@ export async function loadCloudExtras(ownerUid: string): Promise<{
   const changeHistory = normalizeChangeHistoryList(Array.from(histMap.values()));
   saveLocalChangeHistory(changeHistory);
 
+  const rppMap = new Map<string, LessonPlanRecord>();
+  readLocalLessonPlans().forEach((p) => rppMap.set(p.id, p));
+  if (rppSnap) {
+    rppSnap.docs.forEach((d) => {
+      const data = d.data();
+      const norm = normalizeLessonPlanRecord({
+        id: d.id,
+        title: data.title,
+        curriculum: data.curriculum,
+        schoolName: data.schoolName,
+        teacherName: data.teacherName,
+        teacherNip: data.teacherNip,
+        principalName: data.principalName,
+        principalNip: data.principalNip,
+        academicYear: data.academicYear,
+        gradeLevel: data.gradeLevel,
+        materialCode: data.materialCode,
+        materialName: data.materialName,
+        duration: data.duration,
+        meetingCount: data.meetingCount,
+        kktp: data.kktp,
+        learningModel: data.learningModel,
+        profilPelajarPancasila: data.profilPelajarPancasila,
+        facilities: data.facilities,
+        learningObjectives: data.learningObjectives,
+        meaningfulUnderstanding: data.meaningfulUnderstanding,
+        openingActivity: data.openingActivity,
+        coreActivity: data.coreActivity,
+        closingActivity: data.closingActivity,
+        assessment: data.assessment,
+        enrichmentRemedial: data.enrichmentRemedial,
+        references: data.references,
+        source: data.source,
+        createdAt: data.clientCreatedAt || new Date().toISOString(),
+        updatedAt: data.clientUpdatedAt || new Date().toISOString(),
+      });
+      if (norm) rppMap.set(norm.id, norm);
+    });
+  }
+  const lessonPlans = normalizeLessonPlanList(Array.from(rppMap.values()));
+  saveLocalLessonPlans(lessonPlans);
+
   return {
     teachingResources,
     aiReferenceHistory,
+    lessonPlans,
     changeHistory,
   };
 }

@@ -49,134 +49,168 @@ export function sanitizeExternalUrl(raw: unknown): string {
   }
 }
 
+/**
+ * Direct official PDF URLs sourced from the live SIBI Kemendikdasmen catalog API
+ * (verified HTTP 200 application/pdf).
+ */
+export const OFFICIAL_DIRECT_PDF_URLS: Record<string, string> = {
+  'res-sibi-bg-7':
+    'https://static-sc.cloudapp.web.id/content/pdf/bukuteks/kurikulum21/PJOK_R_BG_KLS_VII.pdf',
+  'res-sibi-bs-7':
+    'https://static-sc.cloudapp.web.id/content/pdf/bukuteks/kurikulum21/PJOK_BS_KLS_VII.pdf',
+  'res-sibi-bg-8':
+    'https://static-sc.cloudapp.web.id/content/pdf/bukuteks/kurikulum21/PJOK_BG_KLS_VIII.pdf',
+  'res-sibi-bs-8':
+    'https://static-sc.cloudapp.web.id/content/pdf/bukuteks/kurikulum21/PJOK_BS_KLS_VIII.pdf',
+  'res-sibi-bg-9':
+    'https://static.sc.cloudapp.web.id/content/pdf/bukuteks/kurikulum21/PJOK_BG_KLS_IX_R.pdf',
+  'res-sibi-bs-9':
+    'https://static.sc.cloudapp.web.id/content/pdf/bukuteks/kurikulum21/PJOK_BS_KLS_IX.pdf',
+  'res-kurikulum-panduan':
+    'https://bpmpbabel.kemendikdasmen.go.id/PPID/wp-content/uploads/2025/07/KepKaBSKAP-046_2025-ttg-CP.pdf',
+};
+
+export function getOfficialDirectPdfUrl(resourceId: string): string {
+  return OFFICIAL_DIRECT_PDF_URLS[resourceId] ?? '';
+}
+
+const LEGACY_PLACEHOLDER_URLS = new Set<string>([
+  'https://buku.kemdikbud.go.id/',
+  'https://buku.kemdikbud.go.id',
+  'https://buku.kemendikdasmen.go.id/',
+  'https://buku.kemendikdasmen.go.id',
+  'https://kurikulum.kemdikbud.go.id/',
+  'https://kurikulum.kemdikbud.go.id',
+]);
+
 export function createDefaultTeachingResources(): TeachingResourceItem[] {
-  const nowIso = '2026-01-10T07:00:00.000Z';
+  const nowIso = '2026-09-05T07:00:00.000Z';
   return [
     {
       id: 'res-sibi-bg-7',
-      title: 'Buku Panduan Guru PJOK SMP/MTs Kelas VII (Kurikulum Merdeka)',
+      title: 'Panduan Guru Pendidikan Jasmani, Olahraga, dan Kesehatan untuk SMP/MTs Kelas VII',
       bookType: 'BUKU_GURU',
       gradeLevel: 'VII',
       curriculum: 'Kurikulum Merdeka (Fase D)',
-      publisher: 'Pusat Perbukuan Kemendikbudristek / Kemendikdasmen',
-      author: 'Muhajir & Agus Gunawan',
-      year: '2021 / Edisi Revisi',
+      publisher: 'Pusat Kurikulum dan Perbukuan Kemendikdasmen',
+      author: 'Muhajir, Ebta Heri Susanto',
+      year: '2024 · Edisi Revisi',
       materialCodes: ['BOLA_BESAR', 'BOLA_KECIL', 'ATLETIK', 'BELA_DIRI', 'KEBUGARAN', 'SENAM', 'AIR', 'KESEHATAN'],
       description:
-        'Panduan lengkap guru PJOK Kelas VII mencakup capaian pembelajaran Fase D, strategi diferensiasi aktivitas gerak spesifik, asesmen, dan refleksi pembelajaran permainan invasi, net, lapangan, atletik, beladiri, senam, kebugaran, serta pola hidup sehat.',
-      url: 'https://buku.kemdikbud.go.id/',
+        'Buku panduan guru resmi SIBI (ISBN 978-623-388-739-7) untuk PJOK Kelas VII mencakup CP Fase D, prosedur kegiatan belajar, diferensiasi gerak spesifik, asesmen, dan refleksi pembelajaran.',
+      url: 'https://buku.kemendikdasmen.go.id/katalog/panduan-guru-pendidikan-jasmani-olahraga-dan-kesehatan-untuk-smp-mts-kelas-vii-',
       isDefault: true,
       updatedAt: nowIso,
     },
     {
       id: 'res-sibi-bs-7',
-      title: 'Buku Siswa Pendidikan Jasmani, Olahraga, dan Kesehatan SMP/MTs Kelas VII',
+      title: 'Pendidikan Jasmani, Olahraga, dan Kesehatan untuk SMP/MTs Kelas VII',
       bookType: 'BUKU_SISWA',
       gradeLevel: 'VII',
       curriculum: 'Kurikulum Merdeka (Fase D)',
-      publisher: 'Pusat Perbukuan Kemendikbudristek / Kemendikdasmen',
-      author: 'Tim Penulis Pusat Perbukuan',
-      year: '2021 / Edisi Revisi',
+      publisher: 'Pusat Kurikulum dan Perbukuan Kemendikdasmen',
+      author: 'Ebta Heri Susanto, Muhajir',
+      year: '2024 · Edisi Revisi',
       materialCodes: ['BOLA_BESAR', 'BOLA_KECIL', 'ATLETIK', 'BELA_DIRI', 'KEBUGARAN', 'SENAM', 'AIR', 'KESEHATAN'],
       description:
-        'Buku teks utama peserta didik Kelas VII yang menyajikan aktivitas gerak dasar dan spesifik permainan bola besar, bola kecil, atletik, pencak silat, kebugaran jasmani, gerak berirama, aktivitas air, dan pertumbuhan remaja sehat.',
-      url: 'https://buku.kemdikbud.go.id/',
+        'Buku siswa resmi SIBI (ISBN 978-623-388-727-4) untuk Kelas VII berisi aktivitas gerak dasar dan spesifik permainan bola besar, bola kecil, atletik, pencak silat, kebugaran jasmani, senam, dan kesehatan.',
+      url: 'https://buku.kemendikdasmen.go.id/katalog/pendidikan-jasmani-olahraga-dan-kesehatan-untuk-smp-mts-kelas-vii',
       isDefault: true,
       updatedAt: nowIso,
     },
     {
       id: 'res-sibi-bg-8',
-      title: 'Buku Panduan Guru PJOK SMP/MTs Kelas VIII (Kurikulum Merdeka)',
+      title: 'Panduan Guru Pendidikan Jasmani, Olahraga, dan Kesehatan untuk SMP/MTs Kelas VIII',
       bookType: 'BUKU_GURU',
       gradeLevel: 'VIII',
       curriculum: 'Kurikulum Merdeka (Fase D)',
-      publisher: 'Pusat Perbukuan Kemendikbudristek / Kemendikdasmen',
-      author: 'Yusnita Pusparagen & Ebta Heri Susanto',
-      year: '2024',
+      publisher: 'Pusat Perbukuan Kemendikdasmen',
+      author: 'Ebta Heri Susanto, Yusnita Pusparagen',
+      year: '2025',
       materialCodes: ['BOLA_BESAR', 'BOLA_KECIL', 'ATLETIK', 'BELA_DIRI', 'KEBUGARAN', 'SENAM', 'AIR', 'KESEHATAN'],
       description:
-        'Panduan ajar guru Kelas VIII untuk memfasilitasi variasi dan kombinasi keterampilan gerak permainan invasi, net, lapangan, beladiri, senam lantai, gerak berirama, aktivitas air, serta pencegahan pergaulan bebas.',
-      url: 'https://buku.kemendikdasmen.go.id/',
+        'Buku panduan guru resmi SIBI (ISBN 978-623-388-735-9) Kelas VIII untuk memfasilitasi variasi dan kombinasi keterampilan gerak permainan, atletik, beladiri, senam, gerak berirama, aktivitas air, dan gaya hidup sehat.',
+      url: 'https://buku.kemendikdasmen.go.id/katalog/panduan-guru-pendidikan-jasmani-olahraga-dan-kesehatan-untuk-smpmts-kelas-viii',
       isDefault: true,
       updatedAt: nowIso,
     },
     {
       id: 'res-sibi-bs-8',
-      title: 'Buku Siswa Pendidikan Jasmani, Olahraga, dan Kesehatan SMP/MTs Kelas VIII',
+      title: 'Pendidikan Jasmani, Olahraga, dan Kesehatan untuk SMP/MTs Kelas VIII',
       bookType: 'BUKU_SISWA',
       gradeLevel: 'VIII',
       curriculum: 'Kurikulum Merdeka (Fase D)',
-      publisher: 'Pusat Perbukuan Kemendikbudristek / Kemendikdasmen',
-      author: 'Yusnita Pusparagen & Ebta Heri Susanto',
-      year: '2024',
+      publisher: 'Pusat Perbukuan Kemendikdasmen',
+      author: 'Yusnita Pusparagen, Ebta Heri Susanto',
+      year: '2025',
       materialCodes: ['BOLA_BESAR', 'BOLA_KECIL', 'ATLETIK', 'BELA_DIRI', 'KEBUGARAN', 'SENAM', 'AIR', 'KESEHATAN'],
       description:
-        'Buku teks peserta didik Kelas VIII berisi latihan terbimbing, proyek kebugaran jasmani, instruksi keselamatan olahraga, dan lembar refleksi gerak spesifik sesuai Kurikulum Merdeka.',
-      url: 'https://buku.kemendikdasmen.go.id/',
+        'Buku siswa resmi SIBI (ISBN 978-623-388-721-2) Kelas VIII berisi latihan terbimbing, proyek kebugaran jasmani, keselamatan berolahraga, dan lembar refleksi gerak spesifik sesuai Kurikulum Merdeka.',
+      url: 'https://buku.kemendikdasmen.go.id/katalog/pendidikan-jasmani-olahraga-dan-kesehatan-untuk-smpmts-kelas-viii',
       isDefault: true,
       updatedAt: nowIso,
     },
     {
       id: 'res-sibi-bg-9',
-      title: 'Buku Panduan Guru PJOK SMP/MTs Kelas IX (Kurikulum Merdeka)',
+      title: 'Panduan Guru Pendidikan Jasmani, Olahraga, dan Kesehatan untuk SMP/MTs Kelas IX',
       bookType: 'BUKU_GURU',
       gradeLevel: 'IX',
       curriculum: 'Kurikulum Merdeka (Fase D)',
-      publisher: 'Pusat Perbukuan Kemendikbudristek / Kemendikdasmen',
-      author: 'Yusnita Pusparagen & Ebta Heri Susanto',
-      year: '2024',
+      publisher: 'Pusat Perbukuan Kemendikdasmen',
+      author: 'Ebta Heri Susanto, Yusnita Pusparagen',
+      year: '2026',
       materialCodes: ['BOLA_BESAR', 'BOLA_KECIL', 'ATLETIK', 'BELA_DIRI', 'KEBUGARAN', 'SENAM', 'AIR', 'KESEHATAN'],
       description:
-        'Panduan guru Kelas IX pada akhir Fase D untuk penguatan taktik bermain, evaluasi kebugaran jasmani (TKJI remaja), rangkaian senam, penyelamatan di air, dan penerapan P3K.',
-      url: 'https://buku.kemendikdasmen.go.id/',
+        'Buku panduan guru resmi terbaru SIBI (ISBN 978-634-00-3181-2) Kelas IX untuk akhir Fase D mencakup strategi permainan, evaluasi kebugaran jasmani, senam, aktivitas air, dan pertolongan pertama.',
+      url: 'https://buku.kemendikdasmen.go.id/katalog/panduan-guru-pendidikan-jasmani-olahraga-dan-kesehatan-untuk-smpmts-kelas-ix',
       isDefault: true,
       updatedAt: nowIso,
     },
     {
       id: 'res-sibi-bs-9',
-      title: 'Buku Siswa Pendidikan Jasmani, Olahraga, dan Kesehatan SMP/MTs Kelas IX',
+      title: 'Pendidikan Jasmani, Olahraga, dan Kesehatan untuk SMP/MTs Kelas IX',
       bookType: 'BUKU_SISWA',
       gradeLevel: 'IX',
       curriculum: 'Kurikulum Merdeka (Fase D)',
-      publisher: 'Pusat Perbukuan Kemendikbudristek / Kemendikdasmen',
-      author: 'Yusnita Pusparagen & Ebta Heri Susanto',
-      year: '2024',
+      publisher: 'Pusat Perbukuan Kemendikdasmen',
+      author: 'Yusnita Pusparagen, Ebta Heri Susanto',
+      year: '2026',
       materialCodes: ['BOLA_BESAR', 'BOLA_KECIL', 'ATLETIK', 'BELA_DIRI', 'KEBUGARAN', 'SENAM', 'AIR', 'KESEHATAN'],
       description:
-        'Buku siswa Kelas IX untuk pendalaman keterampilan gerak, strategi permainan beregu, pengukuran kebugaran jasmani mandiri, serta pertolongan pertama pada kecelakaan (P3K).',
-      url: 'https://buku.kemendikdasmen.go.id/',
+        'Buku siswa resmi terbaru SIBI (ISBN 978-634-00-3179-9) Kelas IX untuk pendalaman keterampilan gerak, strategi beregu, kebugaran jasmani mandiri, pola makan sehat, dan P3K.',
+      url: 'https://buku.kemendikdasmen.go.id/katalog/pendidikan-jasmani-olahraga-dan-kesehatan-untuk-smpmts-kelas-ix',
       isDefault: true,
       updatedAt: nowIso,
     },
     {
       id: 'res-sibi-portal',
-      title: 'Portal Resmi SIBI — Sistem Informasi Perbukuan Indonesia',
+      title: 'Katalog Resmi SIBI — Sistem Informasi Perbukuan Indonesia',
       bookType: 'PANDUAN',
       gradeLevel: 'SEMUA',
       curriculum: 'Kurikulum Merdeka',
-      publisher: 'Kemendikdasmen / Pusat Perbukuan',
+      publisher: 'Pusat Perbukuan Kemendikdasmen',
       author: 'Pusat Perbukuan Nasional',
-      year: '2025',
+      year: '2026',
       materialCodes: [],
       description:
-        'Katalog resmi pemerintah untuk mencari, membaca daring, dan mengunduh PDF gratis Buku Guru & Buku Siswa PJOK SMP seluruh edisi terbaru secara legal.',
-      url: 'https://buku.kemendikdasmen.go.id/',
+        'Katalog digital resmi Kemendikdasmen untuk mencari, membaca daring, dan mengunduh PDF gratis Buku Panduan Guru & Buku Siswa PJOK SMP seluruh edisi terbaru secara legal.',
+      url: 'https://buku.kemendikdasmen.go.id/katalog',
       isDefault: true,
       updatedAt: nowIso,
     },
     {
       id: 'res-kurikulum-panduan',
-      title: 'Portal Informasi Kurikulum Merdeka & Capaian Pembelajaran Fase D',
+      title: 'KepKa BSKAP No. 046/2025 — Capaian Pembelajaran (CP) PJOK Fase D',
       bookType: 'MODUL_AJAR',
       gradeLevel: 'SEMUA',
-      curriculum: 'Kurikulum Merdeka',
-      publisher: 'BSKAP Kemendikbudristek / Kemendikdasmen',
+      curriculum: 'Kurikulum Merdeka (CP 2025)',
+      publisher: 'BSKAP Kemendikdasmen',
       author: 'BSKAP Nasional',
-      year: '2024',
+      year: '2025',
       materialCodes: [],
       description:
-        'Rujukan resmi dokumen Capaian Pembelajaran (CP), Alur Tujuan Pembelajaran (ATP), panduan asesmen autentik, dan contoh modul ajar PJOK Fase D.',
-      url: 'https://kurikulum.kemdikbud.go.id/',
+        'Dokumen resmi PDF Keputusan Kepala BSKAP 046/H/KR/2025 tentang Capaian Pembelajaran PAUD, Dikdas, dan Dikmen termasuk 4 elemen resmi CP PJOK Fase D (Terampil Bergerak, Belajar Melalui Gerak, Bergaya Hidup Aktif, Memilih Hidup Menyehatkan).',
+      url: 'https://bpmpbabel.kemendikdasmen.go.id/PPID/wp-content/uploads/2025/07/KepKaBSKAP-046_2025-ttg-CP.pdf',
       isDefault: true,
       updatedAt: nowIso,
     },
@@ -235,13 +269,23 @@ export function normalizeTeachingResourceList(
   rawList: unknown
 ): TeachingResourceItem[] {
   if (!Array.isArray(rawList)) return createDefaultTeachingResources();
+  const defaultsById = new Map(createDefaultTeachingResources().map((d) => [d.id, d]));
   const seen = new Set<string>();
   const out: TeachingResourceItem[] = [];
   for (const item of rawList) {
     const norm = normalizeTeachingResourceItem(item);
     if (!norm || seen.has(norm.id)) continue;
     seen.add(norm.id);
-    out.push(norm);
+    const officialDefault = defaultsById.get(norm.id);
+    // Automatically upgrade untouched legacy default entries that used generic/unreachable root URLs
+    if (officialDefault && LEGACY_PLACEHOLDER_URLS.has(norm.url)) {
+      out.push({
+        ...officialDefault,
+        materialCodes: norm.materialCodes.length > 0 ? norm.materialCodes : officialDefault.materialCodes,
+      });
+    } else {
+      out.push(norm);
+    }
   }
   return out;
 }

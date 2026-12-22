@@ -5,6 +5,7 @@ import {
   Copy,
   ExternalLink,
   FileDown,
+  FileText,
   Loader2,
   Pencil,
   Plus,
@@ -17,12 +18,15 @@ import {
 import { useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import type {
   AiReferenceRecord,
+  LessonPlanRecord,
   MaterialCode,
+  MaterialDefinition,
   SchoolSettings,
   TeachingResourceGrade,
   TeachingResourceItem,
   TeachingResourceType,
 } from '../types.ts';
+import { LessonPlanBuilder } from './LessonPlanBuilder.tsx';
 import {
   exportAiTeachingReferenceToPdf,
   exportTeachingResourcesToPdf,
@@ -30,6 +34,7 @@ import {
 import {
   TEACHING_RESOURCE_GRADE_LABELS,
   TEACHING_RESOURCE_TYPE_LABELS,
+  getOfficialDirectPdfUrl,
   sanitizeExternalUrl,
 } from '../utils/teachingResources.ts';
 
@@ -37,8 +42,11 @@ interface AdminResourcesTabProps {
   settings: SchoolSettings;
   resources: TeachingResourceItem[];
   aiReferences: AiReferenceRecord[];
-  availableMaterials: { code: MaterialCode; name: string }[];
+  availableMaterials: MaterialDefinition[];
   savingResource: boolean;
+  lessonPlans: LessonPlanRecord[];
+  savingLessonPlan: boolean;
+  fallbackKkm?: number;
   onSaveResource: (
     input: Partial<TeachingResourceItem> & {
       title: string;
@@ -56,6 +64,21 @@ interface AdminResourcesTabProps {
     topic?: string;
   }) => Promise<{ ok: boolean; record?: AiReferenceRecord; error?: string }>;
   onDeleteAiReference: (id: string) => Promise<{ ok: boolean; error?: string }>;
+  onSaveLessonPlan: (
+    plan: LessonPlanRecord
+  ) => Promise<{ ok: boolean; plan?: LessonPlanRecord; error?: string }>;
+  onDeleteLessonPlan: (id: string) => Promise<{ ok: boolean; error?: string }>;
+  onGenerateAiLessonPlan: (params: {
+    gradeLevel: TeachingResourceGrade;
+    materialCode?: string;
+    materialName: string;
+    materialDescription?: string;
+    kktp?: number;
+    duration: string;
+    meetingCount: string;
+    learningModel: string;
+    customNotes?: string;
+  }) => Promise<{ ok: boolean; draft?: LessonPlanRecord; error?: string }>;
 }
 
 const RESOURCE_TYPE_BADGES: Record<TeachingResourceType, string> = {
@@ -142,13 +165,19 @@ export function AdminResourcesTab({
   aiReferences,
   availableMaterials,
   savingResource,
+  lessonPlans,
+  savingLessonPlan,
+  fallbackKkm,
   onSaveResource,
   onDeleteResource,
   onResetDefaults,
   onAskAiReference,
   onDeleteAiReference,
+  onSaveLessonPlan,
+  onDeleteLessonPlan,
+  onGenerateAiLessonPlan,
 }: AdminResourcesTabProps) {
-  const [subTab, setSubTab] = useState<'catalog' | 'ai'>('catalog');
+  const [subTab, setSubTab] = useState<'catalog' | 'ai' | 'rpp'>('catalog');
 
   // Catalog filters
   const [searchQuery, setSearchQuery] = useState('');
@@ -218,8 +247,9 @@ export function AdminResourcesTab({
       guru: resources.filter((r) => r.bookType === 'BUKU_GURU').length,
       siswa: resources.filter((r) => r.bookType === 'BUKU_SISWA').length,
       ai: aiReferences.length,
+      rpp: lessonPlans.length,
     }),
-    [resources, aiReferences]
+    [resources, aiReferences, lessonPlans]
   );
 
   function openCreateModal() {
@@ -418,11 +448,25 @@ export function AdminResourcesTab({
               <Sparkles className="h-4 w-4" />
               <span className="hidden sm:inline">Tanya AI Referensi</span>
             </button>
+            <button
+              type="button"
+              onClick={() => setSubTab('rpp')}
+              title="Pembuat RPP / Modul Ajar (Manual & AI)"
+              aria-label="Pembuat RPP / Modul Ajar"
+              className={`inline-flex items-center justify-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold transition-colors ${
+                subTab === 'rpp'
+                  ? 'bg-sky-600 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <FileText className="h-4 w-4" />
+              <span className="hidden sm:inline">RPP / Modul Ajar</span>
+            </button>
           </div>
         </div>
 
         {/* Summary KPI Strip */}
-        <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-5">
           <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5">
             <span className="text-[10px] font-bold tracking-wider text-slate-500 uppercase">
               Total Sumber
@@ -453,6 +497,14 @@ export function AdminResourcesTab({
             </span>
             <p className="mt-0.5 font-mono text-lg font-bold tabular-nums text-amber-900">
               {counts.ai}
+            </p>
+          </div>
+          <div className="col-span-2 rounded-xl border border-indigo-200/70 bg-indigo-50/70 px-3.5 py-2.5 sm:col-span-1">
+            <span className="text-[10px] font-bold tracking-wider text-indigo-800 uppercase">
+              RPP Tersimpan
+            </span>
+            <p className="mt-0.5 font-mono text-lg font-bold tabular-nums text-indigo-900">
+              {counts.rpp}
             </p>
           </div>
         </div>
@@ -562,6 +614,9 @@ export function AdminResourcesTab({
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               {filteredResources.map((item) => {
                 const safeHref = sanitizeExternalUrl(item.url);
+                const directPdfHref = sanitizeExternalUrl(getOfficialDirectPdfUrl(item.id));
+                const showSeparatePdf =
+                  Boolean(directPdfHref) && directPdfHref !== safeHref;
                 return (
                   <div
                     key={item.id}
@@ -661,6 +716,18 @@ export function AdminResourcesTab({
                             </>
                           )}
                         </button>
+                        {showSeparatePdf && (
+                          <a
+                            href={directPdfHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title="Buka langsung file PDF resmi Kemendikdasmen"
+                            className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1.5 text-[11px] font-semibold text-sky-800 hover:bg-sky-100"
+                          >
+                            <FileDown className="h-3 w-3" />
+                            <span>PDF Resmi</span>
+                          </a>
+                        )}
                         {safeHref && (
                           <a
                             href={safeHref}
@@ -669,7 +736,7 @@ export function AdminResourcesTab({
                             className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-700"
                           >
                             <ExternalLink className="h-3 w-3" />
-                            <span>Buka Buku</span>
+                            <span>{showSeparatePdf ? 'Katalog Resmi' : 'Buka Buku'}</span>
                           </a>
                         )}
                       </div>
@@ -930,6 +997,20 @@ export function AdminResourcesTab({
             </div>
           </div>
         </div>
+      )}
+
+      {/* SUB-TAB 3: PEMBUAT RPP / MODUL AJAR (MANUAL & AI + PDF/WORD) */}
+      {subTab === 'rpp' && (
+        <LessonPlanBuilder
+          settings={settings}
+          availableMaterials={availableMaterials}
+          lessonPlans={lessonPlans}
+          savingLessonPlan={savingLessonPlan}
+          fallbackKkm={fallbackKkm}
+          onSaveLessonPlan={onSaveLessonPlan}
+          onDeleteLessonPlan={onDeleteLessonPlan}
+          onGenerateAiLessonPlan={onGenerateAiLessonPlan}
+        />
       )}
 
       {/* Modal Tambah / Edit Sumber Ajar */}

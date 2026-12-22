@@ -45,6 +45,8 @@
         "schoolName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "teacherName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "teacherNip": { "type": "string", "maxLength": 64 },
+        "principalName": { "type": "string", "maxLength": 120 },
+        "principalNip": { "type": "string", "maxLength": 64 },
         "schoolAddress": { "type": "string", "maxLength": 300 },
         "activeSemester": { "type": "string", "minLength": 1, "maxLength": 64 },
         "logoUrl": { "type": "string", "maxLength": 500 },
@@ -52,7 +54,20 @@
         "whatsappGatewayUrl": { "type": "string", "maxLength": 300 },
         "whatsappGatewayToken": { "type": "string", "maxLength": 300 },
         "socialLinks": { "type": "object" },
-        "materials": { "type": "array" },
+        "materials": {
+          "type": "array",
+          "description": "List of core PJOK materials with optional per-material KKTP threshold and description",
+          "items": {
+            "type": "object",
+            "properties": {
+              "code": { "type": "string", "minLength": 1, "maxLength": 64 },
+              "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+              "kktp": { "type": "number", "minimum": 0, "maximum": 100 },
+              "description": { "type": "string", "maxLength": 400 }
+            },
+            "required": ["code", "name"]
+          }
+        },
         "semesters": { "type": "array" },
         "semesterKkm": { "type": "object" },
         "classKkm": { "type": "object" },
@@ -694,6 +709,46 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "timestamp", "actor", "scope", "action", "summary", "restorable", "ownerUid", "createdAt"]
+    },
+    "LessonPlan": {
+      "title": "LessonPlan",
+      "description": "Admin-only PJOK lesson plans (RPP / Modul Ajar) created manually or generated with AI",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 180 },
+        "curriculum": { "type": "string", "maxLength": 100 },
+        "schoolName": { "type": "string", "maxLength": 140 },
+        "teacherName": { "type": "string", "maxLength": 120 },
+        "teacherNip": { "type": "string", "maxLength": 64 },
+        "principalName": { "type": "string", "maxLength": 120 },
+        "principalNip": { "type": "string", "maxLength": 64 },
+        "academicYear": { "type": "string", "maxLength": 80 },
+        "gradeLevel": { "type": "string", "enum": ["VII", "VIII", "IX", "SEMUA"] },
+        "materialCode": { "type": "string", "maxLength": 64 },
+        "materialName": { "type": "string", "maxLength": 120 },
+        "duration": { "type": "string", "maxLength": 80 },
+        "meetingCount": { "type": "string", "maxLength": 60 },
+        "kktp": { "type": "number" },
+        "learningModel": { "type": "string", "maxLength": 120 },
+        "profilPelajarPancasila": { "type": "string", "maxLength": 1200 },
+        "facilities": { "type": "string", "maxLength": 1200 },
+        "learningObjectives": { "type": "string", "maxLength": 6000 },
+        "meaningfulUnderstanding": { "type": "string", "maxLength": 6000 },
+        "openingActivity": { "type": "string", "maxLength": 6000 },
+        "coreActivity": { "type": "string", "maxLength": 6000 },
+        "closingActivity": { "type": "string", "maxLength": 6000 },
+        "assessment": { "type": "string", "maxLength": 6000 },
+        "enrichmentRemedial": { "type": "string", "maxLength": 1200 },
+        "references": { "type": "string", "maxLength": 1200 },
+        "source": { "type": "string", "enum": ["manual", "ai"] },
+        "clientCreatedAt": { "type": "string", "maxLength": 64 },
+        "clientUpdatedAt": { "type": "string", "maxLength": 64 },
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "materialName", "gradeLevel", "source", "ownerUid", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -788,6 +843,10 @@
     "/change_history/{revisionId}": {
       "schema": { "$ref": "#/entities/ChangeHistory" },
       "description": "Admin-only immutable change history logs with bounded rollback snapshots"
+    },
+    "/lesson_plans/{planId}": {
+      "schema": { "$ref": "#/entities/LessonPlan" },
+      "description": "Admin-only PJOK lesson plans (RPP / Modul Ajar) for editing and PDF/Word export"
     }
   }
 }
