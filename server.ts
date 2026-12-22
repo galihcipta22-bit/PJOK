@@ -5329,6 +5329,381 @@ async function startServer() {
     }
   );
 
+  app.post(
+    '/api/admin/ai/scan-attendance-sheet',
+    (req, res, next) => {
+      void requireAdminOrCloudToken(req, res, next);
+    },
+    async (req, res) => {
+      const apiKey = process.env.GEMINI_API_KEY?.trim();
+      if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+        res.status(503).json({
+          error:
+            'Kunci Gemini API belum dikonfigurasi. Silakan tambahkan GEMINI_API_KEY di panel Settings > Secrets.',
+        });
+        return;
+      }
+
+      const body = (req.body ?? {}) as {
+        mimeType?: string;
+        dataBase64?: string;
+        targetClass?: string;
+        targetDate?: string;
+        students?: Array<{
+          id?: string;
+          no?: number;
+          nis?: string;
+          name?: string;
+          className?: string;
+        }>;
+      };
+
+      const allowedMimes = new Set([
+        'image/jpeg',
+        'image/png',
+        'image/webp',
+        'application/pdf',
+      ]);
+      const rawMime = String(body.mimeType ?? '').trim().toLowerCase();
+      if (!allowedMimes.has(rawMime)) {
+        res.status(400).json({
+          error:
+            'Format file tidak didukung. Gunakan foto JPG/PNG/WEBP atau file PDF hasil scan.',
+        });
+        return;
+      }
+
+      const rawBase64 = String(body.dataBase64 ?? '').trim();
+      const cleanBase64 = rawBase64.replace(/^data:[^;]+;base64,/i, '').replace(/\s+/g, '');
+      if (!cleanBase64 || cleanBase64.length < 100) {
+        res.status(400).json({
+          error: 'File lembar absen kosong atau tidak dapat dibaca.',
+        });
+        return;
+      }
+
+      // Rough decoded byte size check (~10MB max)
+      const approxBytes = Math.floor((cleanBase64.length * 3) / 4);
+      if (approxBytes > 10 * 1024 * 1024) {
+        res.status(400).json({
+          error:
+            'Ukuran file terlalu besar (maksimal 10 MB). Silakan kompres atau ambil foto ulang.',
+        });
+        return;
+      }
+
+      const rawStudents = Array.isArray(body.students) ? body.students : [];
+      const roster = rawStudents
+        .slice(0, 150)
+        .map((s, idx) => ({
+          id: String(s?.id ?? '').trim(),
+          no: Number.isFinite(Number(s?.no)) && Number(s?.no) > 0 ? Math.round(Number(s?.no)) : idx + 1,
+          nis: String(s?.nis ?? '').trim(),
+          name: String(s?.name ?? '').trim(),
+          className: String(s?.className ?? '').trim(),
+        }))
+        .filter((s) => s.id && s.name);
+
+      if (roster.length === 0) {
+        res.status(400).json({
+          error: 'Daftar siswa acuan tidak ditemukan. Pilih kelas yang memiliki siswa terlebih dahulu.',
+        });
+        return;
+      }
+
+      const targetClass = String(body.targetClass ?? 'Semua Kelas').trim().slice(0, 60);
+      const targetDate = String(body.targetDate ?? '').trim().slice(0, 20);
+
+      const rosterText = roster
+        .map(
+          (s) =>
+            `${s.no}. [${s.id}] NISN=${s.nis || '-'} | Nama=${s.name} | Kelas=${s.className}`
+        )
+        .join('\n');
+
+      const systemInstruction = [
+        'Anda adalah sistem pembaca lembar absensi manual (OMR/OCR) PJOK SMP berpresisi tinggi.',
+        'Tugas Anda: baca gambar atau PDF lembar daftar hadir manual yang telah diisi guru menggunakan pulpen/pensil (tanda centang v/✓, silang X, lingkaran/arsiran hitam, titik tebal, atau huruf H/I/S/A).',
+        'Kolom pada lembar cetak biasanya berurutan: No | NISN | Nama Siswa | L/P | H | I/D | S | A | Catatan.',
+        'Aturan pemetaan status:',
+        '- Tanda di kolom H (atau tulisan H / Hadir) -> "Hadir"',
+        '- Tanda di kolom I/D (atau tulisan I / D / Izin / Dispen) -> "Izin"',
+        '- Tanda di kolom S (atau tulisan S / Sakit) -> "Sakit"',
+        '- Tanda di kolom A (atau tulisan A / Alpa / Alpha / TK) -> "Alpa"',
+        '- Jika tertulis Terlambat -> "Terlambat"',
+        '- Jika baris benar-benar kosong tanpa tanda sama sekali -> "KOSONG"',
+        '- Jika ada lebih dari satu tanda dicentang, coretan membingungkan, atau foto buram pada baris itu -> "RAGU" dengan confidence "low" dan jelaskan singkat di field note.',
+        'Perhatikan juga huruf/angka kelas & tanggal pada header atas atau samping QR Code.',
+        'Cocokkan setiap baris secara ketat dengan daftar siswa acuan (gunakan studentId persis seperti di dalam tanda kurung [...]).',
+        'Jika suatu siswa pada daftar acuan tidak terlihat pada halaman yang difoto/di-scan, kembalikan status "KOSONG", confidence "low", note "Tidak terlihat di halaman scan".',
+        'Kembalikan HANYA JSON valid sesuai skema.',
+      ].join('\n');
+
+      const userPrompt = [
+        `Target kelas saat ini: ${targetClass}. Target tanggal: ${targetDate || 'baca dari lembar'}.`,
+        'Berikut daftar siswa acuan (urutan sama dengan hasil cetak PDF):',
+        rosterText,
+        '\nPeriksa satu per satu kotak [H], [I/D], [S], [A] pada SETIAP baris siswa. Berikan hasil deteksi seakurat mungkin termasuk jika ada catatan tulisan tangan di kolom Catatan.',
+      ].join('\n');
+
+      try {
+        const ai = new GoogleGenAI({
+          apiKey,
+          httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+        });
+
+        const mediaBlock =
+          rawMime === 'application/pdf'
+            ? {
+                type: 'document' as const,
+                mime_type: 'application/pdf' as const,
+                data: cleanBase64,
+              }
+            : {
+                type: 'image' as const,
+                mime_type: rawMime as 'image/jpeg' | 'image/png' | 'image/webp',
+                data: cleanBase64,
+              };
+
+        const interaction = await ai.interactions.create({
+          model: 'gemini-helium',
+          input: [
+            mediaBlock,
+            {
+              type: 'text',
+              text: userPrompt,
+            },
+          ],
+          system_instruction: systemInstruction,
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: {
+              type: 'object',
+              properties: {
+                detectedClass: { type: 'string' },
+                detectedDate: { type: 'string' },
+                sheetQuality: { type: 'string', enum: ['good', 'fair', 'poor'] },
+                overallNote: { type: 'string' },
+                rows: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      no: { type: 'integer' },
+                      studentId: { type: 'string' },
+                      nis: { type: 'string' },
+                      name: { type: 'string' },
+                      status: {
+                        type: 'string',
+                        enum: [
+                          'Hadir',
+                          'Izin',
+                          'Sakit',
+                          'Alpa',
+                          'Terlambat',
+                          'KOSONG',
+                          'RAGU',
+                        ],
+                      },
+                      confidence: {
+                        type: 'string',
+                        enum: ['high', 'medium', 'low'],
+                      },
+                      note: { type: 'string' },
+                    },
+                    required: ['studentId', 'status', 'confidence'],
+                  },
+                },
+              },
+              required: ['rows'],
+            },
+          },
+          store: false,
+        });
+
+        const rawText = String(interaction.output_text ?? '').trim();
+        if (!rawText) {
+          res.status(502).json({
+            error:
+              'AI tidak mengembalikan hasil pembacaan lembar absen. Pastikan foto jelas lalu coba lagi.',
+          });
+          return;
+        }
+
+        const cleanedJson = rawText
+          .replace(/^```(?:json)?\s*/i, '')
+          .replace(/\s*```$/i, '')
+          .trim();
+
+        let parsed: {
+          detectedClass?: string;
+          detectedDate?: string;
+          sheetQuality?: 'good' | 'fair' | 'poor';
+          overallNote?: string;
+          rows?: Array<{
+            no?: number;
+            studentId?: string;
+            nis?: string;
+            name?: string;
+            status?: string;
+            confidence?: string;
+            note?: string;
+          }>;
+        };
+
+        try {
+          parsed = JSON.parse(cleanedJson) as typeof parsed;
+        } catch {
+          res.status(502).json({
+            error: 'Format hasil pembacaan AI tidak valid. Silakan scan ulang.',
+          });
+          return;
+        }
+
+        const validStatuses = new Set([
+          'Hadir',
+          'Izin',
+          'Sakit',
+          'Alpa',
+          'Terlambat',
+          'KOSONG',
+          'RAGU',
+        ]);
+        const aiRows = Array.isArray(parsed.rows) ? parsed.rows : [];
+        const byId = new Map<string, (typeof aiRows)[number]>();
+        const byNis = new Map<string, (typeof aiRows)[number]>();
+        const byNo = new Map<number, (typeof aiRows)[number]>();
+
+        for (const r of aiRows) {
+          const rid = String(r?.studentId ?? '').trim();
+          const rnis = String(r?.nis ?? '').trim();
+          const rno = Number(r?.no);
+          if (rid) byId.set(rid, r);
+          if (rnis && rnis !== '-') byNis.set(rnis, r);
+          if (Number.isFinite(rno) && rno > 0) byNo.set(Math.round(rno), r);
+        }
+
+        const summary = {
+          totalRoster: roster.length,
+          detectedCount: 0,
+          hadir: 0,
+          izin: 0,
+          sakit: 0,
+          alpa: 0,
+          terlambat: 0,
+          kosong: 0,
+          ragu: 0,
+        };
+
+        const matchedRows = roster.map((stu) => {
+          const hit =
+            byId.get(stu.id) ||
+            (stu.nis ? byNis.get(stu.nis) : undefined) ||
+            byNo.get(stu.no);
+
+          const rawStatus = String(hit?.status ?? 'KOSONG').trim();
+          const status = validStatuses.has(rawStatus)
+            ? (rawStatus as
+                | 'Hadir'
+                | 'Izin'
+                | 'Sakit'
+                | 'Alpa'
+                | 'Terlambat'
+                | 'KOSONG'
+                | 'RAGU')
+            : 'RAGU';
+          const rawConf = String(hit?.confidence ?? 'low').trim().toLowerCase();
+          const confidence: 'high' | 'medium' | 'low' =
+            rawConf === 'high' || rawConf === 'medium' ? rawConf : 'low';
+          const note = String(hit?.note ?? '').trim().slice(0, 140);
+
+          if (status === 'Hadir') {
+            summary.hadir += 1;
+            summary.detectedCount += 1;
+          } else if (status === 'Izin') {
+            summary.izin += 1;
+            summary.detectedCount += 1;
+          } else if (status === 'Sakit') {
+            summary.sakit += 1;
+            summary.detectedCount += 1;
+          } else if (status === 'Alpa') {
+            summary.alpa += 1;
+            summary.detectedCount += 1;
+          } else if (status === 'Terlambat') {
+            summary.terlambat += 1;
+            summary.detectedCount += 1;
+          } else if (status === 'RAGU') {
+            summary.ragu += 1;
+          } else {
+            summary.kosong += 1;
+          }
+
+          return {
+            studentId: stu.id,
+            no: stu.no,
+            nis: stu.nis,
+            name: stu.name,
+            className: stu.className,
+            status,
+            confidence,
+            note,
+          };
+        });
+
+        const detectedDateRaw = String(parsed.detectedDate ?? '').trim();
+        const detectedDate = /^\d{4}-\d{2}-\d{2}$/.test(detectedDateRaw)
+          ? detectedDateRaw
+          : '';
+        const detectedClass = String(parsed.detectedClass ?? '').trim().slice(0, 60);
+        const sheetQuality: 'good' | 'fair' | 'poor' =
+          parsed.sheetQuality === 'good' || parsed.sheetQuality === 'fair'
+            ? parsed.sheetQuality
+            : 'poor';
+
+        res.json({
+          ok: true,
+          detectedClass,
+          detectedDate,
+          sheetQuality,
+          overallNote: String(parsed.overallNote ?? '').trim().slice(0, 260),
+          summary,
+          rows: matchedRows,
+        });
+      } catch (err) {
+        const rawMsg = err instanceof Error ? err.message : String(err);
+        const lower = rawMsg.toLowerCase();
+        if (
+          lower.includes('api_key_invalid') ||
+          lower.includes('403') ||
+          lower.includes('permission')
+        ) {
+          res.status(502).json({
+            error:
+              'Akses Gemini API ditolak atau kunci tidak valid. Periksa GEMINI_API_KEY di panel Settings > Secrets.',
+          });
+          return;
+        }
+        if (
+          lower.includes('429') ||
+          lower.includes('quota') ||
+          lower.includes('rate')
+        ) {
+          res.status(429).json({
+            error:
+              'Batas permintaan AI sementara tercapai. Tunggu beberapa saat lalu coba kembali.',
+          });
+          return;
+        }
+        console.error('Gemini attendance scan error:', rawMsg);
+        res.status(502).json({
+          error:
+            'Gagal memindai lembar absen manual melalui AI. Pastikan foto cukup terang dan coba lagi.',
+        });
+      }
+    }
+  );
+
   // 13d. Admin: Change History & Restore
   app.get('/api/admin/history', requireAuth('admin'), (_req, res) => {
     const db = getDb();

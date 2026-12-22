@@ -34,11 +34,13 @@ import {
   Nfc,
   Pencil,
   Plus,
+  Printer,
   QrCode,
   Radio,
   RefreshCw,
   RotateCcw,
   Save,
+  ScanLine,
   Search,
   Settings,
   Trash2,
@@ -254,6 +256,8 @@ import {
   announceAttendanceStudent,
   unlockAttendanceAudio,
 } from '../utils/attendanceVoice.ts';
+import { exportManualAttendanceSheetPdf } from '../utils/attendanceSheetPdf.ts';
+import { AttendanceSheetScannerModal } from './AttendanceSheetScannerModal.tsx';
 import {
   exportLmsResultsToPdf,
   exportStudentRecapToPdf,
@@ -749,6 +753,12 @@ export function AdminDashboard({
     Record<string, AttendanceStatus>
   >({});
   const [savingManualAtt, setSavingManualAtt] = useState<boolean>(false);
+  const [exportingManualAttPdf, setExportingManualAttPdf] =
+    useState<boolean>(false);
+  const [scannerModalOpen, setScannerModalOpen] = useState<boolean>(false);
+  const pendingScannedDraftsRef = useRef<Record<string, AttendanceStatus> | null>(
+    null
+  );
   const [attLogClassFilter, setAttLogClassFilter] =
     useState<string>('Semua Kelas');
   const [attLogDateFilter, setAttLogDateFilter] = useState<string>('');
@@ -1228,6 +1238,12 @@ export function AdminDashboard({
   ]);
 
   useEffect(() => {
+    if (pendingScannedDraftsRef.current) {
+      const next = pendingScannedDraftsRef.current;
+      pendingScannedDraftsRef.current = null;
+      setManualAttDrafts(next);
+      return;
+    }
     setManualAttDrafts({});
   }, [attendanceDate]);
 
@@ -3915,6 +3931,153 @@ export function AdminDashboard({
         'Gagal menyimpan absensi manual',
         voiceNotifEnabledRef.current
       );
+    } finally {
+      setSavingManualAtt(false);
+    }
+  }
+
+  async function handlePrintManualAttendancePdf() {
+    if (manualAttStudents.length === 0) {
+      setFeedbackBanner({
+        type: 'error',
+        text: 'Tidak ada siswa pada filter kelas saat ini untuk dicetak.',
+      });
+      return;
+    }
+    setExportingManualAttPdf(true);
+    setFeedbackBanner(null);
+    try {
+      const fileName = await exportManualAttendanceSheetPdf({
+        settings: payload.settings,
+        className: manualAttClassFilter,
+        date: attendanceDate,
+        students: manualAttStudents,
+      });
+      setFeedbackBanner({
+        type: 'success',
+        text: `PDF Absen Manual berhasil diunduh (${fileName}). Setelah diisi manual, foto/scan lembaran untuk rekap otomatis.`,
+      });
+    } catch {
+      setFeedbackBanner({
+        type: 'error',
+        text: 'Gagal membuat PDF absensi manual. Silakan coba kembali.',
+      });
+    } finally {
+      setExportingManualAttPdf(false);
+    }
+  }
+
+  async function handleApplyScannedAttendance(params: {
+    targetDate: string;
+    targetClass: string;
+    entries: Array<{ studentId: string; status: AttendanceStatus }>;
+    mode: 'draft' | 'save';
+  }) {
+    const { targetDate, targetClass, entries, mode } = params;
+    const validEntries = entries.filter((item) =>
+      studentLookup.has(item.studentId)
+    );
+    if (validEntries.length === 0) {
+      throw new Error('Tidak ada siswa valid pada hasil scan untuk diproses.');
+    }
+
+    if (targetClass && targetClass !== manualAttClassFilter) {
+      setManualAttClassFilter(targetClass);
+    }
+
+    if (mode === 'draft') {
+      const nextDraftMap: Record<string, AttendanceStatus> = {};
+      validEntries.forEach((item) => {
+        nextDraftMap[item.studentId] = item.status;
+      });
+      if (targetDate && targetDate !== attendanceDate) {
+        pendingScannedDraftsRef.current = nextDraftMap;
+        setAttendanceDate(targetDate);
+      } else {
+        setManualAttDrafts((prev) => ({ ...prev, ...nextDraftMap }));
+      }
+      setFeedbackBanner({
+        type: 'success',
+        text: `${validEntries.length} hasil scan lembar absen tanggal ${targetDate} diterapkan ke form manual. Periksa kembali lalu klik Simpan Absensi.`,
+      });
+      return;
+    }
+
+    unlockAttendanceAudio();
+    const announcedEntries = validEntries
+      .map((entry) => {
+        const stu = studentLookup.get(entry.studentId);
+        return stu ? { name: stu.name, status: entry.status } : null;
+      })
+      .filter((item): item is { name: string; status: AttendanceStatus } =>
+        Boolean(item)
+      );
+
+    setSavingManualAtt(true);
+    setFeedbackBanner(null);
+    const timeStr = getLocalTimeStr();
+    const effectiveDate = targetDate || attendanceDate;
+
+    try {
+      const apiRes = await tryJsonApiFetchWithRetry<{
+        count?: number;
+        alerts?: Array<{ whatsappUrl: string }>;
+        error?: string;
+      }>(
+        '/api/admin/attendance/manual-batch',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            date: effectiveDate,
+            time: timeStr,
+            entries: validEntries,
+          }),
+        },
+        isCloudAdminToken(token)
+      );
+
+      if (apiRes.reachable) {
+        if (!apiRes.ok) {
+          throw new Error(
+            apiRes.data.error || 'Gagal menyimpan hasil scan absensi.'
+          );
+        }
+        if (effectiveDate !== attendanceDate) {
+          setAttendanceDate(effectiveDate);
+        }
+        setManualAttDrafts({});
+        setFeedbackBanner({
+          type: 'success',
+          text: `${apiRes.data.count ?? validEntries.length} hasil scan lembar absen tanggal ${effectiveDate} berhasil direkap ke Log Kehadiran dan disinkronkan ke akun siswa & admin.`,
+          waUrl: apiRes.data.alerts?.[0]?.whatsappUrl,
+        });
+        announceAttendanceBatch(announcedEntries, voiceNotifEnabledRef.current);
+        await onRefresh('attendance');
+        return;
+      }
+
+      const localRes = applyManualAttendanceBatchCloudLocal(payload, {
+        date: effectiveDate,
+        time: timeStr,
+        entries: validEntries,
+      });
+      if (onCommitCloudPayload) {
+        await onCommitCloudPayload(localRes.nextPayload, 'attendance');
+      }
+      if (effectiveDate !== attendanceDate) {
+        setAttendanceDate(effectiveDate);
+      }
+      setManualAttDrafts({});
+      setFeedbackBanner({
+        type: 'success',
+        text: `${localRes.count} hasil scan lembar absen tanggal ${effectiveDate} berhasil direkap ke Log Kehadiran dan disinkronkan ke Cloud Firestore.`,
+        waUrl: localRes.alerts[0]?.whatsappUrl,
+      });
+      announceAttendanceBatch(announcedEntries, voiceNotifEnabledRef.current);
     } finally {
       setSavingManualAtt(false);
     }
@@ -12324,7 +12487,7 @@ export function AdminDashboard({
                   Pilih kelas dan tanggal, lalu centang keterangan Hadir, Ijin/Dispen, Sakit, atau Alpa. Data langsung masuk ke Log Kehadiran dan sinkron ke akun siswa.
                 </p>
               </div>
-              <div className="grid grid-cols-[36px_minmax(0,1fr)_minmax(0,1fr)] items-center gap-1.5 sm:flex sm:flex-nowrap sm:items-center sm:gap-2">
+              <div className="flex items-center gap-1.5 sm:flex-wrap sm:gap-2">
                 <button
                   type="button"
                   onClick={() => {
@@ -12347,12 +12510,38 @@ export function AdminDashboard({
                 </button>
                 <button
                   type="button"
+                  onClick={() => void handlePrintManualAttendancePdf()}
+                  disabled={manualAttStudents.length === 0 || exportingManualAttPdf}
+                  title={exportingManualAttPdf ? 'Mencetak...' : 'Cetak Absen PDF'}
+                  aria-label={exportingManualAttPdf ? 'Mencetak...' : 'Cetak Absen PDF'}
+                  className="inline-flex h-9 w-9 items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white p-0 text-xs font-semibold text-slate-800 hover:bg-slate-100 disabled:opacity-50 whitespace-nowrap shrink-0 sm:w-auto sm:px-3"
+                >
+                  <Printer className="h-4 w-4 shrink-0 text-emerald-700 sm:h-3.5 sm:w-3.5" />
+                  <span className="hidden sm:inline">
+                    {exportingManualAttPdf ? 'Mencetak...' : 'Cetak Absen PDF'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setScannerModalOpen(true)}
+                  disabled={students.length === 0 || savingManualAtt}
+                  title="Scan Lembar PDF"
+                  aria-label="Scan Lembar PDF"
+                  className="inline-flex h-9 w-9 items-center justify-center gap-1.5 rounded-lg border border-indigo-300 bg-indigo-50 p-0 text-xs font-semibold text-indigo-800 hover:bg-indigo-100 disabled:opacity-50 whitespace-nowrap shrink-0 sm:w-auto sm:px-3"
+                >
+                  <ScanLine className="h-4 w-4 shrink-0 sm:h-3.5 sm:w-3.5" />
+                  <span className="hidden sm:inline">Scan Lembar PDF</span>
+                </button>
+                <button
+                  type="button"
                   onClick={handleCheckAllManualHadir}
                   disabled={manualAttStudents.length === 0 || savingManualAtt}
-                  className="inline-flex h-9 w-full min-w-0 items-center justify-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50 whitespace-nowrap sm:w-auto sm:gap-1.5 sm:px-3 sm:text-xs"
+                  title="Centang Semua Hadir"
+                  aria-label="Centang Semua Hadir"
+                  className="inline-flex h-9 w-9 items-center justify-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 p-0 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50 whitespace-nowrap shrink-0 sm:w-auto sm:px-3"
                 >
-                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                  <span className="truncate">Centang Semua Hadir</span>
+                  <CheckCircle2 className="h-4 w-4 shrink-0 sm:h-3.5 sm:w-3.5" />
+                  <span className="hidden sm:inline">Centang Semua Hadir</span>
                 </button>
                 <button
                   type="button"
@@ -12360,10 +12549,29 @@ export function AdminDashboard({
                   disabled={
                     savingManualAtt || Object.keys(manualAttDrafts).length === 0
                   }
-                  className="inline-flex h-9 w-full min-w-0 items-center justify-center gap-1 rounded-lg bg-slate-900 px-2 text-[11px] font-semibold text-white hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap sm:w-auto sm:gap-1.5 sm:px-4 sm:text-xs"
+                  title={
+                    savingManualAtt
+                      ? 'Menyimpan...'
+                      : Object.keys(manualAttDrafts).length > 0
+                        ? `Simpan Absensi (${Object.keys(manualAttDrafts).length})`
+                        : 'Simpan Absensi'
+                  }
+                  aria-label={
+                    savingManualAtt
+                      ? 'Menyimpan...'
+                      : Object.keys(manualAttDrafts).length > 0
+                        ? `Simpan Absensi (${Object.keys(manualAttDrafts).length})`
+                        : 'Simpan Absensi'
+                  }
+                  className="relative inline-flex h-9 w-9 items-center justify-center gap-1.5 rounded-lg bg-slate-900 p-0 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0 sm:w-auto sm:px-4"
                 >
-                  <Save className="h-3.5 w-3.5 shrink-0" />
-                  <span className="truncate">
+                  <Save className="h-4 w-4 shrink-0 sm:h-3.5 sm:w-3.5" />
+                  {Object.keys(manualAttDrafts).length > 0 && (
+                    <span className="absolute -right-1.5 -top-1.5 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-emerald-600 px-1 text-[9px] font-bold text-white sm:hidden">
+                      {Object.keys(manualAttDrafts).length}
+                    </span>
+                  )}
+                  <span className="hidden sm:inline">
                     {savingManualAtt
                       ? 'Menyimpan...'
                       : Object.keys(manualAttDrafts).length > 0
@@ -12376,10 +12584,12 @@ export function AdminDashboard({
                     type="button"
                     onClick={() => setManualAttDrafts({})}
                     disabled={savingManualAtt}
-                    className="col-span-3 inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50 whitespace-nowrap sm:w-auto"
+                    title="Batal Pilihan"
+                    aria-label="Batal Pilihan"
+                    className="inline-flex h-9 w-9 items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white p-0 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50 whitespace-nowrap shrink-0 sm:w-auto sm:px-3"
                   >
-                    <RotateCcw className="h-3.5 w-3.5 shrink-0" />
-                    <span>Batal Pilihan</span>
+                    <RotateCcw className="h-4 w-4 shrink-0 sm:h-3.5 sm:w-3.5" />
+                    <span className="hidden sm:inline">Batal Pilihan</span>
                   </button>
                 )}
               </div>
@@ -19246,6 +19456,17 @@ export function AdminDashboard({
           </div>
         </div>
       )}
+
+      <AttendanceSheetScannerModal
+        open={scannerModalOpen}
+        onClose={() => setScannerModalOpen(false)}
+        token={token}
+        activeClasses={activeClasses}
+        students={students}
+        defaultClassFilter={manualAttClassFilter}
+        defaultDate={attendanceDate}
+        onApply={handleApplyScannedAttendance}
+      />
     </main>
   );
 }
