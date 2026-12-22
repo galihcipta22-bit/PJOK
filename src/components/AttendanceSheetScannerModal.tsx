@@ -120,7 +120,7 @@ async function prepareFileForScan(file: File): Promise<{
     image.src = rawDataUrl;
   });
 
-  const maxDim = 1800;
+  const maxDim = 1500;
   let targetW = img.naturalWidth || img.width;
   let targetH = img.naturalHeight || img.height;
   if (targetW > maxDim || targetH > maxDim) {
@@ -147,7 +147,7 @@ async function prepareFileForScan(file: File): Promise<{
   ctx.fillRect(0, 0, targetW, targetH);
   ctx.drawImage(img, 0, 0, targetW, targetH);
 
-  const compressedDataUrl = canvas.toDataURL('image/jpeg', 0.88);
+  const compressedDataUrl = canvas.toDataURL('image/jpeg', 0.82);
   return {
     mimeType: 'image/jpeg',
     dataBase64: compressedDataUrl.replace(/^data:[^;]+;base64,/i, ''),
@@ -208,6 +208,9 @@ export function AttendanceSheetScannerModal({
   const [scanning, setScanning] = useState<boolean>(false);
   const [committing, setCommitting] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string>('');
+  const [backendStatus, setBackendStatus] = useState<
+    'checking' | 'ready' | 'no_key' | 'offline'
+  >('checking');
 
   const [detectedMeta, setDetectedMeta] = useState<{
     detectedClass: string;
@@ -330,16 +333,40 @@ export function AttendanceSheetScannerModal({
     }
   }, [liveCameraActive]);
 
-  // Reset & cleanup stream when modal closes
+  // Reset & cleanup stream when modal closes + check backend AI readiness
   useEffect(() => {
+    let cancelled = false;
     if (open) {
       setTargetClass(defaultClassFilter);
       setTargetDate(defaultDate);
       setErrorMsg('');
+      setBackendStatus('checking');
+      void (async () => {
+        try {
+          const res = await fetch('/api/health', { cache: 'no-store' });
+          const ct = (res.headers.get('content-type') || '').toLowerCase();
+          if (!res.ok || !ct.includes('application/json')) {
+            if (!cancelled) setBackendStatus('offline');
+            return;
+          }
+          const data = (await res.json()) as {
+            ok?: boolean;
+            aiConfigured?: boolean;
+          };
+          if (!cancelled) {
+            if (data.ok && data.aiConfigured) setBackendStatus('ready');
+            else if (data.ok) setBackendStatus('no_key');
+            else setBackendStatus('offline');
+          }
+        } catch {
+          if (!cancelled) setBackendStatus('offline');
+        }
+      })();
     } else {
       stopLiveCamera();
     }
     return () => {
+      cancelled = true;
       stopLiveCamera();
     };
   }, [open, defaultClassFilter, defaultDate, stopLiveCamera]);
@@ -411,7 +438,7 @@ export function AttendanceSheetScannerModal({
       return;
     }
 
-    const maxDim = 1800;
+    const maxDim = 1500;
     let w = video.videoWidth;
     let h = video.videoHeight;
     if (w > maxDim || h > maxDim) {
@@ -433,7 +460,7 @@ export function AttendanceSheetScannerModal({
     ctx.fillRect(0, 0, w, h);
     ctx.drawImage(video, 0, 0, w, h);
 
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.9);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.84);
     const base64 = dataUrl.replace(/^data:[^;]+;base64,/i, '');
 
     stopLiveCamera();
@@ -517,9 +544,19 @@ export function AttendanceSheetScannerModal({
 
       const contentType = (res.headers.get('content-type') || '').toLowerCase();
       if (!contentType.includes('application/json')) {
-        setErrorMsg(
-          'Layanan pemindai AI sedang tidak tersedia. Pastikan server backend aktif.'
-        );
+        if (res.status === 413) {
+          setErrorMsg(
+            'Ukuran foto/PDF terlalu besar untuk dikirim ke server (HTTP 413). Kompres file lalu coba lagi.'
+          );
+        } else if (res.status === 502 || res.status === 503 || res.status === 504) {
+          setErrorMsg(
+            `Waktu proses server habis atau sedang sibuk (HTTP ${res.status}). Coba foto ulang lebih dekat & terang lalu scan kembali.`
+          );
+        } else {
+          setErrorMsg(
+            'Layanan pemindai AI tidak merespons dari URL ini. Pastikan membuka aplikasi melalui URL server backend yang aktif.'
+          );
+        }
         return;
       }
 
@@ -710,6 +747,24 @@ export function AttendanceSheetScannerModal({
               </div>
             </div>
           </div>
+
+          {backendStatus === 'offline' && (
+            <div className="flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+              <span>
+                Server backend pemindai AI tidak terjangkau dari alamat URL ini. Pastikan Anda membuka aplikasi dari tautan development/server aktif agar fitur scan AI dapat berjalan.
+              </span>
+            </div>
+          )}
+
+          {backendStatus === 'no_key' && (
+            <div className="flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+              <span>
+                Server backend aktif, tetapi kunci <strong>GEMINI_API_KEY</strong> belum terpasang di panel <strong>Settings &gt; Secrets</strong>.
+              </span>
+            </div>
+          )}
 
           {errorMsg && (
             <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800">

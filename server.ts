@@ -312,6 +312,40 @@ async function requireAdminOrCloudToken(
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: '25mb' }));
+  app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
+    if (err && req.path.startsWith('/api/')) {
+      const e = err as { status?: number; type?: string; message?: string };
+      if (e.type === 'entity.too.large' || e.status === 413) {
+        res.status(413).json({
+          error:
+            'Ukuran file foto/PDF terlalu besar untuk dikirim ke server. Gunakan foto yang lebih kecil atau kompres terlebih dahulu.',
+        });
+        return;
+      }
+      if (err instanceof SyntaxError && 'body' in err) {
+        res.status(400).json({
+          error: 'Format permintaan JSON ke server tidak valid.',
+        });
+        return;
+      }
+      res.status(typeof e.status === 'number' && e.status >= 400 ? e.status : 500).json({
+        error: 'Terjadi kesalahan pada server backend. Silakan coba kembali.',
+      });
+      return;
+    }
+    next(err);
+  });
+
+  app.get('/api/health', (_req, res) => {
+    const apiKey = process.env.GEMINI_API_KEY?.trim();
+    const aiConfigured = Boolean(apiKey && apiKey !== 'MY_GEMINI_API_KEY');
+    res.json({
+      ok: true,
+      service: 'portal-pjok-backend',
+      aiConfigured,
+      timestamp: new Date().toISOString(),
+    });
+  });
 
   // Initialize DB on startup
   getDb();
@@ -5475,6 +5509,7 @@ async function startServer() {
             },
           ],
           system_instruction: systemInstruction,
+          generation_config: { thinking_level: 'low' },
           response_format: {
             type: 'text',
             mime_type: 'application/json',
@@ -6166,6 +6201,13 @@ async function startServer() {
 
     saveDb(db);
     res.json({ ok: true });
+  });
+
+  // Guarantee unmatched /api/* endpoints always return JSON 404 (never HTML SPA fallback)
+  app.all('/api/*', (_req, res) => {
+    res.status(404).json({
+      error: 'Endpoint backend tidak ditemukan pada server.',
+    });
   });
 
   // Vite / Static Asset Integration
