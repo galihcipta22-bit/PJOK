@@ -749,6 +749,18 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "title", "materialName", "gradeLevel", "source", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "ExamAttemptShard": {
+      "title": "ExamAttemptShard",
+      "description": "10-shard non-PII real-time exam progress, scores, and item stats keyed by SHA-256 reportId hash",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 32, "pattern": "^shard_[0-9]$" },
+        "entries": { "type": "object", "description": "Map of hashed reportId -> ExamAttemptRecord" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "entries", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -847,6 +859,10 @@
     "/lesson_plans/{planId}": {
       "schema": { "$ref": "#/entities/LessonPlan" },
       "description": "Admin-only PJOK lesson plans (RPP / Modul Ajar) for editing and PDF/Word export"
+    },
+    "/exam_attempt_shards/{shardId}": {
+      "schema": { "$ref": "#/entities/ExamAttemptShard" },
+      "description": "Sharded non-PII real-time exam attempt progress, scores, and question item analytics keyed by opaque reportId hash"
     }
   }
 }

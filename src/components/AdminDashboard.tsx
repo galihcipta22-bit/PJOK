@@ -259,6 +259,10 @@ import {
 import { exportManualAttendanceSheetPdf } from '../utils/attendanceSheetPdf.ts';
 import { AttendanceSheetScannerModal } from './AttendanceSheetScannerModal.tsx';
 import {
+  GradeSheetScannerModal,
+  type GradeSheetScannerApplyItem,
+} from './GradeSheetScannerModal.tsx';
+import {
   exportLmsResultsToPdf,
   exportStudentRecapToPdf,
   generateMonthlyPdfReport,
@@ -268,8 +272,10 @@ import {
   matchesNumericColumnFilter,
   matchesTextColumnFilter,
 } from '../utils/tableFilter.ts';
+import { AdminExamAnalyticsPanel } from './AdminExamAnalyticsPanel.tsx';
 import { AdminFutsalTab } from './AdminFutsalTab.tsx';
 import { AdminHistoryTab } from './AdminHistoryTab.tsx';
+import { AdminOfflineExamPanel } from './AdminOfflineExamPanel.tsx';
 import { AdminResourcesTab } from './AdminResourcesTab.tsx';
 import { AdminScheduleTab } from './AdminScheduleTab.tsx';
 import { AdminTkjTab } from './AdminTkjTab.tsx';
@@ -755,7 +761,10 @@ export function AdminDashboard({
   const [savingManualAtt, setSavingManualAtt] = useState<boolean>(false);
   const [exportingManualAttPdf, setExportingManualAttPdf] =
     useState<boolean>(false);
+  const [blankAttPdfDate, setBlankAttPdfDate] = useState<boolean>(false);
   const [scannerModalOpen, setScannerModalOpen] = useState<boolean>(false);
+  const [gradeScannerModalOpen, setGradeScannerModalOpen] =
+    useState<boolean>(false);
   const pendingScannedDraftsRef = useRef<Record<string, AttendanceStatus> | null>(
     null
   );
@@ -1005,6 +1014,9 @@ export function AdminDashboard({
   const [cloudActionBusy, setCloudActionBusy] = useState(false);
 
   // Exam Practice & Question Bank State
+  const [examSubTab, setExamSubTab] = useState<
+    'settings' | 'offline' | 'analytics'
+  >('settings');
   const [draftExamSettings, setDraftExamSettings] =
     useState<ExamSettings>(examSettings);
   const [savingExamSettings, setSavingExamSettings] = useState(false);
@@ -2518,6 +2530,118 @@ export function AdminDashboard({
     }
   }
 
+  async function handleApplyScannedGrades(params: {
+    targetClass: string;
+    targetSemester: string;
+    targetMaterialCode: string;
+    items: GradeSheetScannerApplyItem[];
+  }) {
+    const { targetClass, targetSemester, targetMaterialCode, items } = params;
+    const validItems = items
+      .filter((item) => studentLookup.has(item.studentId))
+      .map((item) => ({
+        studentId: item.studentId,
+        semester: targetSemester,
+        materialCode: targetMaterialCode,
+        praktikScore: item.praktikScore,
+        pengetahuanScore: item.pengetahuanScore,
+        teacherNote: item.note || undefined,
+        remedialDetail:
+          item.remedialScore !== null
+            ? `Nilai Remedial: ${item.remedialScore}`
+            : undefined,
+      }));
+
+    if (validItems.length === 0) {
+      throw new Error(
+        'Tidak ada nilai siswa valid dari hasil scan untuk disimpan.'
+      );
+    }
+
+    setSavingBatchGrades(true);
+    setFeedbackBanner(null);
+    try {
+      const apiRes = await tryJsonApiFetchWithRetry<{
+        error?: string;
+        savedGrades?: GradeRecord[];
+        createdNotifications?: NotificationRecord[];
+        updatedCount?: number;
+      }>(
+        '/api/admin/grades/batch',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ items: validItems }),
+        },
+        isCloudAdminToken(token)
+      );
+
+      let savedGrades: GradeRecord[] = [];
+      let createdNotifications: NotificationRecord[] = [];
+      let updatedCount = validItems.length;
+
+      if (apiRes.reachable) {
+        if (!apiRes.ok) {
+          throw new Error(
+            apiRes.data.error || 'Gagal menyimpan hasil scan nilai ke server.'
+          );
+        }
+        savedGrades = apiRes.data.savedGrades ?? [];
+        createdNotifications = apiRes.data.createdNotifications ?? [];
+        updatedCount = apiRes.data.updatedCount ?? validItems.length;
+      } else {
+        const localRes = applyBatchGradesCloudLocal(payload, validItems);
+        if (!localRes.ok) {
+          throw new Error(localRes.error);
+        }
+        savedGrades = localRes.savedGrades;
+        createdNotifications = localRes.createdNotifications;
+        updatedCount = localRes.updatedCount;
+      }
+
+      if (targetClass && targetClass !== classFilter) {
+        setClassFilter(targetClass);
+      }
+      if (targetSemester && targetSemester !== semesterFilter) {
+        setSemesterFilter(targetSemester);
+      }
+      if (
+        targetMaterialCode &&
+        targetMaterialCode !== gradeListMaterialFilter
+      ) {
+        setGradeListMaterialFilter(targetMaterialCode);
+      }
+
+      let cloudNote = ' & disinkronkan';
+      if (savedGrades.length > 0 && onApplyGradeMutations) {
+        const syncRes = await onApplyGradeMutations({
+          savedGrades,
+          createdNotifications,
+        });
+        cloudNote = syncRes.cloudSynced
+          ? ' & tersinkron ke Cloud Firestore untuk semua perangkat'
+          : ' (hubungkan Cloud Google di header agar muncul di perangkat lain)';
+      } else {
+        await onRefresh();
+      }
+
+      const matLabel =
+        semesterActiveMaterials.find((m) => m.code === targetMaterialCode)
+          ?.name || targetMaterialCode;
+
+      setFeedbackBanner({
+        type: 'success',
+        text: `${updatedCount} hasil scan lembar nilai (${matLabel} · ${targetSemester}) berhasil direkap${cloudNote}.`,
+        waUrl: createdNotifications[0]?.whatsappUrl,
+      });
+    } finally {
+      setSavingBatchGrades(false);
+    }
+  }
+
   async function handleSaveInlineMaterialDetail(e: FormEvent) {
     e.preventDefault();
     if (!detailStudent || !inlineMatEditor) return;
@@ -3950,7 +4074,7 @@ export function AdminDashboard({
       const fileName = await exportManualAttendanceSheetPdf({
         settings: payload.settings,
         className: manualAttClassFilter,
-        date: attendanceDate,
+        date: blankAttPdfDate ? '' : attendanceDate,
         students: manualAttStudents,
       });
       setFeedbackBanner({
@@ -10728,21 +10852,34 @@ export function AdminDashboard({
               </div>
 
               <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
-                <button
-                  type="button"
-                  disabled={syncingAllGrades}
-                  onClick={() => void handleSyncAllGrades()}
-                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 sm:w-auto sm:py-1.5"
-                >
-                  <RefreshCw
-                    className={`h-3.5 w-3.5 ${syncingAllGrades ? 'animate-spin' : ''}`}
-                  />
-                  <span>
-                    {syncingAllGrades
-                      ? 'Menyinkronkan...'
-                      : 'Sinkronkan Semua Nilai'}
-                  </span>
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setGradeScannerModalOpen(true)}
+                    disabled={students.length === 0 || savingBatchGrades}
+                    title="Scan Lembar Nilai Manual PDF"
+                    aria-label="Scan Lembar Nilai Manual PDF"
+                    className="inline-flex h-9 w-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-indigo-300 bg-indigo-50 p-0 text-xs font-semibold text-indigo-800 hover:bg-indigo-100 disabled:opacity-50 whitespace-nowrap sm:h-auto sm:w-auto sm:px-3 sm:py-1.5"
+                  >
+                    <ScanLine className="h-4 w-4 shrink-0 sm:h-3.5 sm:w-3.5" />
+                    <span className="hidden sm:inline">Scan Lembar PDF</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={syncingAllGrades}
+                    onClick={() => void handleSyncAllGrades()}
+                    className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 sm:w-auto sm:flex-initial sm:py-1.5"
+                  >
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 ${syncingAllGrades ? 'animate-spin' : ''}`}
+                    />
+                    <span>
+                      {syncingAllGrades
+                        ? 'Menyinkronkan...'
+                        : 'Sinkronkan Semua Nilai'}
+                    </span>
+                  </button>
+                </div>
 
                 {dirtyInlineCount > 0 && (
                   <div className="grid grid-cols-2 gap-2 sm:flex sm:items-center">
@@ -12610,12 +12747,24 @@ export function AdminDashboard({
                   />
                   <button
                     type="button"
-                    onClick={() => setAttendanceDate(getLocalDateStr(new Date()))}
+                    onClick={() => {
+                      setBlankAttPdfDate(false);
+                      setAttendanceDate(getLocalDateStr(new Date()));
+                    }}
                     className="rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-2 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 whitespace-nowrap"
                   >
                     Hari Ini
                   </button>
                 </div>
+                <label className="mt-1.5 inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-slate-600 select-none">
+                  <input
+                    type="checkbox"
+                    checked={blankAttPdfDate}
+                    onChange={(e) => setBlankAttPdfDate(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                  />
+                  <span>Kosongkan tanggal saat cetak PDF (tulis tangan)</span>
+                </label>
               </div>
               <div>
                 <label className="block text-[11px] font-semibold text-slate-600">
@@ -15201,8 +15350,8 @@ export function AdminDashboard({
                 <div className="flex flex-wrap items-center gap-2">
                   <h2 className="font-display text-sm font-bold text-slate-900">
                     {examSettings.isPublished
-                      ? 'Menu Latihan Soal Sedang TAMPIL di Dashboard'
-                      : 'Menu Latihan Soal Sedang DISEMBUNYIKAN (Hide)'}
+                      ? 'Menu Ujian Siswa Sedang TAMPIL (Wajib Login Akun Siswa)'
+                      : 'Menu Ujian Siswa Sedang DISEMBUNYIKAN (Hide)'}
                   </h2>
                   <span
                     className={`rounded-md px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide ${
@@ -15211,13 +15360,13 @@ export function AdminDashboard({
                         : 'bg-amber-600 text-white'
                     }`}
                   >
-                    {examSettings.isPublished ? 'Publik Aktif' : 'Mode Hide'}
+                    {examSettings.isPublished ? 'Aktif (Login Siswa)' : 'Mode Hide'}
                   </span>
                 </div>
                 <p className="mt-1 text-xs text-slate-600">
                   {examSettings.isPublished
-                    ? 'Tombol dan kartu Latihan Soal Ujian muncul di navigasi atas serta beranda Dashboard Publik untuk dikerjakan tanpa login.'
-                    : 'Tombol, kartu beranda, dan tautan navigasi Latihan Soal Ujian saat ini disembunyikan dari Dashboard Publik.'}
+                    ? 'Soal tidak ditampilkan di publik. Siswa wajib masuk dengan akun NISN untuk mengerjakan sesuai jadwal & kelas target.'
+                    : 'Tombol, kartu beranda, dan tab Ujian PJOK di portal siswa saat ini disembunyikan.'}
                 </p>
               </div>
             </div>
@@ -15234,7 +15383,7 @@ export function AdminDashboard({
                   <span>
                     {savingExamSettings
                       ? 'Menyimpan...'
-                      : 'Sembunyikan (Hide) di Dashboard'}
+                      : 'Sembunyikan (Hide) Ujian'}
                   </span>
                 </button>
               ) : (
@@ -15248,13 +15397,126 @@ export function AdminDashboard({
                   <span>
                     {savingExamSettings
                       ? 'Menyimpan...'
-                      : 'Tampilkan di Dashboard'}
+                      : 'Tampilkan Ujian'}
                   </span>
                 </button>
               )}
             </div>
           </div>
 
+          {/* Sub-tab Switcher: Pengaturan & Bank Soal vs Analitik & Hasil Ujian (Live) */}
+          <div className="grid grid-cols-3 items-center gap-2 rounded-2xl border border-slate-200 bg-white p-2 sm:flex sm:flex-wrap">
+            <button
+              type="button"
+              onClick={() => setExamSubTab('settings')}
+              title={`Pengaturan & Bank Soal (${examQuestions.length})`}
+              aria-label={`Pengaturan & Bank Soal (${examQuestions.length})`}
+              className={`inline-flex items-center justify-center gap-2 rounded-xl px-3 py-2.5 text-xs font-semibold transition-colors sm:px-4 sm:py-2 ${
+                examSubTab === 'settings'
+                  ? 'bg-slate-900 text-white'
+                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+              }`}
+            >
+              <Settings className="h-4 w-4 shrink-0" />
+              <span className="hidden sm:inline">Pengaturan &amp; Bank Soal</span>
+              <span
+                className={`hidden rounded-md px-1.5 py-0.5 font-mono text-[10px] font-bold sm:inline ${
+                  examSubTab === 'settings'
+                    ? 'bg-slate-700 text-emerald-300'
+                    : 'bg-slate-100 text-slate-700'
+                }`}
+              >
+                {examQuestions.length}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setExamSubTab('offline')}
+              title="Ujian Offline (PDF A–D & Scan LJK)"
+              aria-label="Ujian Offline (PDF A–D & Scan LJK)"
+              className={`inline-flex items-center justify-center gap-2 rounded-xl px-3 py-2.5 text-xs font-semibold transition-colors sm:px-4 sm:py-2 ${
+                examSubTab === 'offline'
+                  ? 'bg-sky-600 text-white'
+                  : 'text-slate-700 hover:bg-sky-50 hover:text-sky-800'
+              }`}
+            >
+              <Printer className="h-4 w-4 shrink-0" />
+              <span className="hidden sm:inline">
+                Ujian Offline (PDF A–D &amp; Scan LJK)
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setExamSubTab('analytics')}
+              title="Analitik & Hasil Ujian (Live)"
+              aria-label="Analitik & Hasil Ujian (Live)"
+              className={`inline-flex items-center justify-center gap-2 rounded-xl px-3 py-2.5 text-xs font-semibold transition-colors sm:px-4 sm:py-2 ${
+                examSubTab === 'analytics'
+                  ? 'bg-emerald-600 text-white'
+                  : 'text-slate-700 hover:bg-emerald-50 hover:text-emerald-800'
+              }`}
+            >
+              <BarChart3 className="h-4 w-4 shrink-0" />
+              <span className="hidden sm:inline">
+                Analitik &amp; Hasil Ujian (Live)
+              </span>
+              <span
+                className={`hidden h-2 w-2 rounded-full sm:inline-flex ${
+                  examSubTab === 'analytics'
+                    ? 'animate-pulse bg-emerald-200'
+                    : 'animate-pulse bg-emerald-500'
+                }`}
+              />
+            </button>
+          </div>
+
+          {examSubTab === 'offline' ? (
+            <AdminOfflineExamPanel
+              token={token}
+              payload={payload}
+              settings={settings}
+              examSettings={examSettings}
+              examQuestions={examQuestions}
+              students={students}
+              activeClasses={activeClasses}
+              availableMaterials={availableMaterials}
+              semesterMaterials={semesterMaterials}
+              onApplyGradeMutations={
+                onApplyGradeMutations ??
+                (async () => ({ cloudSynced: false }))
+              }
+              onRefresh={async () => {
+                await onRefresh('exam');
+              }}
+            />
+          ) : examSubTab === 'analytics' ? (
+            <AdminExamAnalyticsPanel
+              token={token}
+              payload={payload}
+              examSettings={examSettings}
+              examQuestions={examQuestions}
+              students={students}
+              grades={grades}
+              activeClasses={activeClasses}
+              availableSemesters={availableSemesters}
+              availableMaterials={availableMaterials}
+              semesterMaterials={semesterMaterials}
+              semesterKkm={semesterKkm}
+              classKkm={classKkm}
+              initialAttempts={payload.examAttempts ?? []}
+              onApplyGradeMutations={
+                onApplyGradeMutations ??
+                (async () => ({ cloudSynced: false }))
+              }
+              onRefresh={async () => {
+                await onRefresh('exam');
+              }}
+              onExamSettingsUpdated={(next) => {
+                setDraftExamSettings(next);
+              }}
+            />
+          ) : (
+            <>
           {/* Top Row: Exam Settings + Excel Import/Export */}
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
             <form
@@ -15264,11 +15526,12 @@ export function AdminDashboard({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h2 className="font-display text-base font-bold text-slate-900">
-                    Pengaturan Menu Latihan Soal Ujian Publik
+                    Pengaturan Ujian Khusus Akun Siswa
                   </h2>
                   <p className="text-xs text-slate-500">
-                    Siapa saja bisa langsung mengerjakan tanpa login. Atur jumlah soal
-                    acak yang muncul & batas waktu ujian.
+                    Hanya bisa dikerjakan setelah login akun siswa. Atur jadwal,
+                    target kelas, jumlah soal acak, durasi, & sinkronisasi ke Nilai
+                    Pengetahuan.
                   </p>
                 </div>
                 <span className="rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 font-mono text-[11px] font-semibold text-emerald-800 tabular-nums">
@@ -15374,6 +15637,220 @@ export function AdminDashboard({
                 </div>
               </div>
 
+              {/* Jadwal Tanggal, Jam & Target Kelas */}
+              <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+                <div>
+                  <p className="text-xs font-bold text-slate-800">
+                    Jadwal Pelaksanaan & Target Kelas (Opsional)
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    Kosongkan tanggal/jam jika ujian boleh dibuka kapan saja. Kosongkan
+                    target kelas untuk membuka bagi semua kelas.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700">
+                      Tanggal Ujian
+                    </label>
+                    <input
+                      type="date"
+                      value={draftExamSettings.scheduledDate || ''}
+                      onChange={(e) =>
+                        setDraftExamSettings((prev) => ({
+                          ...prev,
+                          scheduledDate: e.target.value,
+                        }))
+                      }
+                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700">
+                      Jam Mulai
+                    </label>
+                    <input
+                      type="time"
+                      value={draftExamSettings.startTime || ''}
+                      onChange={(e) =>
+                        setDraftExamSettings((prev) => ({
+                          ...prev,
+                          startTime: e.target.value,
+                        }))
+                      }
+                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700">
+                      Jam Selesai
+                    </label>
+                    <input
+                      type="time"
+                      value={draftExamSettings.endTime || ''}
+                      onChange={(e) =>
+                        setDraftExamSettings((prev) => ({
+                          ...prev,
+                          endTime: e.target.value,
+                        }))
+                      }
+                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-slate-700">
+                      Target Kelas ({(draftExamSettings.targetClasses ?? []).length === 0 ? 'Semua Kelas' : `${(draftExamSettings.targetClasses ?? []).length} Kelas Dipilih`})
+                    </span>
+                    {(draftExamSettings.targetClasses ?? []).length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDraftExamSettings((prev) => ({
+                            ...prev,
+                            targetClasses: [],
+                          }))
+                        }
+                        className="text-[10px] font-semibold text-emerald-700 hover:underline"
+                      >
+                        Reset Semua Kelas
+                      </button>
+                    )}
+                  </div>
+                  <div className="mt-1.5 flex flex-wrap gap-1.5">
+                    {activeClasses.map((cls) => {
+                      const selected = (draftExamSettings.targetClasses ?? []).includes(cls);
+                      return (
+                        <button
+                          key={cls}
+                          type="button"
+                          onClick={() =>
+                            setDraftExamSettings((prev) => {
+                              const current = prev.targetClasses ?? [];
+                              return {
+                                ...prev,
+                                targetClasses: current.includes(cls)
+                                  ? current.filter((c) => c !== cls)
+                                  : [...current, cls],
+                              };
+                            })
+                          }
+                          className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                            selected
+                              ? 'border-emerald-600 bg-emerald-600 text-white'
+                              : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                          }`}
+                        >
+                          {cls}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
+              {/* Sinkronisasi Nilai Pengetahuan & Kunci Ujian */}
+              <div className="space-y-3 rounded-xl border border-emerald-200 bg-emerald-50/50 p-4">
+                <label className="flex cursor-pointer items-start gap-2.5 text-xs text-slate-800">
+                  <input
+                    type="checkbox"
+                    checked={draftExamSettings.syncToPengetahuan !== false}
+                    onChange={(e) =>
+                      setDraftExamSettings((prev) => ({
+                        ...prev,
+                        syncToPengetahuan: e.target.checked,
+                      }))
+                    }
+                    className="mt-0.5 h-4 w-4 rounded border-slate-400 text-emerald-600 focus:ring-emerald-600"
+                  />
+                  <span>
+                    <strong>Otomatis Masukkan Nilai Ujian ke Nilai Pengetahuan</strong>
+                    <br />
+                    <span className="text-[11px] text-slate-600">
+                      Saat siswa menekan Kumpulkan / waktu habis, skor otomatis
+                      tersimpan ke kolom Nilai Pengetahuan rapor.
+                    </span>
+                  </span>
+                </label>
+
+                {draftExamSettings.syncToPengetahuan !== false && (
+                  <div className="grid grid-cols-1 gap-3 pt-1 sm:grid-cols-2">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700">
+                        Semester Tujuan
+                      </label>
+                      <select
+                        value={draftExamSettings.targetSemester || ''}
+                        onChange={(e) =>
+                          setDraftExamSettings((prev) => ({
+                            ...prev,
+                            targetSemester: e.target.value,
+                          }))
+                        }
+                        className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+                      >
+                        <option value="">
+                          Otomatis (Semester Aktif: {settings.activeSemester})
+                        </option>
+                        {availableSemesters.map((sem) => (
+                          <option key={sem} value={sem}>
+                            {sem}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700">
+                        Materi Tujuan
+                      </label>
+                      <select
+                        value={draftExamSettings.targetMaterialCode || ''}
+                        onChange={(e) =>
+                          setDraftExamSettings((prev) => ({
+                            ...prev,
+                            targetMaterialCode: e.target.value,
+                          }))
+                        }
+                        className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+                      >
+                        <option value="">Semua Materi Aktif Semester</option>
+                        {availableMaterials.map((mat) => (
+                          <option key={mat.code} value={mat.code}>
+                            {mat.name} ({mat.code})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                )}
+
+                <label className="flex cursor-pointer items-start gap-2.5 border-t border-emerald-200/70 pt-3 text-xs text-slate-800">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(draftExamSettings.allowRetake)}
+                    onChange={(e) =>
+                      setDraftExamSettings((prev) => ({
+                        ...prev,
+                        allowRetake: e.target.checked,
+                      }))
+                    }
+                    className="mt-0.5 h-4 w-4 rounded border-slate-400 text-emerald-600 focus:ring-emerald-600"
+                  />
+                  <span>
+                    <strong>Izinkan Siswa Mengerjakan Ulang Mandiri (Retake)</strong>
+                    <br />
+                    <span className="text-[11px] text-slate-600">
+                      Jika tidak dicentang, siswa hanya dapat mengerjakan 1 kali dan
+                      terkunci setelah submit sampai Guru menekan <strong>Restart</strong>{' '}
+                      di tab Analitik.
+                    </span>
+                  </span>
+                </label>
+              </div>
+
               <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-800">
                 <div className="flex items-center gap-2.5">
                   <input
@@ -15388,8 +15865,8 @@ export function AdminDashboard({
                     className="h-4 w-4 rounded border-slate-400 text-emerald-600 focus:ring-emerald-600"
                   />
                   <span>
-                    <strong>Tampilkan Menu Latihan Soal di Dashboard Publik</strong>{' '}
-                    (Hilangkan centang untuk menyembunyikan / Hide dari beranda)
+                    <strong>Tampilkan Menu Ujian di Dashboard & Portal Siswa</strong>{' '}
+                    (Hilangkan centang untuk menyembunyikan / Hide)
                   </span>
                 </div>
                 <span
@@ -15852,6 +16329,8 @@ export function AdminDashboard({
               </div>
             </div>
           </div>
+            </>
+          )}
         </div>
       )}
 
@@ -17880,6 +18359,8 @@ export function AdminDashboard({
           availableClasses={activeClasses}
           availableMaterials={availableMaterials}
           semesterMaterials={semesterMaterials}
+          semesterKkm={payload.semesterKkm}
+          classKkm={payload.classKkm}
           availableSemesters={payload.availableSemesters}
           scheduleMenuEnabled={payload.settings.pjokScheduleMenuEnabled !== false}
           savingSchedule={savingSchedule}
@@ -19466,6 +19947,24 @@ export function AdminDashboard({
         defaultClassFilter={manualAttClassFilter}
         defaultDate={attendanceDate}
         onApply={handleApplyScannedAttendance}
+      />
+
+      <GradeSheetScannerModal
+        open={gradeScannerModalOpen}
+        onClose={() => setGradeScannerModalOpen(false)}
+        token={token}
+        activeClasses={activeClasses}
+        availableSemesters={availableSemesters}
+        materials={semesterActiveMaterials}
+        students={students}
+        defaultClassFilter={classFilter}
+        defaultSemester={semesterFilter}
+        defaultMaterialCode={
+          gradeListMaterialFilter !== 'ALL'
+            ? gradeListMaterialFilter
+            : gradeMaterial
+        }
+        onApply={handleApplyScannedGrades}
       />
     </main>
   );

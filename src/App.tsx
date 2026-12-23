@@ -9,7 +9,6 @@ import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import {
   ExamPracticeView,
   exitExamFullscreen,
-  requestExamFullscreen,
 } from './components/ExamPracticeView.tsx';
 import { Footer } from './components/Footer.tsx';
 import { FutsalRegistrationView } from './components/FutsalRegistrationView.tsx';
@@ -86,9 +85,8 @@ import {
   resolveActiveMaterialsForSemester,
 } from './utils/athleteAnalytics.ts';
 import {
-  DEFAULT_EXAM_QUESTIONS,
   DEFAULT_EXAM_SETTINGS,
-  normalizeExamQuestionList,
+  formatExamScheduleSummary,
   normalizeExamSettings,
 } from './utils/examBank.ts';
 import {
@@ -190,6 +188,7 @@ export default function App() {
   const [publicView, setPublicView] = useState<'dashboard' | 'exam' | 'futsal'>(
     'dashboard'
   );
+  const [pendingOpenStudentExam, setPendingOpenStudentExam] = useState(false);
   const [examLocked, setExamLocked] = useState(false);
   const [selectedClass, setSelectedClass] = useState('Semua Kelas');
   const [selectedSemester, setSelectedSemester] = useState('Ganjil 2026/2027');
@@ -199,7 +198,8 @@ export default function App() {
   const [publicLoading, setPublicLoading] = useState(true);
   const [publicExam, setPublicExam] = useState<PublicExamPayload>({
     settings: DEFAULT_EXAM_SETTINGS,
-    questions: DEFAULT_EXAM_QUESTIONS,
+    questions: [],
+    questionBankCount: 0,
   });
   const [publicExamLoading, setPublicExamLoading] = useState(true);
   const [publicSchedule, setPublicSchedule] =
@@ -299,7 +299,12 @@ export default function App() {
     try {
       const cloudExam = await getPublicExamFromCloud();
       if (cloudExam) {
-        setPublicExam(cloudExam);
+        setPublicExam({
+          settings: normalizeExamSettings(cloudExam.settings),
+          questions: [],
+          questionBankCount:
+            cloudExam.questionBankCount ?? cloudExam.questions.length,
+        });
         return;
       }
       const apiRes =
@@ -307,7 +312,12 @@ export default function App() {
       if (apiRes.reachable && apiRes.ok) {
         setPublicExam({
           settings: normalizeExamSettings(apiRes.data.settings),
-          questions: normalizeExamQuestionList(apiRes.data.questions),
+          questions: [],
+          questionBankCount:
+            apiRes.data.questionBankCount ??
+            (Array.isArray(apiRes.data.questions)
+              ? apiRes.data.questions.length
+              : 0),
         });
       }
     } catch (err) {
@@ -443,7 +453,8 @@ export default function App() {
           ) {
             setPublicExam({
               settings: normalizeExamSettings(serverPayload.examSettings),
-              questions: normalizeExamQuestionList(serverPayload.examQuestions),
+              questions: [],
+              questionBankCount: serverPayload.examQuestions.length,
             });
           }
 
@@ -658,7 +669,11 @@ export default function App() {
       }
     );
     const unsubExam = subscribePublicExamFromCloud((exam) => {
-      setPublicExam(exam);
+      setPublicExam({
+        settings: normalizeExamSettings(exam.settings),
+        questions: [],
+        questionBankCount: exam.questionBankCount ?? exam.questions.length,
+      });
       setPublicExamLoading(false);
     });
     const unsubSchedule = subscribePublicScheduleFromCloud((schedule) => {
@@ -1074,7 +1089,8 @@ export default function App() {
       ) {
         setPublicExam({
           settings: normalizeExamSettings(payloadToCommit.examSettings),
-          questions: normalizeExamQuestionList(payloadToCommit.examQuestions),
+          questions: [],
+          questionBankCount: payloadToCommit.examQuestions?.length ?? 0,
         });
       }
       if (scope === 'schedule' || scope === 'restore') {
@@ -1354,11 +1370,7 @@ export default function App() {
   function handleSelectPublicView(nextView: 'dashboard' | 'exam' | 'futsal') {
     if (examLocked && nextView !== 'exam') return;
     if (nextView === 'futsal' && !showFutsalMenu) return;
-    if (nextView === 'exam') {
-      void requestExamFullscreen();
-    } else {
-      void exitExamFullscreen();
-    }
+    void exitExamFullscreen();
     setPublicView(nextView);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
@@ -1427,10 +1439,20 @@ export default function App() {
           {role === 'public' &&
             (publicView === 'exam' ? (
               <ExamPracticeView
-                examData={publicExam}
+                examData={{
+                  settings: publicExam.settings,
+                  questions: [],
+                  questionBankCount: publicExam.questionBankCount ?? 0,
+                }}
                 loading={publicExamLoading}
                 schoolName={activeSettings.schoolName}
                 teacherName={activeSettings.teacherName}
+                student={null}
+                onRequireLogin={() => {
+                  setPendingOpenStudentExam(true);
+                  setLoginTab('student');
+                  setLoginOpen(true);
+                }}
                 onExamLockChange={setExamLocked}
                 onBackToDashboard={() => {
                   setExamLocked(false);
@@ -1458,7 +1480,11 @@ export default function App() {
                   setLoginTab(tab);
                   setLoginOpen(true);
                 }}
-                onOpenExam={() => handleSelectPublicView('exam')}
+                onOpenExam={() => {
+                  setPendingOpenStudentExam(true);
+                  setLoginTab('student');
+                  setLoginOpen(true);
+                }}
                 onOpenFutsal={() => handleSelectPublicView('futsal')}
                 showFutsalMenu={showFutsalMenu}
                 showScheduleMenu={showScheduleMenu}
@@ -1467,9 +1493,13 @@ export default function App() {
                   title: publicExam.settings.title,
                   questionCount: publicExam.settings.questionCount,
                   durationMinutes: publicExam.settings.durationMinutes,
-                  totalBank: publicExam.questions.length,
+                  totalBank:
+                    publicExam.questionBankCount ?? publicExam.questions.length,
                   isPublished:
                     !publicExamLoading && publicExam.settings.isPublished,
+                  scheduleSummary: formatExamScheduleSummary(
+                    publicExam.settings
+                  ),
                 }}
               />
             ))}
@@ -1485,6 +1515,8 @@ export default function App() {
                   <StudentPortal
                     token={token}
                     payload={studentData}
+                    initialTab={pendingOpenStudentExam ? 'exam' : undefined}
+                    onInitialTabConsumed={() => setPendingOpenStudentExam(false)}
                     onRefresh={() => fetchStudentPortal(token)}
                     onLockChange={setExamLocked}
                   />

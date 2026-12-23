@@ -137,7 +137,7 @@ export function Navbar({
                     : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
                 }`}
               >
-                Latihan Soal
+                Ujian Siswa
               </button>
             )}
           </nav>

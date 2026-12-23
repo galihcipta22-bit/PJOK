@@ -40,13 +40,9 @@ function drawScanCornerMarkers(doc: jsPDF, pageWidth: number, pageHeight: number
   const size = 3.8;
   const offset = 4.6;
   doc.setFillColor(15, 23, 42);
-  // Top-left
   doc.rect(offset, offset, size, size, 'F');
-  // Top-right
   doc.rect(pageWidth - offset - size, offset, size, size, 'F');
-  // Bottom-left
   doc.rect(offset, pageHeight - offset - size, size, size, 'F');
-  // Bottom-right
   doc.rect(
     pageWidth - offset - size,
     pageHeight - offset - size,
@@ -54,7 +50,6 @@ function drawScanCornerMarkers(doc: jsPDF, pageWidth: number, pageHeight: number
     size,
     'F'
   );
-  // Subtle inner alignment border
   doc.setDrawColor(226, 232, 240);
   doc.setLineWidth(0.2);
   const frameInset = offset + size + 1.1;
@@ -75,6 +70,8 @@ function drawAttendanceHeader(params: {
   qrDataUrl: string | null;
   classNameLabel: string;
   date: string;
+  materialTopic: string;
+  scheduleLabel: string;
   studentCount: number;
   sheetCode: string;
   pageNumber: number;
@@ -90,6 +87,8 @@ function drawAttendanceHeader(params: {
     qrDataUrl,
     classNameLabel,
     date,
+    materialTopic,
+    scheduleLabel,
     studentCount,
     sheetCode,
     pageNumber,
@@ -163,13 +162,12 @@ function drawAttendanceHeader(params: {
   );
 
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(dense ? 6.4 : 6.8);
+  doc.setFontSize(dense ? 6.2 : 6.7);
   doc.setTextColor(100, 116, 139);
-  doc.text(
-    `Kode: ${sheetCode}  |  1 Lembar / Kelas  |  Hal ${pageNumber}/${totalPages}`,
-    textX,
-    headerY + (dense ? 16.8 : 18.4)
-  );
+  const subCodeLine = scheduleLabel
+    ? `${sheetCode}  |  ${sanitizePdfText(scheduleLabel)}  |  Hal ${pageNumber}/${totalPages}`
+    : `Kode: ${sheetCode}  |  1 Lembar / Kelas  |  Hal ${pageNumber}/${totalPages}`;
+  doc.text(fitSingleLine(doc, subCodeLine, maxTextW), textX, headerY + (dense ? 16.8 : 18.4));
 
   // QR Box top-right
   doc.setFillColor(255, 255, 255);
@@ -198,7 +196,10 @@ function drawAttendanceHeader(params: {
   doc.setLineWidth(0.28);
   doc.roundedRect(marginX, metaY, contentW, metaH, 1.4, 1.4, 'FD');
 
-  const formattedDate = sanitizePdfText(formatIndonesianDateLabel(date));
+  const cleanDate = date.trim();
+  const formattedDate = cleanDate
+    ? sanitizePdfText(formatIndonesianDateLabel(cleanDate))
+    : '';
   const semester = sanitizePdfText(settings.activeSemester || 'Semester Aktif');
   const teacher = sanitizePdfText(settings.teacherName || '-');
 
@@ -218,12 +219,21 @@ function drawAttendanceHeader(params: {
   doc.setFontSize(dense ? 8 : 8.5);
   doc.setTextColor(15, 23, 42);
   doc.text(fitSingleLine(doc, classNameLabel, contentW * 0.28), col1X, metaY + (dense ? 6.9 : 7.8));
-  doc.setFontSize(dense ? 7.4 : 7.9);
-  doc.text(
-    fitSingleLine(doc, `${formattedDate} (${date})`, contentW * 0.35),
-    col2X,
-    metaY + (dense ? 6.9 : 7.8)
-  );
+
+  if (cleanDate) {
+    doc.setFontSize(dense ? 7.4 : 7.9);
+    doc.text(
+      fitSingleLine(doc, `${formattedDate} (${cleanDate})`, contentW * 0.35),
+      col2X,
+      metaY + (dense ? 6.9 : 7.8)
+    );
+  } else {
+    doc.setDrawColor(100, 116, 139);
+    doc.setLineWidth(0.25);
+    const lineY = metaY + (dense ? 7.3 : 8.2);
+    doc.line(col2X, lineY, col3X - 6, lineY);
+  }
+
   doc.setFontSize(dense ? 7.2 : 7.6);
   doc.text(
     fitSingleLine(doc, semester, contentW * 0.28),
@@ -256,9 +266,19 @@ function drawAttendanceHeader(params: {
   doc.setTextColor(71, 85, 105);
   doc.text('MATERI:', col2X, metaRow2Y);
   const materiLabelW = doc.getTextWidth('MATERI: ');
-  doc.setDrawColor(148, 163, 184);
-  doc.setLineWidth(0.22);
-  doc.line(col2X + materiLabelW, metaRow2Y + 0.4, col3X - 4, metaRow2Y + 0.4);
+  if (materialTopic.trim()) {
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(15, 23, 42);
+    doc.text(
+      fitSingleLine(doc, materialTopic, col3X - (col2X + materiLabelW) - 4),
+      col2X + materiLabelW,
+      metaRow2Y
+    );
+  } else {
+    doc.setDrawColor(148, 163, 184);
+    doc.setLineWidth(0.22);
+    doc.line(col2X + materiLabelW, metaRow2Y + 0.4, col3X - 4, metaRow2Y + 0.4);
+  }
 
   doc.setFont('helvetica', 'bold');
   doc.setTextColor(71, 85, 105);
@@ -311,14 +331,28 @@ function drawAttendanceHeader(params: {
 export interface ExportManualAttendancePdfParams {
   settings: SchoolSettings;
   className: string;
-  date: string;
+  /** Leave empty ('') or undefined to print a blank write-in date line. */
+  date?: string;
   students: StudentRecord[];
+  /** Optional schedule label (e.g. "Senin · Jam ke-1–2 (07:00–08:20)"). */
+  scheduleLabel?: string;
+  /** Optional topic pre-filled into MATERI row. */
+  materialTopic?: string;
 }
 
 export async function exportManualAttendanceSheetPdf(
   params: ExportManualAttendancePdfParams
 ): Promise<string> {
-  const { settings, className, date, students } = params;
+  const {
+    settings,
+    className,
+    date = '',
+    students,
+    scheduleLabel = '',
+    materialTopic = '',
+  } = params;
+  const cleanDate = date.trim();
+
   const doc = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
@@ -376,16 +410,16 @@ export async function exportManualAttendanceSheetPdf(
     const dense = rowCount > 30;
     const ultraDense = rowCount > 38;
 
-    const shortHash = `${date.replace(/-/g, '')}-${group.rawClass
-      .replace(/[^a-zA-Z0-9]/g, '')
-      .slice(0, 8)
-      .toUpperCase()}`;
+    const classSlug = group.rawClass.replace(/[^a-zA-Z0-9]/g, '').slice(0, 8).toUpperCase();
+    const shortHash = cleanDate
+      ? `${cleanDate.replace(/-/g, '')}-${classSlug}`
+      : classSlug;
     const sheetCode = `ATT-${shortHash}`;
 
     let qrDataUrl: string | null = null;
     try {
       qrDataUrl = await QRCode.toDataURL(
-        JSON.stringify({ t: 'PJOK_ATT', c: group.rawClass, d: date }),
+        JSON.stringify({ t: 'PJOK_ATT', c: group.rawClass, d: cleanDate }),
         {
           margin: 1,
           width: 240,
@@ -406,7 +440,9 @@ export async function exportManualAttendanceSheetPdf(
       logoDataUrl,
       qrDataUrl,
       classNameLabel: group.label,
-      date,
+      date: cleanDate,
+      materialTopic,
+      scheduleLabel,
       studentCount: group.list.length,
       sheetCode,
       pageNumber: p + 1,
@@ -414,7 +450,6 @@ export async function exportManualAttendanceSheetPdf(
       dense,
     });
 
-    // Reserve exact vertical budget at bottom so summary + signature + footer fit on the SAME page!
     const sumH = dense ? 8.2 : 9.4;
     const sigGap = dense ? 3.2 : 4.4;
     const sigBlockH = ultraDense ? 19 : dense ? 21.5 : 25;
@@ -429,7 +464,6 @@ export async function exportManualAttendanceSheetPdf(
     const rawRowH = availableBodyH / rowCount;
     const targetRowH = Math.min(6.4, Math.max(3.15, rawRowH));
 
-    // Scale font, padding, and checkbox size smoothly to keep every class strictly on 1 page
     const bodyFontSize =
       targetRowH >= 5.2 ? 7.6 : targetRowH >= 4.4 ? 6.9 : targetRowH >= 3.8 ? 6.2 : 5.6;
     const nisFontSize =
@@ -523,10 +557,10 @@ export async function exportManualAttendanceSheetPdf(
           const bx = data.cell.x + (data.cell.width - boxSize) / 2;
           const by = data.cell.y + (data.cell.height - boxSize) / 2;
           const colColors: Record<number, [number, number, number]> = {
-            4: [5, 150, 105], // H emerald
-            5: [37, 99, 235], // I/D blue
-            6: [217, 119, 6], // S amber
-            7: [225, 29, 72], // A rose
+            4: [5, 150, 105],
+            5: [37, 99, 235],
+            6: [217, 119, 6],
+            7: [225, 29, 72],
           };
           const colLabels: Record<number, string> = {
             4: 'H',
@@ -540,7 +574,6 @@ export async function exportManualAttendanceSheetPdf(
           doc.setLineWidth(0.32);
           doc.roundedRect(bx, by, boxSize, boxSize, 0.55, 0.55, 'FD');
 
-          // Soft watermark guide letter
           const wmSize = Math.max(3.8, Math.min(5.2, boxSize * 1.15));
           doc.setFont('helvetica', 'bold');
           doc.setFontSize(wmSize);
@@ -555,7 +588,6 @@ export async function exportManualAttendanceSheetPdf(
       },
     });
 
-    // Summary & Signature block always anchored neatly on this same page
     const autoTableState = doc as unknown as {
       lastAutoTable?: { finalY?: number };
     };
@@ -623,7 +655,9 @@ export async function exportManualAttendanceSheetPdf(
     doc.setTextColor(51, 65, 85);
     doc.text('Mengetahui,', leftCenterX, sigY, { align: 'center' });
     doc.text(
-      `Tanggal: ${sanitizePdfText(formatIndonesianDateLabel(date))}`,
+      cleanDate
+        ? `Tanggal: ${sanitizePdfText(formatIndonesianDateLabel(cleanDate))}`
+        : 'Tanggal: _____________________',
       rightCenterX,
       sigY,
       { align: 'center' }
@@ -672,7 +706,8 @@ export async function exportManualAttendanceSheetPdf(
     );
   }
 
-  const fileName = `Absen_Manual_${safeClassFile}_${date}.pdf`;
+  const datePart = cleanDate || 'Tgl_Kosong';
+  const fileName = `Absen_Manual_${safeClassFile}_${datePart}.pdf`;
   doc.save(fileName);
   return fileName;
 }

@@ -1,12 +1,21 @@
 import type { ExamQuestion, ExamSettings } from '../types.ts';
 
 export const DEFAULT_EXAM_SETTINGS: ExamSettings = {
-  title: 'Latihan Soal Ujian PJOK SMPN 2 Ciamis',
+  title: 'Ujian PJOK SMPN 2 Ciamis',
   description:
-    'Latihan mandiri tanpa login untuk menguji pemahaman materi inti PJOK. Urutan soal dan pilihan jawaban diacak otomatis untuk setiap peserta.',
+    'Ujian PJOK resmi khusus akun siswa terdaftar (wajib login NISN). Urutan soal dan pilihan jawaban diacak otomatis untuk setiap siswa.',
   questionCount: 20,
   durationMinutes: 20,
   isPublished: true,
+  scheduledDate: '',
+  startTime: '',
+  endTime: '',
+  targetClasses: [],
+  syncToPengetahuan: true,
+  targetSemester: '',
+  targetMaterialCode: '',
+  allowRetake: false,
+  examVersion: 1,
 };
 
 export const DEFAULT_EXAM_QUESTIONS: ExamQuestion[] = [
@@ -853,6 +862,27 @@ export function normalizeExamSettings(
 ): ExamSettings {
   const rawCount = Number(raw?.questionCount);
   const rawDuration = Number(raw?.durationMinutes);
+  const rawDate =
+    typeof raw?.scheduledDate === 'string' ? raw.scheduledDate.trim() : '';
+  const scheduledDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : '';
+
+  const cleanTime = (val: unknown): string => {
+    const s = typeof val === 'string' ? val.trim() : '';
+    return /^([01]\d|2[0-3]):[0-5]\d$/.test(s) ? s : '';
+  };
+
+  const targetClasses = Array.isArray(raw?.targetClasses)
+    ? Array.from(
+        new Set(
+          raw.targetClasses
+            .map((c) => String(c ?? '').trim().slice(0, 32))
+            .filter(Boolean)
+        )
+      ).slice(0, 40)
+    : [];
+
+  const rawVersion = Number(raw?.examVersion);
+
   return {
     title:
       typeof raw?.title === 'string' && raw.title.trim()
@@ -874,6 +904,222 @@ export function normalizeExamSettings(
       typeof raw?.isPublished === 'boolean'
         ? raw.isPublished
         : DEFAULT_EXAM_SETTINGS.isPublished,
+    scheduledDate,
+    startTime: cleanTime(raw?.startTime),
+    endTime: cleanTime(raw?.endTime),
+    targetClasses,
+    syncToPengetahuan:
+      typeof raw?.syncToPengetahuan === 'boolean'
+        ? raw.syncToPengetahuan
+        : true,
+    targetSemester:
+      typeof raw?.targetSemester === 'string'
+        ? raw.targetSemester.trim().slice(0, 64)
+        : '',
+    targetMaterialCode:
+      typeof raw?.targetMaterialCode === 'string'
+        ? raw.targetMaterialCode.trim().slice(0, 64)
+        : '',
+    allowRetake:
+      typeof raw?.allowRetake === 'boolean' ? raw.allowRetake : false,
+    examVersion:
+      Number.isFinite(rawVersion) && rawVersion >= 1
+        ? Math.round(rawVersion)
+        : 1,
+  };
+}
+
+export type ExamAvailabilityStatus =
+  | 'hidden'
+  | 'wrong_class'
+  | 'upcoming'
+  | 'ended'
+  | 'open';
+
+export interface ExamAvailabilityResult {
+  status: ExamAvailabilityStatus;
+  badgeLabel: string;
+  message: string;
+  scheduleSummary: string;
+  msUntilStart?: number;
+  msUntilEnd?: number;
+}
+
+const ID_MONTHS = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'Mei',
+  'Jun',
+  'Jul',
+  'Agu',
+  'Sep',
+  'Okt',
+  'Nov',
+  'Des',
+] as const;
+
+export function formatShortDateId(dateStr: string): string {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return dateStr;
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const monthLabel = ID_MONTHS[(m || 1) - 1] ?? String(m);
+  return `${d} ${monthLabel} ${y}`;
+}
+
+export function formatExamScheduleSummary(settings: ExamSettings): string {
+  const parts: string[] = [];
+  if (settings.scheduledDate) {
+    parts.push(formatShortDateId(settings.scheduledDate));
+  }
+  if (settings.startTime && settings.endTime) {
+    parts.push(`${settings.startTime}–${settings.endTime}`);
+  } else if (settings.startTime) {
+    parts.push(`Mulai ${settings.startTime}`);
+  } else if (settings.endTime) {
+    parts.push(`S.d. ${settings.endTime}`);
+  }
+  if (settings.targetClasses && settings.targetClasses.length > 0) {
+    parts.push(`Kelas ${settings.targetClasses.join(', ')}`);
+  } else {
+    parts.push('Semua Kelas');
+  }
+  if (!settings.scheduledDate && !settings.startTime && !settings.endTime) {
+    parts.unshift('Bebas Jadwal');
+  }
+  return parts.join(' · ');
+}
+
+function getLocalDateIso(now: Date): string {
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function timeStringToMinutes(hhmm: string): number | null {
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(hhmm)) return null;
+  const [h, m] = hhmm.split(':').map(Number);
+  return h * 60 + m;
+}
+
+export function evaluateExamAvailability(
+  settings: ExamSettings,
+  studentClassName?: string,
+  now: Date = new Date()
+): ExamAvailabilityResult {
+  const scheduleSummary = formatExamScheduleSummary(settings);
+  if (!settings.isPublished) {
+    return {
+      status: 'hidden',
+      badgeLabel: 'Disembunyikan',
+      message:
+        'Ujian sedang disembunyikan sementara oleh Guru PJOK. Silakan cek kembali sesuai arahan guru.',
+      scheduleSummary,
+    };
+  }
+
+  const targetClasses = settings.targetClasses ?? [];
+  if (
+    targetClasses.length > 0 &&
+    studentClassName &&
+    !targetClasses.some(
+      (c) => c.trim().toLowerCase() === studentClassName.trim().toLowerCase()
+    )
+  ) {
+    return {
+      status: 'wrong_class',
+      badgeLabel: 'Bukan Target Kelas',
+      message: `Ujian ini ditargetkan khusus untuk Kelas ${targetClasses.join(', ')}. Kelas Anda (${studentClassName}) belum dijadwalkan untuk sesi ini.`,
+      scheduleSummary,
+    };
+  }
+
+  const todayIso = getLocalDateIso(now);
+  const nowMinutes = now.getHours() * 60 + now.getMinutes();
+  const startMin = settings.startTime
+    ? timeStringToMinutes(settings.startTime)
+    : null;
+  const endMin = settings.endTime ? timeStringToMinutes(settings.endTime) : null;
+
+  if (settings.scheduledDate) {
+    const [sy, sm, sd] = settings.scheduledDate.split('-').map(Number);
+    if (todayIso < settings.scheduledDate) {
+      const startDt = new Date(
+        sy,
+        (sm || 1) - 1,
+        sd || 1,
+        startMin !== null ? Math.floor(startMin / 60) : 0,
+        startMin !== null ? startMin % 60 : 0,
+        0
+      );
+      return {
+        status: 'upcoming',
+        badgeLabel: 'Belum Dimulai',
+        message: `Ujian akan dibuka pada ${formatShortDateId(settings.scheduledDate)}${settings.startTime ? ` pukul ${settings.startTime}` : ''}${settings.endTime ? ` s.d. ${settings.endTime}` : ''}.`,
+        scheduleSummary,
+        msUntilStart: Math.max(0, startDt.getTime() - now.getTime()),
+      };
+    }
+
+    if (todayIso > settings.scheduledDate) {
+      return {
+        status: 'ended',
+        badgeLabel: 'Waktu Berakhir',
+        message: `Jadwal ujian (${formatShortDateId(settings.scheduledDate)}${settings.endTime ? ` pukul ${settings.endTime}` : ''}) telah berakhir.`,
+        scheduleSummary,
+      };
+    }
+  }
+
+  if (startMin !== null && nowMinutes < startMin) {
+    const startDt = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate(),
+      Math.floor(startMin / 60),
+      startMin % 60,
+      0
+    );
+    return {
+      status: 'upcoming',
+      badgeLabel: 'Belum Jam Ujian',
+      message: `Ujian akan dibuka hari ini pukul ${settings.startTime}${settings.endTime ? ` s.d. ${settings.endTime}` : ''}.`,
+      scheduleSummary,
+      msUntilStart: Math.max(0, startDt.getTime() - now.getTime()),
+    };
+  }
+
+  if (endMin !== null && nowMinutes >= endMin) {
+    return {
+      status: 'ended',
+      badgeLabel: 'Waktu Berakhir',
+      message: `Batas jam pengerjaan ujian (${settings.endTime}) telah berakhir. Hubungi Guru PJOK bila perlu penjadwalan ulang.`,
+      scheduleSummary,
+    };
+  }
+
+  const msUntilEnd =
+    endMin !== null
+      ? Math.max(
+          0,
+          new Date(
+            now.getFullYear(),
+            now.getMonth(),
+            now.getDate(),
+            Math.floor(endMin / 60),
+            endMin % 60,
+            0
+          ).getTime() - now.getTime()
+        )
+      : undefined;
+
+  return {
+    status: 'open',
+    badgeLabel: 'Ujian Dibuka',
+    message: 'Ujian aktif dan siap dikerjakan sesuai jadwal kelas Anda.',
+    scheduleSummary,
+    msUntilEnd,
   };
 }
 

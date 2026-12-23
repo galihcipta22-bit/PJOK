@@ -2,6 +2,7 @@ import {
   Activity,
   Award,
   BookOpen,
+  ClipboardCheck,
   Compass,
   CreditCard,
   Download,
@@ -26,14 +27,17 @@ import {
   getPublicLmsFromCloud,
   getStudentLmsProgressFromCloudByNis,
   saveStudentLmsProgressToCloud,
+  subscribePublicExamFromCloud,
   subscribePublicLmsFromCloud,
   subscribeStudentLmsProgressFromCloudByNis,
   updateStudentPresenceInCloud,
 } from '../lib/cloudStore.ts';
 import type {
+  ExamAttemptRecord,
   ExamQuestion,
   LmsModule,
   LmsModuleProgress,
+  PublicExamPayload,
   StudentOnlineActivity,
   StudentPortalPayload,
 } from '../types.ts';
@@ -48,7 +52,9 @@ import {
 } from '../utils/athleteAnalytics.ts';
 import {
   DEFAULT_EXAM_QUESTIONS,
+  DEFAULT_EXAM_SETTINGS,
   normalizeExamQuestionList,
+  normalizeExamSettings,
 } from '../utils/examBank.ts';
 import {
   getTkjClassification,
@@ -70,6 +76,7 @@ import {
 } from '../utils/lmsDefaults.ts';
 import { detectClientDeviceType } from '../utils/presence.ts';
 import { resolveCloudMediaUrl } from './CloudImage.tsx';
+import { ExamPracticeView } from './ExamPracticeView.tsx';
 import { FutAthleteCard } from './FutAthleteCard.tsx';
 import { FutsalRegistrationView } from './FutsalRegistrationView.tsx';
 import { StudentLmsWorkspace } from './StudentLmsWorkspace.tsx';
@@ -79,6 +86,8 @@ interface StudentPortalProps {
   payload: StudentPortalPayload;
   onRefresh: () => Promise<void>;
   onLockChange?: (locked: boolean) => void;
+  initialTab?: 'rapor' | 'exam';
+  onInitialTabConsumed?: () => void;
 }
 
 export function StudentPortal({
@@ -86,6 +95,8 @@ export function StudentPortal({
   payload,
   onRefresh,
   onLockChange,
+  initialTab,
+  onInitialTabConsumed,
 }: StudentPortalProps) {
   const {
     student,
@@ -95,9 +106,9 @@ export function StudentPortal({
     availableSemesters,
   } = payload;
 
-  const [activePortalTab, setActivePortalTab] = useState<'rapor' | 'lms' | 'futsal'>(
-    'rapor'
-  );
+  const [activePortalTab, setActivePortalTab] = useState<
+    'rapor' | 'lms' | 'exam' | 'futsal'
+  >(() => (initialTab === 'exam' ? 'exam' : 'rapor'));
   const [selectedSemester, setSelectedSemester] = useState<string>(
     settings.activeSemester
   );
@@ -127,6 +138,15 @@ export function StudentPortal({
         ? normalizeExamQuestionList(payload.lmsQuestions)
         : null
   );
+  const [studentExamPayload, setStudentExamPayload] =
+    useState<PublicExamPayload>({
+      settings: DEFAULT_EXAM_SETTINGS,
+      questions: [],
+      questionBankCount: 0,
+    });
+  const [studentExamLoading, setStudentExamLoading] = useState<boolean>(true);
+  const [studentExamAttempt, setStudentExamAttempt] =
+    useState<ExamAttemptRecord | null>(null);
 
   useEffect(() => {
     try {
@@ -181,16 +201,73 @@ export function StudentPortal({
       }
     });
     void getPublicExamFromCloud().then((exam) => {
-      if (mounted && exam?.questions) {
-        setCloudExamBank(normalizeExamQuestionList(exam.questions));
+      if (!mounted) return;
+      if (exam) {
+        const normalizedQuestions = normalizeExamQuestionList(exam.questions);
+        if (normalizedQuestions.length > 0) {
+          setCloudExamBank(normalizedQuestions);
+        }
+        setStudentExamPayload({
+          settings: normalizeExamSettings(exam.settings),
+          questions: normalizedQuestions,
+          questionBankCount: normalizedQuestions.length,
+        });
       }
+      setStudentExamLoading(false);
     });
+    const unsubExam = subscribePublicExamFromCloud((exam) => {
+      if (!mounted) return;
+      const normalizedQuestions = normalizeExamQuestionList(exam.questions);
+      if (normalizedQuestions.length > 0) {
+        setCloudExamBank(normalizedQuestions);
+      }
+      setStudentExamPayload({
+        settings: normalizeExamSettings(exam.settings),
+        questions: normalizedQuestions,
+        questionBankCount: normalizedQuestions.length,
+      });
+      setStudentExamLoading(false);
+    });
+    if (!token.startsWith('cloud-student:')) {
+      void fetch('/api/student/exam', {
+        headers: { Authorization: `Bearer ${token}` },
+      })
+        .then(async (res) => {
+          if (!res.ok || !mounted) return;
+          const data = (await res.json()) as {
+            settings?: PublicExamPayload['settings'];
+            questions?: ExamQuestion[];
+            attempt?: ExamAttemptRecord | null;
+          };
+          if (data.settings) {
+            setStudentExamPayload((prev) => ({
+              settings: normalizeExamSettings(data.settings),
+              questions:
+                Array.isArray(data.questions) && data.questions.length > 0
+                  ? normalizeExamQuestionList(data.questions)
+                  : prev.questions,
+              questionBankCount:
+                Array.isArray(data.questions) && data.questions.length > 0
+                  ? data.questions.length
+                  : prev.questionBankCount,
+            }));
+          }
+          if (data.attempt) {
+            setStudentExamAttempt(data.attempt);
+          }
+          setStudentExamLoading(false);
+        })
+        .catch(() => {
+          // ignore transient backend error
+        });
+    }
     return () => {
       mounted = false;
       unsubDirectLms();
       unsubLms();
+      unsubExam();
     };
-  }, [student.nis]);
+  }, [student.nis, token]);
 
   const effectiveLmsModules = useMemo(
     () =>
@@ -325,6 +402,18 @@ export function StudentPortal({
   }, [token, cloudLmsStudentMenuEnabled, settings.lmsMenuEnabled]);
 
   const isFutsalMenuVisible = settings.futsalMenuEnabled !== false;
+  const isExamMenuVisible = studentExamPayload.settings.isPublished !== false;
+
+  useEffect(() => {
+    if (initialTab === 'exam') {
+      if (!studentExamLoading) {
+        if (isExamMenuVisible) {
+          setActivePortalTab('exam');
+        }
+        onInitialTabConsumed?.();
+      }
+    }
+  }, [initialTab, studentExamLoading, isExamMenuVisible, onInitialTabConsumed]);
 
   useEffect(() => {
     if (!isLmsMenuVisible && activePortalTab === 'lms') {
@@ -332,6 +421,13 @@ export function StudentPortal({
       onLockChange?.(false);
     }
   }, [isLmsMenuVisible, activePortalTab, onLockChange]);
+
+  useEffect(() => {
+    if (!studentExamLoading && !isExamMenuVisible && activePortalTab === 'exam') {
+      setActivePortalTab('rapor');
+      onLockChange?.(false);
+    }
+  }, [studentExamLoading, isExamMenuVisible, activePortalTab, onLockChange]);
 
   useEffect(() => {
     if (!isFutsalMenuVisible && activePortalTab === 'futsal') {
@@ -985,6 +1081,20 @@ export function StudentPortal({
               </span>
             </button>
           )}
+          {isExamMenuVisible && (
+            <button
+              type="button"
+              onClick={() => setActivePortalTab('exam')}
+              className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition-colors ${
+                activePortalTab === 'exam'
+                  ? 'bg-slate-900 text-white'
+                  : 'text-slate-700 hover:bg-emerald-50 hover:text-emerald-800'
+              }`}
+            >
+              <ClipboardCheck className="h-4 w-4 text-emerald-500" />
+              <span>Ujian PJOK</span>
+            </button>
+          )}
           {isFutsalMenuVisible && (
             <button
               type="button"
@@ -1024,6 +1134,28 @@ export function StudentPortal({
             initialCategory={student.gender === 'P' ? 'Putri' : 'Putra'}
             backLabel="Kembali ke Rapor Nilai"
             onBackToDashboard={() => setActivePortalTab('rapor')}
+          />
+        </div>
+      ) : activePortalTab === 'exam' && isExamMenuVisible ? (
+        <div className="mt-4">
+          <ExamPracticeView
+            examData={studentExamPayload}
+            loading={studentExamLoading}
+            schoolName={settings.schoolName}
+            teacherName={settings.teacherName}
+            activeSemester={settings.activeSemester}
+            student={student}
+            studentToken={token}
+            initialAttempt={studentExamAttempt}
+            backLabel="Kembali ke Rapor Nilai"
+            onBackToDashboard={() => {
+              onLockChange?.(false);
+              setActivePortalTab('rapor');
+            }}
+            onExamLockChange={onLockChange}
+            onExamScoreSynced={() => {
+              void onRefresh();
+            }}
           />
         </div>
       ) : activePortalTab === 'lms' && isLmsMenuVisible ? (

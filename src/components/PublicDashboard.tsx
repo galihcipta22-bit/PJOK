@@ -56,6 +56,7 @@ interface PublicDashboardProps {
     durationMinutes: number;
     totalBank: number;
     isPublished: boolean;
+    scheduleSummary?: string;
   };
 }
 
@@ -190,7 +191,7 @@ export function PublicDashboard({
                 className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 whitespace-nowrap shrink-0"
               >
                 <ClipboardList className="h-4 w-4 text-emerald-400" />
-                <span>Latihan Soal Ujian</span>
+                <span>Ujian Siswa (Login)</span>
               </button>
             )}
             {isFutsalMenuVisible && (
@@ -257,7 +258,7 @@ export function PublicDashboard({
         </div>
       </section>
 
-      {/* Menu Latihan Soal Ujian Publik (Tanpa Login) */}
+      {/* Menu Ujian PJOK (Wajib Login Akun Siswa) */}
       {showExamMenu && (
         <section
           id="latihan-soal"
@@ -266,13 +267,14 @@ export function PublicDashboard({
           <div className="max-w-2xl">
             <div className="flex items-center gap-2 text-xs font-semibold text-emerald-700">
               <ShieldCheck className="h-4 w-4" />
-              <span>Akses Terbuka Tanpa Login · Soal & Jawaban Diacak Otomatis</span>
+              <span>Khusus Akun Siswa (Wajib Login NISN) · Nilai Masuk ke Pengetahuan</span>
             </div>
             <h2 className="mt-1.5 font-display text-xl font-bold text-slate-900">
-              {examSummary?.title || 'Latihan Soal Ujian PJOK SMPN 2 Ciamis'}
+              {examSummary?.title || 'Ujian PJOK SMPN 2 Ciamis'}
             </h2>
             <p className="mt-1 text-xs leading-relaxed text-slate-600">
-              Semua pengunjung dan siswa dapat langsung berlatih mengerjakan{' '}
+              Soal ujian tidak dibuka untuk publik. Siswa wajib masuk menggunakan{' '}
+              <strong>NISN</strong> untuk mengerjakan{' '}
               <strong className="font-mono text-slate-900 tabular-nums">
                 {examSummary
                   ? Math.min(
@@ -285,10 +287,10 @@ export function PublicDashboard({
               dalam waktu{' '}
               <strong className="font-mono text-slate-900 tabular-nums">
                 {examSummary?.durationMinutes ?? 20} menit
-              </strong>{' '}
-              (dari {examSummary?.totalBank ?? 30} soal di bank soal guru).
-              Dilengkapi proteksi anti copy-paste & anti screen-capture, serta
-              perolehan skor muncul di akhir ujian.
+              </strong>
+              {examSummary?.scheduleSummary
+                ? ` · Jadwal: ${examSummary.scheduleSummary}.`
+                : '.'}
             </p>
           </div>
 
@@ -312,7 +314,7 @@ export function PublicDashboard({
               className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 whitespace-nowrap"
             >
               <ClipboardList className="h-4 w-4" />
-              <span>Mulai Latihan Soal</span>
+              <span>Login &amp; Buka Ujian</span>
               <ArrowUpRight className="h-4 w-4" />
             </button>
           </div>

@@ -362,11 +362,62 @@ export interface ExamSettings {
   questionCount: number;
   durationMinutes: number;
   isPublished: boolean;
+  /** Optional schedule fields (local school time, YYYY-MM-DD & HH:mm) */
+  scheduledDate?: string;
+  startTime?: string;
+  endTime?: string;
+  /** Empty or undefined means all classes can access the exam */
+  targetClasses?: string[];
+  /** Sync exam score automatically into Nilai Pengetahuan */
+  syncToPengetahuan?: boolean;
+  /** Target semester for synced Nilai Pengetahuan (empty = activeSemester) */
+  targetSemester?: string;
+  /** Target material code for synced Nilai Pengetahuan (empty = all active materials in semester) */
+  targetMaterialCode?: string;
+  /** Allow students to retake independently after submitting (default false; admin can always restart) */
+  allowRetake?: boolean;
+  /** Incremented by admin when resetting/clearing exam session */
+  examVersion?: number;
+}
+
+export type ExamAttemptStatus = 'in_progress' | 'submitted';
+
+export interface ExamQuestionStat {
+  questionId: string;
+  correct: boolean;
+  selectedOriginalIndex: number | null;
+}
+
+export interface ExamAttemptRecord {
+  reportId: string;
+  studentId: string;
+  className: string;
+  status: ExamAttemptStatus;
+  startedAt: string;
+  updatedAt: string;
+  submittedAt?: string;
+  submitReason?: 'manual' | 'timeout';
+  answeredCount: number;
+  totalQuestions: number;
+  correctCount: number;
+  wrongCount: number;
+  unansweredCount: number;
+  score: number;
+  elapsedSeconds: number;
+  shieldCount: number;
+  examTitle?: string;
+  examVersion?: number;
+  syncedToPengetahuan?: boolean;
+  syncedAt?: string;
+  syncedSemester?: string;
+  syncedMaterialCode?: string;
+  questionStats?: ExamQuestionStat[];
 }
 
 export interface PublicExamPayload {
   settings: ExamSettings;
   questions: ExamQuestion[];
+  questionBankCount?: number;
   updatedAt?: string;
 }
 
@@ -630,6 +681,7 @@ export interface AdminDashboardPayload {
   defaultSnapshotInfo?: DefaultSnapshotInfo;
   examSettings?: ExamSettings;
   examQuestions?: ExamQuestion[];
+  examAttempts?: ExamAttemptRecord[];
   lmsModules?: LmsModule[];
   studentLmsProgress?: Record<string, Record<string, LmsModuleProgress>>;
   attendanceUpdatedAtByStudent?: Record<string, string>;

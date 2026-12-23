@@ -2,6 +2,7 @@ import { signInWithPopup, signOut } from 'firebase/auth';
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -22,7 +23,9 @@ import type {
   AdminStudentSummary,
   AttendanceRecord,
   DeviceCategory,
+  ExamAttemptRecord,
   ExamQuestion,
+  ExamQuestionStat,
   ExamSettings,
   FutsalGenderCategory,
   FutsalRegistrationRecord,
@@ -6751,3 +6754,332 @@ export async function syncAdminCloudBidirectional(
     forcePushAfterMerge: true,
   });
 }
+
+// ============================================================
+// Real-Time Exam Attempt Shards (10-shard zero-PII architecture)
+// ============================================================
+
+export async function getExamAttemptReportId(nis: string): Promise<string> {
+  const cleanNis = nis.trim();
+  return sha256Hex(`smpn2pjok_${cleanNis}`);
+}
+
+function sanitizeExamAttemptForCloud(
+  attempt: ExamAttemptRecord
+): ExamAttemptRecord {
+  const clampInt = (n: unknown, min = 0, max = 100000): number => {
+    const v = Number(n);
+    if (!Number.isFinite(v)) return min;
+    return Math.max(min, Math.min(max, Math.round(v)));
+  };
+
+  const cleanStats: ExamQuestionStat[] | undefined = Array.isArray(
+    attempt.questionStats
+  )
+    ? attempt.questionStats.slice(0, 200).map((s) => ({
+        questionId: String(s?.questionId ?? '').slice(0, 64),
+        correct: Boolean(s?.correct),
+        selectedOriginalIndex:
+          typeof s?.selectedOriginalIndex === 'number' &&
+          s.selectedOriginalIndex >= 0 &&
+          s.selectedOriginalIndex <= 3
+            ? Math.round(s.selectedOriginalIndex)
+            : null,
+      }))
+    : undefined;
+
+  const cleaned: ExamAttemptRecord = {
+    reportId: sanitizeFirestoreId(attempt.reportId, 'att'),
+    studentId: sanitizeFirestoreId(attempt.studentId, 'stu'),
+    className: String(attempt.className ?? '').trim().slice(0, 32),
+    status: attempt.status === 'submitted' ? 'submitted' : 'in_progress',
+    startedAt: String(attempt.startedAt || new Date().toISOString()).slice(0, 64),
+    updatedAt: String(attempt.updatedAt || new Date().toISOString()).slice(0, 64),
+    answeredCount: clampInt(attempt.answeredCount, 0, 500),
+    totalQuestions: clampInt(attempt.totalQuestions, 0, 500),
+    correctCount: clampInt(attempt.correctCount, 0, 500),
+    wrongCount: clampInt(attempt.wrongCount, 0, 500),
+    unansweredCount: clampInt(attempt.unansweredCount, 0, 500),
+    score: clampInt(attempt.score, 0, 100),
+    elapsedSeconds: clampInt(attempt.elapsedSeconds, 0, 86400),
+    shieldCount: clampInt(attempt.shieldCount, 0, 500),
+    ...(attempt.submittedAt
+      ? { submittedAt: String(attempt.submittedAt).slice(0, 64) }
+      : {}),
+    ...(attempt.submitReason === 'manual' || attempt.submitReason === 'timeout'
+      ? { submitReason: attempt.submitReason }
+      : {}),
+    ...(attempt.examTitle
+      ? { examTitle: String(attempt.examTitle).slice(0, 140) }
+      : {}),
+    ...(typeof attempt.examVersion === 'number'
+      ? { examVersion: clampInt(attempt.examVersion, 1, 100000) }
+      : {}),
+    ...(typeof attempt.syncedToPengetahuan === 'boolean'
+      ? { syncedToPengetahuan: attempt.syncedToPengetahuan }
+      : {}),
+    ...(attempt.syncedAt ? { syncedAt: String(attempt.syncedAt).slice(0, 64) } : {}),
+    ...(attempt.syncedSemester
+      ? { syncedSemester: String(attempt.syncedSemester).slice(0, 64) }
+      : {}),
+    ...(attempt.syncedMaterialCode
+      ? { syncedMaterialCode: String(attempt.syncedMaterialCode).slice(0, 64) }
+      : {}),
+    ...(cleanStats && cleanStats.length > 0 ? { questionStats: cleanStats } : {}),
+  };
+
+  return sanitizeForFirestore(
+    stripUndefined(cleaned as unknown as Record<string, unknown>)
+  ) as unknown as ExamAttemptRecord;
+}
+
+export async function upsertStudentExamAttemptToCloud(
+  nis: string,
+  attempt: ExamAttemptRecord
+): Promise<{ synced: boolean; attempt: ExamAttemptRecord; reason?: string }> {
+  const cleanNis = nis.trim();
+  if (!cleanNis) {
+    return { synced: false, attempt, reason: 'invalid_nis' };
+  }
+  try {
+    const reportId = await getExamAttemptReportId(cleanNis);
+    const shardId = getLmsShardIdFromReportId(reportId);
+    const shardRef = doc(db, 'exam_attempt_shards', shardId);
+    const cleanAttempt = sanitizeExamAttemptForCloud({ ...attempt, reportId });
+
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(shardRef);
+      if (!snap.exists()) {
+        tx.set(shardRef, {
+          id: shardId,
+          entries: { [reportId]: cleanAttempt },
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        tx.update(shardRef, {
+          [`entries.${reportId}`]: cleanAttempt,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    });
+
+    return { synced: true, attempt: cleanAttempt };
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    console.warn('Cloud exam attempt write warning:', reason);
+    return { synced: false, attempt, reason };
+  }
+}
+
+export async function getStudentExamAttemptFromCloudByNis(
+  nis: string
+): Promise<ExamAttemptRecord | null> {
+  const cleanNis = nis.trim();
+  if (!cleanNis) return null;
+  try {
+    const reportId = await getExamAttemptReportId(cleanNis);
+    const shardId = getLmsShardIdFromReportId(reportId);
+    const snap = await getDoc(doc(db, 'exam_attempt_shards', shardId));
+    if (!snap.exists()) return null;
+    const entries = snap.data().entries as
+      | Record<string, ExamAttemptRecord>
+      | undefined;
+    return entries?.[reportId] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function subscribeStudentExamAttemptFromCloudByNis(
+  nis: string,
+  onUpdate: (attempt: ExamAttemptRecord | null) => void
+): Unsubscribe {
+  let active = true;
+  let unsubShard: Unsubscribe | null = null;
+  const cleanNis = nis.trim();
+  if (!cleanNis) return () => {};
+
+  void getExamAttemptReportId(cleanNis).then((reportId) => {
+    if (!active) return;
+    const shardId = getLmsShardIdFromReportId(reportId);
+    unsubShard = onSnapshot(
+      doc(db, 'exam_attempt_shards', shardId),
+      (snap) => {
+        if (!active) return;
+        if (!snap.exists()) {
+          onUpdate(null);
+          return;
+        }
+        const entries = snap.data().entries as
+          | Record<string, ExamAttemptRecord>
+          | undefined;
+        onUpdate(entries?.[reportId] ?? null);
+      },
+      (err) => {
+        console.warn('Student exam attempt subscription warning:', err.message);
+      }
+    );
+  });
+
+  return () => {
+    active = false;
+    if (unsubShard) unsubShard();
+  };
+}
+
+export async function fetchExamAttemptShardsFromCloud(): Promise<
+  Record<string, ExamAttemptRecord>
+> {
+  const merged: Record<string, ExamAttemptRecord> = {};
+  const shardIds = Array.from({ length: 10 }, (_, idx) => `shard_${idx}`);
+  const snaps = await Promise.all(
+    shardIds.map((id) =>
+      getDoc(doc(db, 'exam_attempt_shards', id)).catch(() => null)
+    )
+  );
+  for (const snap of snaps) {
+    if (!snap || !snap.exists()) continue;
+    const entries = snap.data().entries as
+      | Record<string, ExamAttemptRecord>
+      | undefined;
+    if (!entries) continue;
+    for (const [rId, rec] of Object.entries(entries)) {
+      if (rec && typeof rec === 'object' && rec.studentId) {
+        merged[rId] = rec;
+      }
+    }
+  }
+  return merged;
+}
+
+export function subscribeExamAttemptShardsFromCloud(
+  onUpdate: (attemptsByReportId: Record<string, ExamAttemptRecord>) => void
+): Unsubscribe {
+  const shardStates: Record<string, Record<string, ExamAttemptRecord>> = {};
+  const emitMerged = () => {
+    const merged: Record<string, ExamAttemptRecord> = {};
+    for (const shardEntries of Object.values(shardStates)) {
+      for (const [rId, rec] of Object.entries(shardEntries)) {
+        if (rec && typeof rec === 'object' && rec.studentId) {
+          merged[rId] = rec;
+        }
+      }
+    }
+    onUpdate(merged);
+  };
+
+  const unsubs: Unsubscribe[] = [];
+  for (let i = 0; i < 10; i++) {
+    const shardId = `shard_${i}`;
+    const unsub = onSnapshot(
+      doc(db, 'exam_attempt_shards', shardId),
+      (snap) => {
+        if (!snap.exists()) {
+          shardStates[shardId] = {};
+        } else {
+          const entries = snap.data().entries as
+            | Record<string, ExamAttemptRecord>
+            | undefined;
+          shardStates[shardId] = entries ? { ...entries } : {};
+        }
+        emitMerged();
+      },
+      (err) => {
+        console.warn(`Exam attempt shard ${shardId} warning:`, err.message);
+      }
+    );
+    unsubs.push(unsub);
+  }
+
+  return () => {
+    unsubs.forEach((u) => u());
+  };
+}
+
+export async function deleteStudentExamAttemptFromCloud(
+  reportId: string
+): Promise<{ ok: boolean; error?: string }> {
+  if (!isFirebaseAdminReady()) {
+    return { ok: false, error: 'Google Admin belum terhubung ke Cloud Firestore.' };
+  }
+  try {
+    const shardId = getLmsShardIdFromReportId(reportId);
+    const shardRef = doc(db, 'exam_attempt_shards', shardId);
+    const snap = await getDoc(shardRef);
+    if (!snap.exists()) return { ok: true };
+    await updateDoc(shardRef, {
+      [`entries.${reportId}`]: deleteField(),
+      updatedAt: serverTimestamp(),
+    });
+    return { ok: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { ok: false, error: msg };
+  }
+}
+
+export async function deleteAllExamAttemptsFromCloud(): Promise<{
+  ok: boolean;
+  error?: string;
+}> {
+  if (!isFirebaseAdminReady()) {
+    return { ok: false, error: 'Google Admin belum terhubung ke Cloud Firestore.' };
+  }
+  try {
+    const shardIds = Array.from({ length: 10 }, (_, idx) => `shard_${idx}`);
+    await Promise.all(
+      shardIds.map(async (shardId) => {
+        const shardRef = doc(db, 'exam_attempt_shards', shardId);
+        const snap = await getDoc(shardRef).catch(() => null);
+        if (!snap || !snap.exists()) return;
+        await updateDoc(shardRef, {
+          entries: {},
+          updatedAt: serverTimestamp(),
+        });
+      })
+    );
+    return { ok: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { ok: false, error: msg };
+  }
+}
+
+export async function markExamAttemptSyncedInCloud(
+  reportId: string,
+  meta: {
+    syncedSemester: string;
+    syncedMaterialCode: string;
+    syncedAt?: string;
+  }
+): Promise<boolean> {
+  if (!isFirebaseAdminReady()) return false;
+  try {
+    const shardId = getLmsShardIdFromReportId(reportId);
+    const shardRef = doc(db, 'exam_attempt_shards', shardId);
+    const snap = await getDoc(shardRef);
+    if (!snap.exists()) return false;
+    const entries = snap.data().entries as
+      | Record<string, ExamAttemptRecord>
+      | undefined;
+    const current = entries?.[reportId];
+    if (!current) return false;
+    const updated = sanitizeExamAttemptForCloud({
+      ...current,
+      syncedToPengetahuan: true,
+      syncedAt: meta.syncedAt || new Date().toISOString(),
+      syncedSemester: meta.syncedSemester,
+      syncedMaterialCode: meta.syncedMaterialCode,
+      updatedAt: new Date().toISOString(),
+    });
+    await updateDoc(shardRef, {
+      [`entries.${reportId}`]: updated,
+      updatedAt: serverTimestamp(),
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+

@@ -1160,5 +1160,46 @@ service cloud.firestore {
         ]);
       allow delete: if isValidId(planId) && isAdmin();
     }
+
+    function isValidExamAttemptShardDoc(data) {
+      return data.keys().hasAll(['id', 'entries', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'entries', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidLmsShardId(data.id) &&
+        data.entries is map &&
+        data.entries.size() <= 120 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // Collection 25: /exam_attempt_shards/{shardId} (Non-PII 10-shard real-time exam progress & results; students write own single entry, admin controls restart/delete/list)
+    match /exam_attempt_shards/{shardId} {
+      allow get: if isValidId(shardId) && isValidLmsShardId(shardId);
+      allow list: if isAdmin() && resource.data.id in [
+        'shard_0', 'shard_1', 'shard_2', 'shard_3', 'shard_4',
+        'shard_5', 'shard_6', 'shard_7', 'shard_8', 'shard_9'
+      ];
+      allow create: if isValidId(shardId) &&
+        isValidLmsShardId(shardId) &&
+        isValidExamAttemptShardDoc(incoming()) &&
+        incoming().id == shardId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(shardId) &&
+        isValidLmsShardId(shardId) &&
+        isValidExamAttemptShardDoc(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['entries', 'updatedAt']) &&
+        (
+          isAdmin() ||
+          (
+            incoming().entries.diff(existing().entries).affectedKeys().size() <= 1 &&
+            incoming().entries.size() >= existing().entries.size()
+          )
+        );
+      allow delete: if isValidId(shardId) && isAdmin();
+    }
   }
 }

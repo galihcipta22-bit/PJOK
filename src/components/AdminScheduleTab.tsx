@@ -14,6 +14,7 @@ import {
   NotebookPen,
   Pencil,
   Plus,
+  Printer,
   RefreshCw,
   Search,
   Trash2,
@@ -42,13 +43,17 @@ import type {
 import {
   DEFAULT_CLASSES,
   resolveActiveMaterialsForSemester,
+  resolveEffectiveKkm,
+  resolveMaterialKktp,
 } from '../utils/athleteAnalytics.ts';
+import { exportManualAttendanceSheetPdf } from '../utils/attendanceSheetPdf.ts';
 import {
   downloadPjokScheduleTemplate,
   exportPjokScheduleToFile,
   parsePjokScheduleSpreadsheetFile,
   type ParsedPjokScheduleImportResult,
 } from '../utils/excelHelper.ts';
+import { exportManualGradeSheetPdf } from '../utils/manualGradeSheetPdf.ts';
 import { exportPjokAgendaToPdf } from '../utils/pdfExport.ts';
 import {
   PJOK_SCHEDULE_DAYS,
@@ -72,6 +77,8 @@ interface AdminScheduleTabProps {
   availableClasses: string[];
   availableMaterials: MaterialDefinition[];
   semesterMaterials?: Record<string, MaterialCode[]>;
+  semesterKkm?: Record<string, number>;
+  classKkm?: Record<string, number>;
   availableSemesters: string[];
   scheduleMenuEnabled: boolean;
   savingSchedule: boolean;
@@ -165,6 +172,8 @@ export function AdminScheduleTab({
   availableClasses,
   availableMaterials,
   semesterMaterials,
+  semesterKkm,
+  classKkm,
   availableSemesters,
   scheduleMenuEnabled,
   savingSchedule,
@@ -210,6 +219,19 @@ export function AdminScheduleTab({
   const [importMode, setImportMode] = useState<'merge' | 'replace'>('merge');
   const [importError, setImportError] = useState<string | null>(null);
   const [parsingImport, setParsingImport] = useState(false);
+
+  // Schedule PDF print controls (blank date vs auto-filled date)
+  const [pdfDateMode, setPdfDateMode] = useState<'blank' | 'auto'>('blank');
+  const [pdfCustomDate, setPdfCustomDate] = useState<string>(() =>
+    getTodayLocalIso()
+  );
+  const [exportingSchedulePdfKey, setExportingSchedulePdfKey] = useState<
+    string | null
+  >(null);
+  const [schedulePdfFeedback, setSchedulePdfFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
 
   // Agenda Pembelajaran state
   const todayIso = useMemo(() => getTodayLocalIso(), []);
@@ -776,6 +798,106 @@ export function AdminScheduleTab({
     }
   }
 
+  function resolvePdfDateForSchedule(item: PjokScheduleEntry): string {
+    if (pdfDateMode === 'blank') return '';
+    return pdfCustomDate.trim() || resolveRecentDateForDay(item.day);
+  }
+
+  async function handlePrintScheduleAttendancePdf(item: PjokScheduleEntry) {
+    const classStudents = students.filter((s) => s.className === item.className);
+    if (classStudents.length === 0) {
+      setSchedulePdfFeedback({
+        type: 'error',
+        text: `Belum ada data siswa pada Kelas ${item.className} untuk dicetak.`,
+      });
+      return;
+    }
+    const key = `att-${item.id}`;
+    setExportingSchedulePdfKey(key);
+    setSchedulePdfFeedback(null);
+    try {
+      const targetDate = resolvePdfDateForSchedule(item);
+      const scheduleLabel = `${item.day} | ${item.periodLabel} (${item.startTime}-${item.endTime} WIB)`;
+      const fileName = await exportManualAttendanceSheetPdf({
+        settings,
+        className: item.className,
+        date: targetDate,
+        students: classStudents,
+        scheduleLabel,
+        materialTopic: item.materialTopic || '',
+      });
+      setSchedulePdfFeedback({
+        type: 'success',
+        text: `PDF Absen Kelas ${item.className} berhasil diunduh (${fileName}).`,
+      });
+    } catch {
+      setSchedulePdfFeedback({
+        type: 'error',
+        text: `Gagal mencetak PDF absen untuk Kelas ${item.className}.`,
+      });
+    } finally {
+      setExportingSchedulePdfKey(null);
+    }
+  }
+
+  async function handlePrintScheduleGradePdf(item: PjokScheduleEntry) {
+    const classStudents = students.filter((s) => s.className === item.className);
+    if (classStudents.length === 0) {
+      setSchedulePdfFeedback({
+        type: 'error',
+        text: `Belum ada data siswa pada Kelas ${item.className} untuk dicetak.`,
+      });
+      return;
+    }
+    const key = `grd-${item.id}`;
+    setExportingSchedulePdfKey(key);
+    setSchedulePdfFeedback(null);
+    try {
+      const targetDate = resolvePdfDateForSchedule(item);
+      const scheduleLabel = `${item.day} | ${item.periodLabel} (${item.startTime}-${item.endTime} WIB)`;
+      const effectiveKkm = resolveEffectiveKkm({
+        className: item.className,
+        semester: settings.activeSemester,
+        semesterKkm,
+        classKkm,
+      });
+      const topicLower = (item.materialTopic || '').trim().toLowerCase();
+      const matchedMat = topicLower
+        ? availableMaterials.find(
+            (m) =>
+              m.name.trim().toLowerCase() === topicLower ||
+              m.code.trim().toLowerCase() === topicLower ||
+              m.name.trim().toLowerCase().includes(topicLower)
+          )
+        : undefined;
+      const kktp = matchedMat
+        ? resolveMaterialKktp(matchedMat, effectiveKkm)
+        : undefined;
+
+      const fileName = await exportManualGradeSheetPdf({
+        settings,
+        className: item.className,
+        date: targetDate,
+        students: classStudents,
+        scheduleLabel,
+        materialTopic: item.materialTopic || '',
+        kktp,
+        kkm: effectiveKkm,
+      });
+      setSchedulePdfFeedback({
+        type: 'success',
+        text: `PDF Input Nilai Manual Kelas ${item.className} berhasil diunduh (${fileName}).`,
+      });
+    } catch {
+      setSchedulePdfFeedback({
+        type: 'error',
+        text: `Gagal mencetak PDF input nilai manual untuk Kelas ${item.className}.`,
+      });
+    } finally {
+      setExportingSchedulePdfKey(null);
+    }
+  }
+
   return (
     <section className="mt-6 space-y-5 overflow-x-hidden">
       {/* Hidden Excel/CSV file input */}
@@ -1122,6 +1244,69 @@ export function AdminScheduleTab({
                 </select>
               </div>
             </div>
+
+            {/* Compact PDF Print Date Setting for Schedule Cards */}
+            <div className="mt-3 flex flex-col gap-2 border-t border-slate-100 pt-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                <span className="inline-flex items-center gap-1 font-semibold text-slate-600">
+                  <Printer className="h-3.5 w-3.5 text-emerald-700" />
+                  Tanggal Cetak PDF Jadwal:
+                </span>
+                <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setPdfDateMode('blank')}
+                    className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                      pdfDateMode === 'blank'
+                        ? 'bg-slate-900 text-white'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Kosongkan (Tulis Tangan)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPdfDateMode('auto')}
+                    className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                      pdfDateMode === 'auto'
+                        ? 'bg-emerald-600 text-white'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Isi Otomatis
+                  </button>
+                </div>
+                {pdfDateMode === 'auto' && (
+                  <input
+                    type="date"
+                    value={pdfCustomDate}
+                    onChange={(e) => setPdfCustomDate(e.target.value)}
+                    aria-label="Tanggal otomatis cetak PDF jadwal"
+                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 font-mono text-[11px] text-slate-900"
+                  />
+                )}
+              </div>
+
+              {schedulePdfFeedback && (
+                <div
+                  className={`flex items-center justify-between gap-2 rounded-lg px-2.5 py-1 text-[11px] font-medium ${
+                    schedulePdfFeedback.type === 'success'
+                      ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                      : 'bg-rose-50 text-rose-800 border border-rose-200'
+                  }`}
+                >
+                  <span>{schedulePdfFeedback.text}</span>
+                  <button
+                    type="button"
+                    onClick={() => setSchedulePdfFeedback(null)}
+                    className="shrink-0 opacity-70 hover:opacity-100"
+                    aria-label="Tutup pesan PDF"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
 
           {/* Per-Class Schedule Grid */}
@@ -1298,6 +1483,40 @@ export function AdminScheduleTab({
                               {item.notes}
                             </p>
                           )}
+
+                          {/* Quick PDF Print Actions per Schedule Session */}
+                          <div className="grid grid-cols-2 gap-1.5 pt-1">
+                            <button
+                              type="button"
+                              onClick={() => void handlePrintScheduleAttendancePdf(item)}
+                              disabled={exportingSchedulePdfKey === `att-${item.id}`}
+                              title={`Cetak Absen Manual PDF Kelas ${item.className}`}
+                              aria-label={`Cetak Absen Manual PDF Kelas ${item.className}`}
+                              className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50/80 px-2 text-[11px] font-semibold text-emerald-800 transition-colors hover:bg-emerald-100 disabled:opacity-50 whitespace-nowrap"
+                            >
+                              <Printer className="h-3.5 w-3.5 shrink-0" />
+                              <span className="truncate">
+                                {exportingSchedulePdfKey === `att-${item.id}`
+                                  ? 'Mencetak...'
+                                  : 'Absen PDF'}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handlePrintScheduleGradePdf(item)}
+                              disabled={exportingSchedulePdfKey === `grd-${item.id}`}
+                              title={`Cetak Input Nilai Manual PDF Kelas ${item.className}`}
+                              aria-label={`Cetak Input Nilai Manual PDF Kelas ${item.className}`}
+                              className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50/80 px-2 text-[11px] font-semibold text-indigo-800 transition-colors hover:bg-indigo-100 disabled:opacity-50 whitespace-nowrap"
+                            >
+                              <FileText className="h-3.5 w-3.5 shrink-0" />
+                              <span className="truncate">
+                                {exportingSchedulePdfKey === `grd-${item.id}`
+                                  ? 'Mencetak...'
+                                  : 'Nilai PDF'}
+                              </span>
+                            </button>
+                          </div>
                         </div>
                       );
                     })}

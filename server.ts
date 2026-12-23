@@ -17,6 +17,7 @@ import {
   getClassKkmMap,
   getDb,
   getDefaultSnapshotInfo,
+  getExamAttempts,
   getExamQuestions,
   getExamSettings,
   getFutsalRegistrations,
@@ -46,7 +47,9 @@ import type {
   AttendanceStatus,
   ChangeHistoryEntry,
   DeviceCategory,
+  ExamAttemptRecord,
   ExamQuestion,
+  ExamQuestionStat,
   ExamSettings,
   FutsalGenderCategory,
   FutsalRegistrationRecord,
@@ -136,6 +139,7 @@ import {
   stripSeedDefaultAttendance,
 } from './src/utils/athleteAnalytics.ts';
 import {
+  evaluateExamAvailability,
   normalizeExamQuestionList,
   normalizeExamSettings,
 } from './src/utils/examBank.ts';
@@ -1028,12 +1032,434 @@ async function startServer() {
     res.json(payload);
   });
 
-  // 1b. Public Practice Exam Bank & Settings (No Login Required)
+  // 1b. Public Exam Metadata ONLY (NO questions leaked publicly; students must log in!)
   app.get('/api/public/exam', (_req, res) => {
     const db = getDb();
+    const questions = getExamQuestions(db);
     res.json({
       settings: getExamSettings(db),
-      questions: getExamQuestions(db),
+      questions: [],
+      questionBankCount: questions.length,
+    });
+  });
+
+  // Helper: sync a student's exam score into Nilai Pengetahuan (db.grades)
+  function syncExamScoreToStudentPengetahuan(params: {
+    db: ReturnType<typeof getDb>;
+    student: ReturnType<typeof getDb>['students'][number];
+    score: number;
+    settings: ExamSettings;
+    overrideSemester?: string;
+    overrideMaterialCode?: string;
+  }): {
+    savedGrades: GradeRecord[];
+    createdNotifications: NotificationRecord[];
+    semester: string;
+    materialCode: string;
+  } {
+    const { db, student, score, settings, overrideSemester, overrideMaterialCode } =
+      params;
+    const clampedScore = Math.max(0, Math.min(100, Math.round(score)));
+    const availableMaterials = getAvailableMaterials(db);
+    const semester = String(
+      overrideSemester || settings.targetSemester || db.settings.activeSemester
+    ).trim();
+    const semesterMatCodes = resolveActiveMaterialsForSemester(
+      availableMaterials,
+      getSemesterMaterialsMap(db),
+      semester
+    );
+    const chosenCode = String(
+      overrideMaterialCode !== undefined
+        ? overrideMaterialCode
+        : settings.targetMaterialCode || ''
+    ).trim();
+    const isAllMaterials = !chosenCode || chosenCode === 'ALL';
+
+    const targetMats = isAllMaterials
+      ? (semesterMatCodes.length > 0
+          ? semesterMatCodes
+          : availableMaterials.slice(0, 1))
+      : availableMaterials.filter((m) => m.code === chosenCode);
+
+    const finalTargetMats =
+      targetMats.length > 0
+        ? targetMats
+        : availableMaterials.length > 0
+          ? [availableMaterials[0]]
+          : [];
+
+    const nowIso = new Date().toISOString();
+    const ts = Date.now();
+    const savedGrades: GradeRecord[] = [];
+    const createdNotifications: NotificationRecord[] = [];
+
+    finalTargetMats.forEach((matInfo, idx) => {
+      const existing = db.grades.find(
+        (g) =>
+          g.studentId === student.id &&
+          g.semester === semester &&
+          g.materialCode === matInfo.code
+      );
+      const pScore = existing?.praktikScore ?? null;
+      const autoDesc = buildAutoGradeDescription(
+        pScore,
+        clampedScore,
+        matInfo.name
+      );
+      const examNote = `Nilai pengetahuan tersinkron otomatis dari ${settings.title} (${clampedScore}).`;
+
+      let savedGrade: GradeRecord;
+      if (existing) {
+        existing.materialName = matInfo.name;
+        existing.pengetahuanScore = clampedScore;
+        existing.teacherNote =
+          autoDesc && isReplaceableAutoOrPlaceholderNote(existing.teacherNote)
+            ? autoDesc
+            : existing.teacherNote || examNote;
+        existing.updatedAt = nowIso;
+        savedGrade = existing;
+      } else {
+        savedGrade = {
+          id: `grd-ex-${ts}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
+          studentId: student.id,
+          semester,
+          materialCode: matInfo.code as MaterialCode,
+          materialName: matInfo.name,
+          praktikScore: null,
+          pengetahuanScore: clampedScore,
+          teacherNote: autoDesc || examNote,
+          updatedAt: nowIso,
+        };
+        db.grades.push(savedGrade);
+      }
+      savedGrades.push(savedGrade);
+    });
+
+    // Also keep any other existing grade entries in the same semester synced with unified Pengetahuan score when targeting ALL
+    if (isAllMaterials) {
+      db.grades.forEach((other) => {
+        if (other.studentId !== student.id || other.semester !== semester) return;
+        if (savedGrades.some((sg) => sg.id === other.id)) return;
+        other.pengetahuanScore = clampedScore;
+        const matMeta = availableMaterials.find(
+          (m) => m.code === other.materialCode
+        );
+        const otherAuto = buildAutoGradeDescription(
+          other.praktikScore,
+          clampedScore,
+          matMeta?.name || other.materialName
+        );
+        if (otherAuto && isReplaceableAutoOrPlaceholderNote(other.teacherNote)) {
+          other.teacherNote = otherAuto;
+        }
+        other.updatedAt = nowIso;
+        savedGrades.push(other);
+      });
+    }
+
+    const matLabel = isAllMaterials
+      ? 'Semua Materi Aktif'
+      : finalTargetMats[0]?.name || chosenCode;
+
+    const notif: NotificationRecord = {
+      id: `notif-ex-${ts}-${Math.random().toString(36).slice(2, 5)}`,
+      studentId: student.id,
+      targetRole: 'all',
+      type: 'GRADE_UPDATE',
+      title: `Nilai Ujian Masuk ke Pengetahuan (${clampedScore})`,
+      message: `${settings.title} (${semester} · ${matLabel}): Nilai Pengetahuan diperbarui otomatis menjadi ${clampedScore}.`,
+      isRead: false,
+      whatsappSent: false,
+      whatsappUrl: buildWhatsappUrl(
+        student.parentWhatsapp,
+        `[SMPN 2 Ciamis - PJOK] Nilai ${settings.title} ananda ${student.name} (${semester}) telah masuk ke Nilai Pengetahuan: ${clampedScore}.`
+      ),
+      createdAt: nowIso,
+    };
+    db.notifications.push(notif);
+    createdNotifications.push(notif);
+
+    return {
+      savedGrades,
+      createdNotifications,
+      semester,
+      materialCode: isAllMaterials ? 'ALL' : chosenCode,
+    };
+  }
+
+  // 1b-auth. Authenticated Student Exam Endpoints
+  app.get('/api/student/exam', requireAuth('student'), (req, res) => {
+    const auth = (req as Request & { auth?: AuthPayload }).auth!;
+    const db = getDb();
+    const student = db.students.find((s) => s.id === auth.studentId);
+    if (!student) {
+      res.status(404).json({ error: 'Akun siswa tidak ditemukan.' });
+      return;
+    }
+    const settings = getExamSettings(db);
+    const questions = getExamQuestions(db);
+    const attempts = getExamAttempts(db);
+    const existingAttempt =
+      attempts.find((a) => a.studentId === student.id) ?? null;
+    const availability = evaluateExamAvailability(settings, student.className);
+    res.json({
+      settings,
+      questions: settings.isPublished ? questions : [],
+      questionBankCount: questions.length,
+      attempt: existingAttempt,
+      availability,
+    });
+  });
+
+  app.post('/api/student/exam/progress', requireAuth('student'), (req, res) => {
+    const auth = (req as Request & { auth?: AuthPayload }).auth!;
+    const db = getDb();
+    const student = db.students.find((s) => s.id === auth.studentId);
+    if (!student) {
+      res.status(404).json({ error: 'Akun siswa tidak ditemukan.' });
+      return;
+    }
+    const settings = getExamSettings(db);
+    const body = (req.body ?? {}) as {
+      answeredCount?: number;
+      totalQuestions?: number;
+      elapsedSeconds?: number;
+      shieldCount?: number;
+      startedAt?: string;
+    };
+    if (!Array.isArray(db.examAttempts)) db.examAttempts = [];
+    const existingIdx = db.examAttempts.findIndex(
+      (a) => a.studentId === student.id
+    );
+    const existing = existingIdx >= 0 ? db.examAttempts[existingIdx] : null;
+    if (existing?.status === 'submitted' && !settings.allowRetake) {
+      res.json({ ok: true, attempt: existing });
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    const reportId = crypto
+      .createHash('sha256')
+      .update(`smpn2pjok_${student.nis.trim()}`)
+      .digest('hex');
+
+    const totalQ = Math.max(
+      1,
+      Math.min(500, Math.round(Number(body.totalQuestions) || settings.questionCount))
+    );
+    const answered = Math.max(
+      0,
+      Math.min(totalQ, Math.round(Number(body.answeredCount) || 0))
+    );
+    const elapsed = Math.max(
+      0,
+      Math.min(86400, Math.round(Number(body.elapsedSeconds) || 0))
+    );
+    const shields = Math.max(
+      0,
+      Math.min(500, Math.round(Number(body.shieldCount) || 0))
+    );
+
+    const record: ExamAttemptRecord = {
+      reportId,
+      studentId: student.id,
+      className: student.className,
+      status: 'in_progress',
+      startedAt: existing?.status === 'in_progress'
+        ? existing.startedAt
+        : String(body.startedAt || nowIso).slice(0, 64),
+      updatedAt: nowIso,
+      answeredCount: answered,
+      totalQuestions: totalQ,
+      correctCount: 0,
+      wrongCount: 0,
+      unansweredCount: Math.max(0, totalQ - answered),
+      score: 0,
+      elapsedSeconds: elapsed,
+      shieldCount: shields,
+      examTitle: settings.title,
+      examVersion: settings.examVersion ?? 1,
+    };
+
+    if (existingIdx >= 0) db.examAttempts[existingIdx] = record;
+    else db.examAttempts.push(record);
+    saveDb(db);
+    res.json({ ok: true, attempt: record });
+  });
+
+  app.post('/api/student/exam/submit', requireAuth('student'), (req, res) => {
+    const auth = (req as Request & { auth?: AuthPayload }).auth!;
+    const db = getDb();
+    const student = db.students.find((s) => s.id === auth.studentId);
+    if (!student) {
+      res.status(404).json({ error: 'Akun siswa tidak ditemukan.' });
+      return;
+    }
+    const settings = getExamSettings(db);
+    const availability = evaluateExamAvailability(settings, student.className);
+    if (availability.status === 'hidden') {
+      res.status(403).json({ error: availability.message });
+      return;
+    }
+    if (availability.status === 'wrong_class') {
+      res.status(403).json({ error: availability.message });
+      return;
+    }
+
+    if (!Array.isArray(db.examAttempts)) db.examAttempts = [];
+    const existingIdx = db.examAttempts.findIndex(
+      (a) => a.studentId === student.id
+    );
+    const existing = existingIdx >= 0 ? db.examAttempts[existingIdx] : null;
+    if (existing?.status === 'submitted' && !settings.allowRetake) {
+      res.status(409).json({
+        error:
+          'Anda sudah menyelesaikan ujian ini. Hubungi Guru PJOK apabila perlu mengulang / restart ujian.',
+        attempt: existing,
+      });
+      return;
+    }
+
+    const body = (req.body ?? {}) as {
+      questionIds?: string[];
+      answersByOriginalIndex?: Record<string, number>;
+      elapsedSeconds?: number;
+      shieldCount?: number;
+      submitReason?: 'manual' | 'timeout';
+      startedAt?: string;
+    };
+
+    const bank = getExamQuestions(db);
+    const bankById = new Map(bank.map((q) => [q.id, q]));
+    const requestedIds = Array.isArray(body.questionIds)
+      ? Array.from(
+          new Set(body.questionIds.map((id) => String(id ?? '').trim()).filter(Boolean))
+        ).slice(0, 200)
+      : [];
+
+    const validQuestions = requestedIds
+      .map((id) => bankById.get(id))
+      .filter((q): q is ExamQuestion => Boolean(q));
+
+    if (validQuestions.length === 0) {
+      res.status(400).json({ error: 'Daftar soal sesi ujian tidak valid.' });
+      return;
+    }
+
+    const answerMap =
+      body.answersByOriginalIndex && typeof body.answersByOriginalIndex === 'object'
+        ? body.answersByOriginalIndex
+        : {};
+
+    let answeredCount = 0;
+    let correctCount = 0;
+    let wrongCount = 0;
+    const questionStats: ExamQuestionStat[] = [];
+
+    for (const q of validQuestions) {
+      const rawPick = answerMap[q.id];
+      const pick =
+        typeof rawPick === 'number' &&
+        Number.isFinite(rawPick) &&
+        rawPick >= 0 &&
+        rawPick <= 3
+          ? Math.round(rawPick)
+          : null;
+      if (pick === null) {
+        questionStats.push({
+          questionId: q.id,
+          correct: false,
+          selectedOriginalIndex: null,
+        });
+        continue;
+      }
+      answeredCount += 1;
+      const isCorrect = pick === q.correctIndex;
+      if (isCorrect) correctCount += 1;
+      else wrongCount += 1;
+      questionStats.push({
+        questionId: q.id,
+        correct: isCorrect,
+        selectedOriginalIndex: pick,
+      });
+    }
+
+    const totalQuestions = validQuestions.length;
+    const unansweredCount = Math.max(0, totalQuestions - answeredCount);
+    const score = Math.round((correctCount / totalQuestions) * 100);
+    const nowIso = new Date().toISOString();
+    const reportId = crypto
+      .createHash('sha256')
+      .update(`smpn2pjok_${student.nis.trim()}`)
+      .digest('hex');
+
+    let syncedToPengetahuan = false;
+    let syncedSemester = '';
+    let syncedMaterialCode = '';
+    let syncedGrades: GradeRecord[] = [];
+    let createdNotifications: NotificationRecord[] = [];
+
+    if (settings.syncToPengetahuan !== false) {
+      const syncRes = syncExamScoreToStudentPengetahuan({
+        db,
+        student,
+        score,
+        settings,
+      });
+      syncedToPengetahuan = syncRes.savedGrades.length > 0;
+      syncedSemester = syncRes.semester;
+      syncedMaterialCode = syncRes.materialCode;
+      syncedGrades = syncRes.savedGrades;
+      createdNotifications = syncRes.createdNotifications;
+    }
+
+    const record: ExamAttemptRecord = {
+      reportId,
+      studentId: student.id,
+      className: student.className,
+      status: 'submitted',
+      startedAt:
+        existing?.status === 'in_progress'
+          ? existing.startedAt
+          : String(body.startedAt || nowIso).slice(0, 64),
+      updatedAt: nowIso,
+      submittedAt: nowIso,
+      submitReason: body.submitReason === 'timeout' ? 'timeout' : 'manual',
+      answeredCount,
+      totalQuestions,
+      correctCount,
+      wrongCount,
+      unansweredCount,
+      score,
+      elapsedSeconds: Math.max(
+        1,
+        Math.min(86400, Math.round(Number(body.elapsedSeconds) || 1))
+      ),
+      shieldCount: Math.max(
+        0,
+        Math.min(500, Math.round(Number(body.shieldCount) || 0))
+      ),
+      examTitle: settings.title,
+      examVersion: settings.examVersion ?? 1,
+      syncedToPengetahuan,
+      ...(syncedToPengetahuan ? { syncedAt: nowIso } : {}),
+      ...(syncedSemester ? { syncedSemester } : {}),
+      ...(syncedMaterialCode ? { syncedMaterialCode } : {}),
+      questionStats,
+    };
+
+    if (existingIdx >= 0) db.examAttempts[existingIdx] = record;
+    else db.examAttempts.push(record);
+    saveDb(db);
+
+    res.json({
+      ok: true,
+      attempt: record,
+      syncedToPengetahuan,
+      syncedSemester,
+      syncedMaterialCode,
+      syncedGrades,
+      createdNotifications,
     });
   });
 
@@ -1620,6 +2046,7 @@ async function startServer() {
       defaultSnapshotInfo: getDefaultSnapshotInfo(),
       examSettings: getExamSettings(db),
       examQuestions: getExamQuestions(db),
+      examAttempts: getExamAttempts(db),
       lmsModules,
       studentLmsProgress: allStudentLmsProgress,
       futsalRegistrations: getFutsalRegistrations(db),
@@ -3609,6 +4036,277 @@ async function startServer() {
     db.examSettings = nextSettings;
     saveDb(db);
     res.json({ settings: nextSettings });
+  });
+
+  // 13b-attempts. Admin: Real-Time Exam Attempts Analytics, Sync to Pengetahuan, Restart & Delete
+  app.get('/api/admin/exam/attempts', requireAuth('admin'), (_req, res) => {
+    const db = getDb();
+    res.json({ attempts: getExamAttempts(db) });
+  });
+
+  app.post(
+    '/api/admin/exam/attempts/sync-grades',
+    requireAuth('admin'),
+    (req, res) => {
+      const body = (req.body ?? {}) as {
+        studentIds?: string[];
+        semester?: string;
+        materialCode?: string;
+      };
+      const db = getDb();
+      const settings = getExamSettings(db);
+      const attempts = getExamAttempts(db);
+      const filterIds =
+        Array.isArray(body.studentIds) && body.studentIds.length > 0
+          ? new Set(body.studentIds.map((id) => String(id).trim()))
+          : null;
+
+      const allSavedGrades: GradeRecord[] = [];
+      const allNotifications: NotificationRecord[] = [];
+      const updatedAttempts: ExamAttemptRecord[] = [];
+      const nowIso = new Date().toISOString();
+
+      attempts.forEach((att) => {
+        if (att.status !== 'submitted') return;
+        if (filterIds && !filterIds.has(att.studentId)) return;
+        const student = db.students.find((s) => s.id === att.studentId);
+        if (!student) return;
+        const syncRes = syncExamScoreToStudentPengetahuan({
+          db,
+          student,
+          score: att.score,
+          settings,
+          overrideSemester: body.semester,
+          overrideMaterialCode: body.materialCode,
+        });
+        att.syncedToPengetahuan = true;
+        att.syncedAt = nowIso;
+        att.syncedSemester = syncRes.semester;
+        att.syncedMaterialCode = syncRes.materialCode;
+        att.updatedAt = nowIso;
+        allSavedGrades.push(...syncRes.savedGrades);
+        allNotifications.push(...syncRes.createdNotifications);
+        updatedAttempts.push(att);
+      });
+
+      if (updatedAttempts.length > 0) {
+        saveDb(db);
+      }
+
+      res.json({
+        ok: true,
+        syncedCount: updatedAttempts.length,
+        savedGrades: allSavedGrades,
+        createdNotifications: allNotifications,
+        updatedAttempts,
+      });
+    }
+  );
+
+  app.post(
+    '/api/admin/exam/attempts/upsert-offline',
+    requireAuth('admin'),
+    (req, res) => {
+      const body = (req.body ?? {}) as {
+        attempt?: Partial<ExamAttemptRecord>;
+        syncToPengetahuan?: boolean;
+        semester?: string;
+        materialCode?: string;
+      };
+      const raw = body.attempt;
+      const studentId = String(raw?.studentId ?? '').trim();
+      if (!studentId) {
+        res.status(400).json({ error: 'ID siswa wajib dipilih.' });
+        return;
+      }
+      const db = getDb();
+      const student = db.students.find((s) => s.id === studentId);
+      if (!student) {
+        res.status(404).json({ error: 'Data siswa tidak ditemukan.' });
+        return;
+      }
+
+      const settings = getExamSettings(db);
+      const nowIso = new Date().toISOString();
+      const totalQuestions = Math.max(
+        1,
+        Math.round(Number(raw?.totalQuestions) || settings.questionCount || 20)
+      );
+      const correctCount = Math.max(
+        0,
+        Math.min(totalQuestions, Math.round(Number(raw?.correctCount) || 0))
+      );
+      const wrongCount = Math.max(
+        0,
+        Math.min(totalQuestions, Math.round(Number(raw?.wrongCount) || 0))
+      );
+      const unansweredCount = Math.max(
+        0,
+        Math.min(
+          totalQuestions,
+          Math.round(
+            Number(raw?.unansweredCount) ||
+              Math.max(0, totalQuestions - correctCount - wrongCount)
+          )
+        )
+      );
+      const answeredCount = Math.max(0, totalQuestions - unansweredCount);
+      const score = Math.max(
+        0,
+        Math.min(
+          100,
+          Math.round(
+            Number.isFinite(Number(raw?.score))
+              ? Number(raw?.score)
+              : (correctCount / totalQuestions) * 100
+          )
+        )
+      );
+
+      const safeStats: ExamQuestionStat[] = Array.isArray(raw?.questionStats)
+        ? raw.questionStats
+            .filter((st) => st && typeof st.questionId === 'string')
+            .map((st) => ({
+              questionId: String(st.questionId).trim(),
+              correct: Boolean(st.correct),
+              selectedOriginalIndex:
+                st.selectedOriginalIndex === 0 ||
+                st.selectedOriginalIndex === 1 ||
+                st.selectedOriginalIndex === 2 ||
+                st.selectedOriginalIndex === 3
+                  ? st.selectedOriginalIndex
+                  : null,
+            }))
+        : [];
+
+      const record: ExamAttemptRecord = {
+        reportId: String(raw?.reportId ?? '').trim() || `offline_${student.id}`,
+        studentId: student.id,
+        className: student.className,
+        status: 'submitted',
+        startedAt: String(raw?.startedAt ?? nowIso),
+        updatedAt: nowIso,
+        submittedAt: String(raw?.submittedAt ?? nowIso),
+        submitReason: 'manual',
+        answeredCount,
+        totalQuestions,
+        correctCount,
+        wrongCount,
+        unansweredCount,
+        score,
+        elapsedSeconds: Math.max(0, Math.round(Number(raw?.elapsedSeconds) || 0)),
+        shieldCount: 0,
+        examTitle: String(raw?.examTitle ?? settings.title).slice(0, 160),
+        examVersion: Math.max(
+          1,
+          Math.round(Number(raw?.examVersion) || settings.examVersion || 1)
+        ),
+        syncedToPengetahuan: false,
+        questionStats: safeStats,
+      };
+
+      let savedGrades: GradeRecord[] = [];
+      let createdNotifications: NotificationRecord[] = [];
+      const shouldSync =
+        typeof body.syncToPengetahuan === 'boolean'
+          ? body.syncToPengetahuan
+          : settings.syncToPengetahuan !== false;
+
+      if (shouldSync) {
+        const syncRes = syncExamScoreToStudentPengetahuan({
+          db,
+          student,
+          score: record.score,
+          settings,
+          overrideSemester: body.semester,
+          overrideMaterialCode: body.materialCode,
+        });
+        record.syncedToPengetahuan = true;
+        record.syncedAt = nowIso;
+        record.syncedSemester = syncRes.semester;
+        record.syncedMaterialCode = syncRes.materialCode;
+        savedGrades = syncRes.savedGrades;
+        createdNotifications = syncRes.createdNotifications;
+      }
+
+      const existing = getExamAttempts(db).filter(
+        (a) => a.studentId !== student.id
+      );
+      db.examAttempts = [record, ...existing];
+      saveDb(db);
+
+      res.json({
+        ok: true,
+        attempt: record,
+        savedGrades,
+        createdNotifications,
+      });
+    }
+  );
+
+  app.post(
+    '/api/admin/exam/attempts/restart',
+    requireAuth('admin'),
+    (req, res) => {
+      const { studentId } = (req.body ?? {}) as { studentId?: string };
+      const cleanId = String(studentId ?? '').trim();
+      if (!cleanId) {
+        res.status(400).json({ error: 'ID siswa wajib dipilih.' });
+        return;
+      }
+      const db = getDb();
+      const before = getExamAttempts(db).length;
+      db.examAttempts = getExamAttempts(db).filter(
+        (a) => a.studentId !== cleanId
+      );
+      saveDb(db);
+      res.json({
+        ok: true,
+        removedCount: before - db.examAttempts.length,
+        attempts: db.examAttempts,
+      });
+    }
+  );
+
+  app.delete(
+    '/api/admin/exam/attempts/:studentId',
+    requireAuth('admin'),
+    (req, res) => {
+      const cleanId = String(req.params.studentId ?? '').trim();
+      if (!cleanId) {
+        res.status(400).json({ error: 'ID siswa tidak valid.' });
+        return;
+      }
+      const db = getDb();
+      const before = getExamAttempts(db).length;
+      db.examAttempts = getExamAttempts(db).filter(
+        (a) => a.studentId !== cleanId
+      );
+      saveDb(db);
+      res.json({
+        ok: true,
+        removedCount: before - db.examAttempts.length,
+        attempts: db.examAttempts,
+      });
+    }
+  );
+
+  app.delete('/api/admin/exam/attempts', requireAuth('admin'), (_req, res) => {
+    const db = getDb();
+    const removedCount = getExamAttempts(db).length;
+    db.examAttempts = [];
+    const currentSettings = getExamSettings(db);
+    db.examSettings = normalizeExamSettings({
+      ...currentSettings,
+      examVersion: (currentSettings.examVersion ?? 1) + 1,
+    });
+    saveDb(db);
+    res.json({
+      ok: true,
+      removedCount,
+      attempts: [],
+      settings: db.examSettings,
+    });
   });
 
   app.post('/api/admin/exam/questions', requireAuth('admin'), (req, res) => {
@@ -5734,6 +6432,746 @@ async function startServer() {
         res.status(502).json({
           error:
             'Gagal memindai lembar absen manual melalui AI. Pastikan foto cukup terang dan coba lagi.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/admin/ai/scan-grade-sheet',
+    (req, res, next) => {
+      void requireAdminOrCloudToken(req, res, next);
+    },
+    async (req, res) => {
+      const apiKey = process.env.GEMINI_API_KEY?.trim();
+      if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+        res.status(503).json({
+          error:
+            'Kunci Gemini API belum dikonfigurasi. Silakan tambahkan GEMINI_API_KEY di panel Settings > Secrets.',
+        });
+        return;
+      }
+
+      const body = (req.body ?? {}) as {
+        mimeType?: string;
+        dataBase64?: string;
+        targetClass?: string;
+        targetSemester?: string;
+        targetMaterial?: string;
+        students?: Array<{
+          id?: string;
+          no?: number;
+          nis?: string;
+          name?: string;
+          className?: string;
+        }>;
+      };
+
+      const allowedMimes = new Set([
+        'image/jpeg',
+        'image/png',
+        'image/webp',
+        'application/pdf',
+      ]);
+      const rawMime = String(body.mimeType ?? '').trim().toLowerCase();
+      if (!allowedMimes.has(rawMime)) {
+        res.status(400).json({
+          error:
+            'Format file tidak didukung. Gunakan foto JPG/PNG/WEBP atau file PDF hasil scan.',
+        });
+        return;
+      }
+
+      const rawBase64 = String(body.dataBase64 ?? '').trim();
+      const cleanBase64 = rawBase64.replace(/^data:[^;]+;base64,/i, '').replace(/\s+/g, '');
+      if (!cleanBase64 || cleanBase64.length < 100) {
+        res.status(400).json({
+          error: 'File lembar nilai kosong atau tidak dapat dibaca.',
+        });
+        return;
+      }
+
+      const approxBytes = Math.floor((cleanBase64.length * 3) / 4);
+      if (approxBytes > 10 * 1024 * 1024) {
+        res.status(400).json({
+          error:
+            'Ukuran file terlalu besar (maksimal 10 MB). Silakan kompres atau ambil foto ulang.',
+        });
+        return;
+      }
+
+      const rawStudents = Array.isArray(body.students) ? body.students : [];
+      const roster = rawStudents
+        .slice(0, 150)
+        .map((s, idx) => ({
+          id: String(s?.id ?? '').trim(),
+          no:
+            Number.isFinite(Number(s?.no)) && Number(s?.no) > 0
+              ? Math.round(Number(s?.no))
+              : idx + 1,
+          nis: String(s?.nis ?? '').trim(),
+          name: String(s?.name ?? '').trim(),
+          className: String(s?.className ?? '').trim(),
+        }))
+        .filter((s) => s.id && s.name);
+
+      if (roster.length === 0) {
+        res.status(400).json({
+          error:
+            'Daftar siswa acuan tidak ditemukan. Pilih kelas yang memiliki siswa terlebih dahulu.',
+        });
+        return;
+      }
+
+      const targetClass = String(body.targetClass ?? 'Semua Kelas').trim().slice(0, 60);
+      const targetSemester = String(body.targetSemester ?? '').trim().slice(0, 60);
+      const targetMaterial = String(body.targetMaterial ?? '').trim().slice(0, 120);
+
+      const rosterText = roster
+        .map(
+          (s) =>
+            `${s.no}. [${s.id}] NISN=${s.nis || '-'} | Nama=${s.name} | Kelas=${s.className}`
+        )
+        .join('\n');
+
+      const systemInstruction = [
+        'Anda adalah sistem pembaca lembar input nilai manual (OCR) PJOK SMP berpresisi tinggi.',
+        'Tugas Anda: baca gambar atau PDF "Lembar Input Nilai Manual Siswa (PJOK)" yang telah diisi guru menggunakan pulpen/pensil.',
+        'Kolom pada lembar cetak biasanya berurutan: No | NISN | Nama Lengkap Siswa | L/P | Praktik | Pengetahuan | Remedial | Nilai Akhir | Ket / Catatan.',
+        'Aturan pembacaan nilai:',
+        '- Baca angka tulisan tangan pada kolom "Praktik" sebagai praktikScore (integer 0 sampai 100, atau null jika kosong/tidak terbaca).',
+        '- Baca angka tulisan tangan pada kolom "Pengetahuan" sebagai pengetahuanScore (integer 0 sampai 100, atau null jika kosong/tidak terbaca).',
+        '- Baca angka tulisan tangan pada kolom "Remedial" sebagai remedialScore (integer 0 sampai 100, atau null jika kosong/tidak terbaca).',
+        '- Jika kolom Ket / Catatan ada tulisan tangan (mis. "Susulan", "Bagus", "Sakit", "Belum praktik"), salin singkat ke field note.',
+        '- Abaikan kolom "Nilai Akhir" untuk penyimpanan karena sistem akan menghitung otomatis, kecuali jika kolom Praktik dan Pengetahuan benar-benar kosong namun ada catatan khusus.',
+        '- Jika suatu angka dicoret, bertumpuk, sangat buram, atau meragukan, kembalikan null (atau tebakan terbaik bila cukup jelas) dengan confidence "low" dan jelaskan singkat di field note.',
+        '- Perhatikan juga kelas, materi/topik, dan tanggal pada header atas atau dekat QR Code.',
+        '- Cocokkan setiap baris secara ketat dengan daftar siswa acuan (gunakan studentId persis seperti di dalam tanda kurung [...]).',
+        '- Jika suatu siswa pada daftar acuan tidak terlihat pada halaman yang difoto/di-scan, kembalikan semua nilai null, confidence "low", note "Tidak terlihat di halaman scan".',
+        'Kembalikan HANYA JSON valid sesuai skema.',
+      ].join('\n');
+
+      const userPrompt = [
+        `Target kelas: ${targetClass}. Semester: ${targetSemester || '-'}. Materi acuan: ${targetMaterial || 'baca dari lembar'}.`,
+        'Berikut daftar siswa acuan (urutan sama dengan hasil cetak PDF):',
+        rosterText,
+        '\nPeriksa setiap baris siswa dengan teliti dan baca angka tulisan tangan pada kolom Praktik, Pengetahuan, Remedial, serta tulisan pada kolom Ket / Catatan.',
+      ].join('\n');
+
+      const parseScore = (raw: unknown): number | null => {
+        if (raw === null || raw === undefined) return null;
+        if (typeof raw === 'string' && raw.trim() === '') return null;
+        const num = Number(typeof raw === 'string' ? raw.trim().replace(',', '.') : raw);
+        if (!Number.isFinite(num) || num < 0) return null;
+        return Math.max(0, Math.min(100, Math.round(num)));
+      };
+
+      try {
+        const ai = new GoogleGenAI({
+          apiKey,
+          httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+        });
+
+        const mediaBlock =
+          rawMime === 'application/pdf'
+            ? {
+                type: 'document' as const,
+                mime_type: 'application/pdf' as const,
+                data: cleanBase64,
+              }
+            : {
+                type: 'image' as const,
+                mime_type: rawMime as 'image/jpeg' | 'image/png' | 'image/webp',
+                data: cleanBase64,
+              };
+
+        const interaction = await ai.interactions.create({
+          model: 'gemini-helium',
+          input: [
+            mediaBlock,
+            {
+              type: 'text',
+              text: userPrompt,
+            },
+          ],
+          system_instruction: systemInstruction,
+          generation_config: { thinking_level: 'low' },
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: {
+              type: 'object',
+              properties: {
+                detectedClass: { type: 'string' },
+                detectedMaterial: { type: 'string' },
+                detectedDate: { type: 'string' },
+                sheetQuality: { type: 'string', enum: ['good', 'fair', 'poor'] },
+                overallNote: { type: 'string' },
+                rows: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      no: { type: 'integer' },
+                      studentId: { type: 'string' },
+                      nis: { type: 'string' },
+                      name: { type: 'string' },
+                      praktikScore: { type: ['integer', 'null'] },
+                      pengetahuanScore: { type: ['integer', 'null'] },
+                      remedialScore: { type: ['integer', 'null'] },
+                      confidence: {
+                        type: 'string',
+                        enum: ['high', 'medium', 'low'],
+                      },
+                      note: { type: 'string' },
+                    },
+                    required: ['studentId', 'confidence'],
+                  },
+                },
+              },
+              required: ['rows'],
+            },
+          },
+          store: false,
+        });
+
+        const rawText = String(interaction.output_text ?? '').trim();
+        if (!rawText) {
+          res.status(502).json({
+            error:
+              'AI tidak mengembalikan hasil pembacaan lembar nilai. Pastikan foto jelas lalu coba lagi.',
+          });
+          return;
+        }
+
+        const cleanedJson = rawText
+          .replace(/^```(?:json)?\s*/i, '')
+          .replace(/\s*```$/i, '')
+          .trim();
+
+        let parsed: {
+          detectedClass?: string;
+          detectedMaterial?: string;
+          detectedDate?: string;
+          sheetQuality?: 'good' | 'fair' | 'poor';
+          overallNote?: string;
+          rows?: Array<{
+            no?: number;
+            studentId?: string;
+            nis?: string;
+            name?: string;
+            praktikScore?: number | string | null;
+            pengetahuanScore?: number | string | null;
+            remedialScore?: number | string | null;
+            confidence?: string;
+            note?: string;
+          }>;
+        };
+
+        try {
+          parsed = JSON.parse(cleanedJson) as typeof parsed;
+        } catch {
+          res.status(502).json({
+            error: 'Format hasil pembacaan AI tidak valid. Silakan scan ulang.',
+          });
+          return;
+        }
+
+        const aiRows = Array.isArray(parsed.rows) ? parsed.rows : [];
+        const byId = new Map<string, (typeof aiRows)[number]>();
+        const byNis = new Map<string, (typeof aiRows)[number]>();
+        const byNo = new Map<number, (typeof aiRows)[number]>();
+
+        for (const r of aiRows) {
+          const rid = String(r?.studentId ?? '').trim();
+          const rnis = String(r?.nis ?? '').trim();
+          const rno = Number(r?.no);
+          if (rid) byId.set(rid, r);
+          if (rnis && rnis !== '-') byNis.set(rnis, r);
+          if (Number.isFinite(rno) && rno > 0) byNo.set(Math.round(rno), r);
+        }
+
+        const summary = {
+          totalRoster: roster.length,
+          detectedCount: 0,
+          praktikCount: 0,
+          pengetahuanCount: 0,
+          remedialCount: 0,
+          emptyCount: 0,
+          lowConfidenceCount: 0,
+        };
+
+        const matchedRows = roster.map((stu) => {
+          const hit =
+            byId.get(stu.id) ||
+            (stu.nis ? byNis.get(stu.nis) : undefined) ||
+            byNo.get(stu.no);
+
+          const praktikScore = parseScore(hit?.praktikScore);
+          const pengetahuanScore = parseScore(hit?.pengetahuanScore);
+          const remedialScore = parseScore(hit?.remedialScore);
+          const hasAnyScore =
+            praktikScore !== null ||
+            pengetahuanScore !== null ||
+            remedialScore !== null;
+
+          const rawConf = String(hit?.confidence ?? (hasAnyScore ? 'medium' : 'low'))
+            .trim()
+            .toLowerCase();
+          const confidence: 'high' | 'medium' | 'low' =
+            rawConf === 'high' || rawConf === 'medium' ? rawConf : 'low';
+          const note = String(hit?.note ?? '').trim().slice(0, 140);
+
+          if (praktikScore !== null) summary.praktikCount += 1;
+          if (pengetahuanScore !== null) summary.pengetahuanCount += 1;
+          if (remedialScore !== null) summary.remedialCount += 1;
+          if (hasAnyScore) {
+            summary.detectedCount += 1;
+          } else {
+            summary.emptyCount += 1;
+          }
+          if (confidence === 'low') summary.lowConfidenceCount += 1;
+
+          return {
+            studentId: stu.id,
+            no: stu.no,
+            nis: stu.nis,
+            name: stu.name,
+            className: stu.className,
+            praktikScore,
+            pengetahuanScore,
+            remedialScore,
+            confidence,
+            note,
+          };
+        });
+
+        const detectedDateRaw = String(parsed.detectedDate ?? '').trim();
+        const detectedDate = /^\d{4}-\d{2}-\d{2}$/.test(detectedDateRaw)
+          ? detectedDateRaw
+          : '';
+        const detectedClass = String(parsed.detectedClass ?? '').trim().slice(0, 60);
+        const detectedMaterial = String(parsed.detectedMaterial ?? '')
+          .trim()
+          .slice(0, 120);
+        const sheetQuality: 'good' | 'fair' | 'poor' =
+          parsed.sheetQuality === 'good' || parsed.sheetQuality === 'fair'
+            ? parsed.sheetQuality
+            : 'poor';
+
+        res.json({
+          ok: true,
+          detectedClass,
+          detectedMaterial,
+          detectedDate,
+          sheetQuality,
+          overallNote: String(parsed.overallNote ?? '').trim().slice(0, 260),
+          summary,
+          rows: matchedRows,
+        });
+      } catch (err) {
+        const rawMsg = err instanceof Error ? err.message : String(err);
+        const lower = rawMsg.toLowerCase();
+        if (
+          lower.includes('api_key_invalid') ||
+          lower.includes('403') ||
+          lower.includes('permission')
+        ) {
+          res.status(502).json({
+            error:
+              'Akses Gemini API ditolak atau kunci tidak valid. Periksa GEMINI_API_KEY di panel Settings > Secrets.',
+          });
+          return;
+        }
+        if (
+          lower.includes('429') ||
+          lower.includes('quota') ||
+          lower.includes('rate')
+        ) {
+          res.status(429).json({
+            error:
+              'Batas permintaan AI sementara tercapai. Tunggu beberapa saat lalu coba kembali.',
+          });
+          return;
+        }
+        console.error('Gemini grade sheet scan error:', rawMsg);
+        res.status(502).json({
+          error:
+            'Gagal memindai lembar nilai manual melalui AI. Pastikan foto cukup terang dan coba lagi.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/admin/ai/scan-exam-sheet',
+    (req, res, next) => {
+      void requireAdminOrCloudToken(req, res, next);
+    },
+    async (req, res) => {
+      const apiKey = process.env.GEMINI_API_KEY?.trim();
+      if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+        res.status(503).json({
+          error:
+            'Kunci Gemini API belum dikonfigurasi. Silakan tambahkan GEMINI_API_KEY di panel Settings > Secrets.',
+        });
+        return;
+      }
+
+      const body = (req.body ?? {}) as {
+        mimeType?: string;
+        dataBase64?: string;
+        totalQuestions?: number;
+        selectedPacket?: string;
+        students?: Array<{
+          id?: string;
+          nis?: string;
+          name?: string;
+          className?: string;
+        }>;
+      };
+
+      const allowedMimes = new Set([
+        'image/jpeg',
+        'image/png',
+        'image/webp',
+        'application/pdf',
+      ]);
+      const rawMime = String(body.mimeType ?? '').trim().toLowerCase();
+      if (!allowedMimes.has(rawMime)) {
+        res.status(400).json({
+          error:
+            'Format file tidak didukung. Gunakan foto JPG/PNG/WEBP atau file PDF hasil scan.',
+        });
+        return;
+      }
+
+      const rawBase64 = String(body.dataBase64 ?? '').trim();
+      const cleanBase64 = rawBase64
+        .replace(/^data:[^;]+;base64,/i, '')
+        .replace(/\s+/g, '');
+      if (!cleanBase64 || cleanBase64.length < 100) {
+        res.status(400).json({
+          error: 'File LJK kosong atau tidak dapat dibaca.',
+        });
+        return;
+      }
+
+      const approxBytes = Math.floor((cleanBase64.length * 3) / 4);
+      if (approxBytes > 10 * 1024 * 1024) {
+        res.status(400).json({
+          error:
+            'Ukuran file terlalu besar (maksimal 10 MB). Silakan kompres atau ambil foto ulang.',
+        });
+        return;
+      }
+
+      const totalQuestions = Math.max(
+        1,
+        Math.min(200, Math.round(Number(body.totalQuestions) || 20))
+      );
+      const roster = (Array.isArray(body.students) ? body.students : [])
+        .slice(0, 600)
+        .map((s) => ({
+          id: String(s?.id ?? '').trim(),
+          nis: String(s?.nis ?? '').trim(),
+          name: String(s?.name ?? '').trim(),
+          className: String(s?.className ?? '').trim(),
+        }))
+        .filter((s) => s.id && s.name);
+
+      const systemInstruction = [
+        'Anda adalah sistem pembaca Lembar Jawaban Komputer (LJK / OMR) pilihan ganda PJOK SMP berpresisi tinggi.',
+        'Lembar jawaban memiliki:',
+        '1. Header atas: kotak PAKET di kanan atas (bisa sudah terisi A/B/C/D atau kosong diisi tangan oleh siswa) dan QR Code.',
+        '2. Kotak Identitas Peserta: Nama Siswa, NISN, Kelas (bisa tertulis langsung ATAU berupa bulatan Tingkat VII/VIII/IX + bulatan huruf rombel A/B/C/... yang dihitamkan siswa), serta 4 bulatan Paket Soal (A, B, C, D) yang bisa sudah tercetak penuh atau dihitamkan sendiri oleh siswa.',
+        `3. Tabel jawaban pilihan ganda bernomor 1 sampai ${totalQuestions} yang tersusun dalam beberapa kolom, setiap nomor memiliki 4 bulatan berlabel A, B, C, D.`,
+        'Aturan pembacaan bulatan jawaban (SANGAT PENTING):',
+        '- Periksa setiap nomor 1 sampai ' + totalQuestions + ' satu per satu dengan teliti.',
+        '- Tentukan bulatan mana yang DIHITAMKAN, DIARSIR PENUH, DISILANG, atau DICENTANG oleh siswa sebagai jawabannya.',
+        '- Jika tepat satu pilihan (A, B, C, atau D) terisi/dihitamkan/ditandai jelas, kembalikan markedLetter = huruf tersebut ("A" / "B" / "C" / "D").',
+        '- Jika DUA atau lebih bulatan pada satu nomor sama-sama dihitamkan/ditandai tanpa coretan batal yang jelas, kembalikan markedLetter = "MULTIPLE" dengan confidence "low".',
+        '- Jika tidak ada bulatan yang diisi pada nomor tersebut, kembalikan markedLetter = "EMPTY" dengan confidence "high" (jika benar-benar kosong) atau "low" (jika buram/tidak terlihat).',
+        '- Baca Paket Soal (A/B/C/D) dari bulatan Paket Soal yang dihitamkan/terisi ATAU tulisan di kotak besar PAKET kanan atas.',
+        '- Untuk detectedClass: jika siswa membulatkan Tingkat (mis. VII) dan huruf Rombel (mis. B), gabungkan menjadi format "VII B". Jika tertulis langsung, salin apa adanya.',
+        '- Baca Nama Siswa dan NISN dari kotak identitas (tulisan cetak maupun tulisan tangan).',
+        '- Jika ada kode verifikasi 6 karakter (mis. "Kode: XXXXXX"), salin ke detectedCode.',
+        'Kembalikan HANYA JSON valid sesuai skema.',
+      ].join('\n');
+
+      const userPrompt = [
+        `Bacalah seluruh jawaban bulatan dari nomor 1 sampai ${totalQuestions} pada Lembar Jawaban (LJK) ini.`,
+        body.selectedPacket
+          ? `Catatan guru: Paket acuan default adalah ${body.selectedPacket}, namun tetap baca Paket asli yang tertera di lembar.`
+          : 'Deteksi juga Paket Soal (A, B, C, atau D) yang tertera pada lembar.',
+        'Kembalikan array answers lengkap untuk setiap nomor 1 s.d. ' +
+          totalQuestions +
+          '.',
+      ].join('\n');
+
+      try {
+        const ai = new GoogleGenAI({
+          apiKey,
+          httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+        });
+
+        const mediaBlock =
+          rawMime === 'application/pdf'
+            ? {
+                type: 'document' as const,
+                mime_type: 'application/pdf' as const,
+                data: cleanBase64,
+              }
+            : {
+                type: 'image' as const,
+                mime_type: rawMime as 'image/jpeg' | 'image/png' | 'image/webp',
+                data: cleanBase64,
+              };
+
+        const interaction = await ai.interactions.create({
+          model: 'gemini-helium',
+          input: [
+            mediaBlock,
+            {
+              type: 'text',
+              text: userPrompt,
+            },
+          ],
+          system_instruction: systemInstruction,
+          generation_config: { thinking_level: 'low' },
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: {
+              type: 'object',
+              properties: {
+                detectedPacket: {
+                  type: 'string',
+                  enum: ['A', 'B', 'C', 'D', ''],
+                },
+                detectedCode: { type: 'string' },
+                detectedName: { type: 'string' },
+                detectedNis: { type: 'string' },
+                detectedClass: { type: 'string' },
+                sheetQuality: {
+                  type: 'string',
+                  enum: ['good', 'fair', 'poor'],
+                },
+                overallNote: { type: 'string' },
+                answers: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      number: { type: 'integer' },
+                      markedLetter: {
+                        type: 'string',
+                        enum: ['A', 'B', 'C', 'D', 'MULTIPLE', 'EMPTY'],
+                      },
+                      confidence: {
+                        type: 'string',
+                        enum: ['high', 'medium', 'low'],
+                      },
+                      note: { type: 'string' },
+                    },
+                    required: ['number', 'markedLetter', 'confidence'],
+                  },
+                },
+              },
+              required: ['answers'],
+            },
+          },
+          store: false,
+        });
+
+        const rawText = String(interaction.output_text ?? '').trim();
+        if (!rawText) {
+          res.status(502).json({
+            error:
+              'AI tidak mengembalikan hasil pembacaan LJK. Pastikan foto jelas, terang, dan seluruh lembar masuk bingkai.',
+          });
+          return;
+        }
+
+        const cleanedJson = rawText
+          .replace(/^```(?:json)?\s*/i, '')
+          .replace(/\s*```$/i, '')
+          .trim();
+
+        let parsed: {
+          detectedPacket?: string;
+          detectedCode?: string;
+          detectedName?: string;
+          detectedNis?: string;
+          detectedClass?: string;
+          sheetQuality?: 'good' | 'fair' | 'poor';
+          overallNote?: string;
+          answers?: Array<{
+            number?: number;
+            markedLetter?: string;
+            confidence?: string;
+            note?: string;
+          }>;
+        };
+
+        try {
+          parsed = JSON.parse(cleanedJson) as typeof parsed;
+        } catch {
+          res.status(502).json({
+            error: 'Format hasil pembacaan AI tidak valid. Silakan scan ulang.',
+          });
+          return;
+        }
+
+        const detectedNis = String(parsed.detectedNis ?? '')
+          .replace(/\s+/g, '')
+          .trim()
+          .slice(0, 40);
+        const detectedName = String(parsed.detectedName ?? '')
+          .trim()
+          .slice(0, 120);
+        const detectedClass = String(parsed.detectedClass ?? '')
+          .trim()
+          .slice(0, 60);
+        const detectedCode = String(parsed.detectedCode ?? '')
+          .trim()
+          .toUpperCase()
+          .slice(0, 20);
+        const rawPkt = String(parsed.detectedPacket ?? '')
+          .trim()
+          .toUpperCase();
+        const detectedPacket: 'A' | 'B' | 'C' | 'D' | '' =
+          rawPkt === 'A' || rawPkt === 'B' || rawPkt === 'C' || rawPkt === 'D'
+            ? rawPkt
+            : '';
+
+        // Match student against roster (exact NISN first, then fuzzy name)
+        const normalizeText = (v: string) =>
+          v
+            .toLowerCase()
+            .replace(/[^a-z0-9]/g, '')
+            .trim();
+        let matchedStudentId = '';
+        if (detectedNis) {
+          const hit = roster.find(
+            (s) => s.nis.replace(/\s+/g, '') === detectedNis
+          );
+          if (hit) matchedStudentId = hit.id;
+        }
+        if (!matchedStudentId && detectedName) {
+          const targetNorm = normalizeText(detectedName);
+          const targetClsNorm = normalizeText(detectedClass);
+          const exactHit = roster.find(
+            (s) =>
+              normalizeText(s.name) === targetNorm &&
+              (!targetClsNorm || normalizeText(s.className) === targetClsNorm)
+          );
+          if (exactHit) {
+            matchedStudentId = exactHit.id;
+          } else {
+            const partialHit = roster.find((s) => {
+              const sNorm = normalizeText(s.name);
+              return (
+                sNorm.length >= 4 &&
+                targetNorm.length >= 4 &&
+                (sNorm.includes(targetNorm) || targetNorm.includes(sNorm))
+              );
+            });
+            if (partialHit) matchedStudentId = partialHit.id;
+          }
+        }
+
+        const aiByNo = new Map<
+          number,
+          {
+            markedLetter: 'A' | 'B' | 'C' | 'D' | 'MULTIPLE' | 'EMPTY';
+            confidence: 'high' | 'medium' | 'low';
+            note: string;
+          }
+        >();
+
+        for (const a of Array.isArray(parsed.answers) ? parsed.answers : []) {
+          const num = Math.round(Number(a?.number));
+          if (!Number.isFinite(num) || num < 1 || num > totalQuestions) continue;
+          const ltr = String(a?.markedLetter ?? '').trim().toUpperCase();
+          const markedLetter: 'A' | 'B' | 'C' | 'D' | 'MULTIPLE' | 'EMPTY' =
+            ltr === 'A' ||
+            ltr === 'B' ||
+            ltr === 'C' ||
+            ltr === 'D' ||
+            ltr === 'MULTIPLE'
+              ? ltr
+              : 'EMPTY';
+          const cf = String(a?.confidence ?? 'medium').trim().toLowerCase();
+          const confidence: 'high' | 'medium' | 'low' =
+            cf === 'high' || cf === 'medium' ? cf : 'low';
+          aiByNo.set(num, {
+            markedLetter,
+            confidence,
+            note: String(a?.note ?? '').trim().slice(0, 120),
+          });
+        }
+
+        const normalizedAnswers = Array.from(
+          { length: totalQuestions },
+          (_, idx) => {
+            const no = idx + 1;
+            const hit = aiByNo.get(no);
+            return {
+              number: no,
+              markedLetter: hit?.markedLetter ?? 'EMPTY',
+              confidence: hit?.confidence ?? 'low',
+              note: hit?.note ?? '',
+            };
+          }
+        );
+
+        const sheetQuality: 'good' | 'fair' | 'poor' =
+          parsed.sheetQuality === 'good' || parsed.sheetQuality === 'fair'
+            ? parsed.sheetQuality
+            : 'poor';
+
+        res.json({
+          ok: true,
+          detectedPacket,
+          detectedCode,
+          detectedName,
+          detectedNis,
+          detectedClass,
+          matchedStudentId,
+          sheetQuality,
+          overallNote: String(parsed.overallNote ?? '').trim().slice(0, 260),
+          answers: normalizedAnswers,
+        });
+      } catch (err) {
+        const rawMsg = err instanceof Error ? err.message : String(err);
+        const lower = rawMsg.toLowerCase();
+        if (
+          lower.includes('api_key_invalid') ||
+          lower.includes('403') ||
+          lower.includes('permission')
+        ) {
+          res.status(502).json({
+            error:
+              'Akses Gemini API ditolak atau kunci tidak valid. Periksa GEMINI_API_KEY di panel Settings > Secrets.',
+          });
+          return;
+        }
+        if (
+          lower.includes('429') ||
+          lower.includes('quota') ||
+          lower.includes('rate')
+        ) {
+          res.status(429).json({
+            error:
+              'Batas permintaan AI sementara tercapai. Tunggu beberapa saat lalu coba kembali.',
+          });
+          return;
+        }
+        console.error('Gemini LJK scan error:', rawMsg);
+        res.status(502).json({
+          error:
+            'Gagal memindai Lembar Jawaban (LJK) melalui AI. Pastikan foto terang dan keempat kotak hitam sudut terlihat jelas.',
         });
       }
     }

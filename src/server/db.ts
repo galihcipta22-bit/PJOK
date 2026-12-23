@@ -8,6 +8,7 @@ import type {
   AttendanceStatus,
   ChangeHistoryEntry,
   DefaultSnapshotInfo,
+  ExamAttemptRecord,
   ExamQuestion,
   ExamSettings,
   FutsalRegistrationRecord,
@@ -105,6 +106,7 @@ export interface DatabaseState {
   notifications: NotificationRecord[];
   examSettings?: ExamSettings;
   examQuestions?: ExamQuestion[];
+  examAttempts?: ExamAttemptRecord[];
   lmsModules?: LmsModule[];
   studentLmsProgress?: Record<string, Record<string, LmsModuleProgress>>;
   attendanceUpdatedAtByStudent?: Record<string, string>;
@@ -1169,6 +1171,10 @@ export function getExamSettings(db: DatabaseState): ExamSettings {
 
 export function getExamQuestions(db: DatabaseState): ExamQuestion[] {
   return normalizeExamQuestionList(db.examQuestions);
+}
+
+export function getExamAttempts(db: DatabaseState): ExamAttemptRecord[] {
+  return Array.isArray(db.examAttempts) ? db.examAttempts : [];
 }
 
 export function getLmsModules(db: DatabaseState): LmsModule[] {
