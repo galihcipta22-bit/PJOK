@@ -1,24 +1,26 @@
 import {
   BookOpen,
   CalendarDays,
+  ChevronLeft,
+  ChevronRight,
   Clock,
-  GraduationCap,
   MapPin,
-  Search,
   UserCheck,
+  X,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type {
   PjokScheduleDay,
   PjokScheduleEntry,
   SchoolSettings,
 } from '../types.ts';
-import { extractGradeLevel } from '../utils/athleteAnalytics.ts';
 import {
   PJOK_SCHEDULE_DAYS,
   compareClassNames,
+  formatIndonesianDateLabel,
+  formatIndonesianMonthLabel,
   getDayBadgeStyles,
-  groupPjokSchedulesByClass,
+  sortPjokScheduleEntries,
 } from '../utils/pjokSchedule.ts';
 
 interface PjokScheduleShowcaseProps {
@@ -27,16 +29,49 @@ interface PjokScheduleShowcaseProps {
   highlightedClass?: string;
 }
 
-type GradeFilter = 'ALL' | '7' | '8' | '9';
+const WEEKDAY_HEADERS = ['Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab', 'Min'] as const;
+
+const JS_DAY_TO_SCHEDULE_DAY: Record<number, PjokScheduleDay | null> = {
+  0: null,
+  1: 'Senin',
+  2: 'Selasa',
+  3: 'Rabu',
+  4: 'Kamis',
+  5: 'Jumat',
+  6: 'Sabtu',
+};
+
+function toLocalIsoDate(year: number, monthIndex: number, day: number): string {
+  const m = String(monthIndex + 1).padStart(2, '0');
+  const d = String(day).padStart(2, '0');
+  return `${year}-${m}-${d}`;
+}
 
 export function PjokScheduleShowcase({
   entries,
   settings,
-  highlightedClass = 'Semua Kelas',
 }: PjokScheduleShowcaseProps) {
-  const [gradeFilter, setGradeFilter] = useState<GradeFilter>('ALL');
-  const [dayFilter, setDayFilter] = useState<'ALL' | PjokScheduleDay>('ALL');
-  const [classSearch, setClassSearch] = useState('');
+  const today = useMemo(() => new Date(), []);
+  const todayIso = useMemo(
+    () => toLocalIsoDate(today.getFullYear(), today.getMonth(), today.getDate()),
+    [today]
+  );
+  const [calendarYear, setCalendarYear] = useState(() => today.getFullYear());
+  const [calendarMonth, setCalendarMonth] = useState(() => today.getMonth());
+  const [selectedPopupDateIso, setSelectedPopupDateIso] = useState<
+    string | null
+  >(null);
+
+  useEffect(() => {
+    if (!selectedPopupDateIso) return;
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') {
+        setSelectedPopupDateIso(null);
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [selectedPopupDateIso]);
 
   const availableDays = useMemo(() => {
     const daySet = new Set(entries.map((e) => e.day));
@@ -49,36 +84,150 @@ export function PjokScheduleShowcase({
     );
   }, [entries]);
 
-  const filteredEntries = useMemo(() => {
-    const q = classSearch.trim().toLowerCase();
-    return entries.filter((item) => {
-      if (gradeFilter !== 'ALL') {
-        const lvl = extractGradeLevel(item.className);
-        if (lvl !== gradeFilter) return false;
+  const { schedulesByDay, schedulesByDate } = useMemo(() => {
+    const byDay = new Map<PjokScheduleDay, PjokScheduleEntry[]>();
+    const byDate = new Map<string, PjokScheduleEntry[]>();
+    sortPjokScheduleEntries(entries).forEach((entry) => {
+      if (entry.date) {
+        const existingDate = byDate.get(entry.date);
+        if (existingDate) {
+          existingDate.push(entry);
+        } else {
+          byDate.set(entry.date, [entry]);
+        }
+        return;
       }
-      if (dayFilter !== 'ALL' && item.day !== dayFilter) {
-        return false;
+      const existing = byDay.get(entry.day);
+      if (existing) {
+        existing.push(entry);
+      } else {
+        byDay.set(entry.day, [entry]);
       }
-      if (q) {
-        const hay = [
-          item.className,
-          item.day,
-          item.materialTopic || '',
-          item.venue || '',
-          item.teacherName || '',
-        ]
-          .join(' ')
-          .toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
     });
-  }, [entries, gradeFilter, dayFilter, classSearch]);
+    return { schedulesByDay: byDay, schedulesByDate: byDate };
+  }, [entries]);
 
-  const groupedByClass = useMemo(
-    () => groupPjokSchedulesByClass(filteredEntries),
-    [filteredEntries]
-  );
+  const calendarMonthKey = `${calendarYear}-${String(calendarMonth + 1).padStart(
+    2,
+    '0'
+  )}`;
+  const isViewingCurrentMonth =
+    calendarYear === today.getFullYear() && calendarMonth === today.getMonth();
+
+  const calendarCells = useMemo(() => {
+    const firstOfMonth = new Date(calendarYear, calendarMonth, 1);
+    const daysInMonth = new Date(calendarYear, calendarMonth + 1, 0).getDate();
+    // Monday-first offset: Sun(0) -> 6, Mon(1) -> 0, ... Sat(6) -> 5
+    const leadingBlanks = (firstOfMonth.getDay() + 6) % 7;
+
+    const cells: Array<{
+      key: string;
+      iso: string | null;
+      dayNum: number | null;
+      scheduleDay: PjokScheduleDay | null;
+      dayEntries: PjokScheduleEntry[];
+      isToday: boolean;
+    }> = [];
+
+    for (let i = 0; i < leadingBlanks; i += 1) {
+      cells.push({
+        key: `blank-start-${i}`,
+        iso: null,
+        dayNum: null,
+        scheduleDay: null,
+        dayEntries: [],
+        isToday: false,
+      });
+    }
+
+    for (let dayNum = 1; dayNum <= daysInMonth; dayNum += 1) {
+      const dt = new Date(calendarYear, calendarMonth, dayNum);
+      const iso = toLocalIsoDate(calendarYear, calendarMonth, dayNum);
+      const scheduleDay = JS_DAY_TO_SCHEDULE_DAY[dt.getDay()] ?? null;
+      const recurringEntries = scheduleDay
+        ? (schedulesByDay.get(scheduleDay) ?? [])
+        : [];
+      const dateEntries = schedulesByDate.get(iso) ?? [];
+      const dayEntries =
+        dateEntries.length > 0
+          ? sortPjokScheduleEntries([...recurringEntries, ...dateEntries])
+          : recurringEntries;
+      cells.push({
+        key: iso,
+        iso,
+        dayNum,
+        scheduleDay,
+        dayEntries,
+        isToday: iso === todayIso,
+      });
+    }
+
+    const trailingBlanks = (7 - (cells.length % 7)) % 7;
+    for (let i = 0; i < trailingBlanks; i += 1) {
+      cells.push({
+        key: `blank-end-${i}`,
+        iso: null,
+        dayNum: null,
+        scheduleDay: null,
+        dayEntries: [],
+        isToday: false,
+      });
+    }
+
+    return cells;
+  }, [calendarYear, calendarMonth, schedulesByDay, schedulesByDate, todayIso]);
+
+  const selectedPopupCell = useMemo(() => {
+    if (!selectedPopupDateIso) return null;
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(selectedPopupDateIso);
+    if (!match) return null;
+    const dt = new Date(
+      Number(match[1]),
+      Number(match[2]) - 1,
+      Number(match[3])
+    );
+    const scheduleDay = JS_DAY_TO_SCHEDULE_DAY[dt.getDay()] ?? null;
+    const recurringEntries = scheduleDay
+      ? (schedulesByDay.get(scheduleDay) ?? [])
+      : [];
+    const dateEntries = schedulesByDate.get(selectedPopupDateIso) ?? [];
+    const dayEntries =
+      dateEntries.length > 0
+        ? sortPjokScheduleEntries([...recurringEntries, ...dateEntries])
+        : recurringEntries;
+    return {
+      iso: selectedPopupDateIso,
+      dateLabel: formatIndonesianDateLabel(selectedPopupDateIso),
+      scheduleDay,
+      dayEntries,
+    };
+  }, [selectedPopupDateIso, schedulesByDay, schedulesByDate]);
+
+  function handlePrevMonth() {
+    setSelectedPopupDateIso(null);
+    if (calendarMonth === 0) {
+      setCalendarYear((y) => y - 1);
+      setCalendarMonth(11);
+    } else {
+      setCalendarMonth((m) => m - 1);
+    }
+  }
+
+  function handleNextMonth() {
+    setSelectedPopupDateIso(null);
+    if (calendarMonth === 11) {
+      setCalendarYear((y) => y + 1);
+      setCalendarMonth(0);
+    } else {
+      setCalendarMonth((m) => m + 1);
+    }
+  }
+
+  function handleGoToday() {
+    setSelectedPopupDateIso(null);
+    setCalendarYear(today.getFullYear());
+    setCalendarMonth(today.getMonth());
+  }
 
   if (entries.length === 0) {
     return null;
@@ -134,212 +283,310 @@ export function PjokScheduleShowcase({
         </div>
       </div>
 
-      {/* Filter Bar (Mobile-optimized without horizontal page overflow) */}
-      <div className="mt-4 space-y-3">
-        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
-          {/* Grade Filter Tabs */}
-          <div className="grid grid-cols-4 gap-1 rounded-xl bg-slate-100 p-1 sm:inline-flex">
-            {(
-              [
-                { id: 'ALL', label: 'Semua' },
-                { id: '7', label: 'Kelas VII' },
-                { id: '8', label: 'Kelas VIII' },
-                { id: '9', label: 'Kelas IX' },
-              ] as const
-            ).map((tab) => (
+      {/* Interactive Monthly Calendar with Marked Schedule Dates */}
+      <div className="mt-5 overflow-hidden rounded-xl border border-slate-200 bg-slate-50/40">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-3 py-2.5 sm:px-4">
+          <div className="flex items-center gap-2">
+            <CalendarDays className="h-4 w-4 text-emerald-700" />
+            <h3 className="font-display text-sm font-bold text-slate-900">
+              Kalender Jadwal · {formatIndonesianMonthLabel(calendarMonthKey)}
+            </h3>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            {!isViewingCurrentMonth && (
               <button
-                key={tab.id}
                 type="button"
-                onClick={() => setGradeFilter(tab.id)}
-                className={`rounded-lg px-2.5 py-1.5 text-[11px] font-semibold transition-colors whitespace-nowrap sm:px-3.5 sm:text-xs ${
-                  gradeFilter === tab.id
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
+                onClick={handleGoToday}
+                className="rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 transition-colors hover:bg-emerald-100"
               >
-                {tab.label}
+                Hari Ini
               </button>
+            )}
+            <button
+              type="button"
+              onClick={handlePrevMonth}
+              aria-label="Bulan sebelumnya"
+              title="Bulan sebelumnya"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 transition-colors hover:bg-slate-100"
+            >
+              <ChevronLeft className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={handleNextMonth}
+              aria-label="Bulan berikutnya"
+              title="Bulan berikutnya"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 transition-colors hover:bg-slate-100"
+            >
+              <ChevronRight className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+
+        <div className="p-2 sm:p-3.5">
+          {/* Legend */}
+          <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 px-1 text-[10px] text-slate-500 sm:text-[11px]">
+            <span>
+              Klik tanggal bertanda untuk melihat detail jadwal pelajaran PJOK
+              pada hari tersebut.
+            </span>
+            <div className="flex items-center gap-3">
+              <span className="inline-flex items-center gap-1">
+                <span className="h-2 w-2 rounded-full bg-emerald-600" />
+                Ada Jadwal
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="h-2.5 w-2.5 rounded-sm border-2 border-emerald-500 bg-white" />
+                Hari Ini
+              </span>
+            </div>
+          </div>
+
+          {/* Weekday Headers */}
+          <div className="grid grid-cols-7 gap-1 pb-1 text-center text-[10px] font-bold uppercase tracking-wide text-slate-500 sm:gap-1.5 sm:text-[11px]">
+            {WEEKDAY_HEADERS.map((label, idx) => (
+              <div
+                key={label}
+                className={idx === 6 ? 'text-rose-500' : 'text-slate-600'}
+              >
+                {label}
+              </div>
             ))}
           </div>
 
-          {/* Search Input */}
-          <div className="relative w-full sm:w-64">
-            <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-            <input
-              type="text"
-              value={classSearch}
-              onChange={(e) => setClassSearch(e.target.value)}
-              placeholder="Cari kelas (mis. VII A) / lokasi..."
-              className="w-full rounded-lg border border-slate-300 bg-white py-2 pr-3 pl-8 text-xs text-slate-800 focus:border-emerald-600 focus:outline-none"
-            />
-          </div>
-        </div>
+          {/* Date Grid */}
+          <div className="grid grid-cols-7 gap-1 sm:gap-1.5">
+            {calendarCells.map((cell) => {
+              if (!cell.iso || cell.dayNum === null) {
+                return (
+                  <div
+                    key={cell.key}
+                    aria-hidden="true"
+                    className="h-11 rounded-lg bg-slate-100/40 sm:h-16 md:h-[74px]"
+                  />
+                );
+              }
 
-        {/* Day Quick Filters */}
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setDayFilter('ALL')}
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition-colors ${
-              dayFilter === 'ALL'
-                ? 'border-slate-900 bg-slate-900 text-white'
-                : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
-            }`}
-          >
-            <CalendarDays className="h-3 w-3" />
-            <span>Semua Hari</span>
-          </button>
-          {PJOK_SCHEDULE_DAYS.map((day) => {
-            const active = dayFilter === day;
-            const hasSlots = availableDays.includes(day);
-            if (!hasSlots) return null;
-            const badge = getDayBadgeStyles(day);
-            return (
-              <button
-                key={day}
-                type="button"
-                onClick={() => setDayFilter(day)}
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition-colors ${
-                  active
-                    ? 'border-emerald-600 bg-emerald-600 text-white'
-                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                }`}
-              >
-                <span
-                  className={`h-1.5 w-1.5 rounded-full ${
-                    active ? 'bg-white' : badge.dot
+              const hasSchedule = cell.dayEntries.length > 0;
+              const badge = cell.scheduleDay
+                ? getDayBadgeStyles(cell.scheduleDay)
+                : null;
+              const isSelected = selectedPopupDateIso === cell.iso;
+
+              return (
+                <button
+                  key={cell.key}
+                  type="button"
+                  disabled={!hasSchedule}
+                  onClick={() => {
+                    if (hasSchedule && cell.iso) {
+                      setSelectedPopupDateIso(cell.iso);
+                    }
+                  }}
+                  title={
+                    hasSchedule
+                      ? `${formatIndonesianDateLabel(cell.iso)} · ${cell.dayEntries.length} jadwal PJOK (klik untuk detail)`
+                      : `${formatIndonesianDateLabel(cell.iso)} · Tidak ada jadwal PJOK`
+                  }
+                  className={`flex h-11 flex-col items-center justify-between rounded-lg border p-1 text-left transition-all sm:h-16 sm:items-stretch sm:p-1.5 md:h-[74px] ${
+                    hasSchedule
+                      ? isSelected
+                        ? 'cursor-pointer border-emerald-600 bg-emerald-100/80 ring-2 ring-emerald-500/40'
+                        : cell.isToday
+                          ? 'cursor-pointer border-emerald-500 bg-emerald-50/90 ring-2 ring-emerald-500/35 hover:bg-emerald-100/70'
+                          : 'cursor-pointer border-emerald-200 bg-white hover:border-emerald-400 hover:bg-emerald-50/70'
+                      : cell.isToday
+                        ? 'cursor-default border-emerald-400 bg-white ring-1 ring-emerald-400/50'
+                        : 'cursor-default border-slate-200/70 bg-white/70 opacity-65'
                   }`}
-                />
-                <span>{day}</span>
-              </button>
-            );
-          })}
+                >
+                  <div className="flex w-full items-center justify-between gap-0.5">
+                    <span
+                      className={`font-mono text-[11px] font-bold leading-none tabular-nums sm:text-xs ${
+                        cell.isToday
+                          ? 'text-emerald-700'
+                          : hasSchedule
+                            ? 'text-slate-900'
+                            : 'text-slate-400'
+                      }`}
+                    >
+                      {cell.dayNum}
+                    </span>
+
+                    {hasSchedule && badge && (
+                      <span
+                        className={`h-1.5 w-1.5 shrink-0 rounded-full sm:h-2 sm:w-2 ${badge.dot}`}
+                      />
+                    )}
+                  </div>
+
+                  {hasSchedule && (
+                    <div className="mt-auto w-full">
+                      {/* Mobile compact indicator */}
+                      <div className="flex justify-center sm:hidden">
+                        <span className="rounded bg-emerald-600 px-1 py-px font-mono text-[9px] font-bold leading-tight text-white tabular-nums">
+                          {cell.dayEntries.length}
+                        </span>
+                      </div>
+
+                      {/* Desktop / Tablet preview */}
+                      <div className="hidden space-y-0.5 sm:block">
+                        <div className="flex flex-wrap gap-0.5">
+                          {cell.dayEntries.slice(0, 2).map((entry) => (
+                            <span
+                              key={`${cell.iso}-${entry.id}`}
+                              className="truncate rounded bg-slate-900 px-1 py-px font-mono text-[9px] font-bold leading-tight text-white"
+                            >
+                              {entry.className}
+                            </span>
+                          ))}
+                          {cell.dayEntries.length > 2 && (
+                            <span className="rounded bg-emerald-100 px-1 py-px font-mono text-[9px] font-bold leading-tight text-emerald-800">
+                              +{cell.dayEntries.length - 2}
+                            </span>
+                          )}
+                        </div>
+                        <p className="hidden truncate text-[9px] font-semibold text-emerald-700 md:block">
+                          {cell.dayEntries.length} jadwal
+                        </p>
+                      </div>
+                    </div>
+                  )}
+                </button>
+              );
+            })}
+          </div>
         </div>
       </div>
 
-      {/* Per-Class Cards Grid */}
-      {groupedByClass.length === 0 ? (
-        <div className="mt-5 rounded-xl border border-dashed border-slate-200 bg-slate-50 px-4 py-10 text-center text-xs text-slate-500">
-          Tidak ada jadwal PJOK yang cocok dengan filter yang dipilih.
-        </div>
-      ) : (
-        <div className="mt-5 grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
-          {groupedByClass.map((group) => {
-            const isHighlighted =
-              highlightedClass !== 'Semua Kelas' &&
-              group.className === highlightedClass;
-            return (
-              <article
-                key={group.className}
-                className={`flex flex-col overflow-hidden rounded-xl border transition-colors ${
-                  isHighlighted
-                    ? 'border-emerald-400 bg-emerald-50/25'
-                    : 'border-slate-200 bg-white'
-                }`}
-              >
-                {/* Class Card Header */}
-                <div
-                  className={`flex items-center justify-between border-b px-3.5 py-2.5 sm:px-4 sm:py-3 ${
-                    isHighlighted
-                      ? 'border-emerald-200 bg-emerald-50/70'
-                      : 'border-slate-100 bg-slate-50/70'
-                  }`}
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <span
-                      className={`inline-flex h-8 min-w-[3.1rem] shrink-0 items-center justify-center rounded-lg px-2 font-display text-xs font-bold ${
-                        isHighlighted
-                          ? 'bg-emerald-600 text-white'
-                          : 'bg-slate-900 text-white'
-                      }`}
-                    >
-                      {group.className}
-                    </span>
-                    <div className="min-w-0">
-                      <h3 className="text-xs font-bold text-slate-900 truncate sm:text-sm">
-                        Kelas {group.className}
-                      </h3>
-                      <p className="text-[11px] text-slate-500 tabular-nums">
-                        {group.items.length} sesi PJOK/minggu
-                      </p>
-                    </div>
-                  </div>
-                  <GraduationCap
-                    className={`h-4 w-4 shrink-0 ${
-                      isHighlighted ? 'text-emerald-600' : 'text-slate-400'
-                    }`}
-                  />
-                </div>
-
-                {/* Sessions inside Class Card */}
-                <div className="divide-y divide-slate-100 p-3.5 sm:p-4 space-y-3">
-                  {group.items.map((item, idx) => {
-                    const badge = getDayBadgeStyles(item.day);
-                    return (
-                      <div
-                        key={item.id}
-                        className={idx > 0 ? 'pt-3 space-y-2' : 'space-y-2'}
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+      {/* Popup Modal: Daily Schedule Detail */}
+      {selectedPopupCell && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Jadwal PJOK ${selectedPopupCell.dateLabel}`}
+          onClick={() => setSelectedPopupDateIso(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
+          >
+            {/* Modal Header */}
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 bg-slate-50 px-4 py-3.5 sm:px-5">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  {selectedPopupCell.scheduleDay &&
+                    (() => {
+                      const badge = getDayBadgeStyles(
+                        selectedPopupCell.scheduleDay
+                      );
+                      return (
+                        <span
+                          className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[10px] font-bold ${badge.bg} ${badge.text} ${badge.border}`}
+                        >
                           <span
-                            className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-bold ${badge.bg} ${badge.text} ${badge.border}`}
-                          >
-                            <span
-                              className={`h-1.5 w-1.5 rounded-full ${badge.dot}`}
-                            />
-                            {item.day}
-                          </span>
-                          <span className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-bold text-slate-800 tabular-nums">
-                            <Clock className="h-3 w-3 text-emerald-600" />
-                            {item.startTime}–{item.endTime}
-                          </span>
-                        </div>
-
-                        <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
-                          <span className="font-semibold text-slate-700">
-                            {item.periodLabel}
-                          </span>
-                          <span>WIB</span>
-                        </div>
-
-                        {item.materialTopic && (
-                          <div className="flex items-start gap-1.5 text-xs text-slate-800">
-                            <BookOpen className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600" />
-                            <span className="font-semibold leading-snug">
-                              {item.materialTopic}
-                            </span>
-                          </div>
-                        )}
-
-                        <div className="grid grid-cols-1 gap-1 text-[11px] text-slate-600">
-                          {item.venue && (
-                            <div className="flex items-center gap-1.5 min-w-0">
-                              <MapPin className="h-3.5 w-3.5 shrink-0 text-sky-600" />
-                              <span className="truncate">{item.venue}</span>
-                            </div>
-                          )}
-                          {item.teacherName && (
-                            <div className="flex items-center gap-1.5 min-w-0">
-                              <UserCheck className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                              <span className="truncate">
-                                {item.teacherName}
-                              </span>
-                            </div>
-                          )}
-                        </div>
-
-                        {item.notes && (
-                          <p className="rounded-lg border border-slate-100 bg-slate-50 px-2.5 py-1.5 text-[11px] leading-relaxed text-slate-600">
-                            {item.notes}
-                          </p>
-                        )}
-                      </div>
-                    );
-                  })}
+                            className={`h-1.5 w-1.5 rounded-full ${badge.dot}`}
+                          />
+                          {selectedPopupCell.scheduleDay}
+                        </span>
+                      );
+                    })()}
+                  <span className="rounded-md bg-emerald-100 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-800 tabular-nums">
+                    {selectedPopupCell.dayEntries.length} jadwal pelajaran
+                  </span>
                 </div>
-              </article>
-            );
-          })}
+                <h3 className="mt-1.5 font-display text-base font-bold text-slate-900 sm:text-lg">
+                  {selectedPopupCell.dateLabel}
+                </h3>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setSelectedPopupDateIso(null)}
+                aria-label="Tutup popup jadwal"
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* Modal Body */}
+            <div className="max-h-[65vh] space-y-2.5 overflow-y-auto p-4 sm:p-5">
+              {selectedPopupCell.dayEntries.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 px-4 py-8 text-center text-xs text-slate-500">
+                  Tidak ada jadwal pelajaran PJOK pada tanggal ini.
+                </div>
+              ) : (
+                selectedPopupCell.dayEntries.map((item) => (
+                  <div
+                    key={item.id}
+                    className="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5 space-y-2"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="inline-flex h-7 min-w-[3.25rem] items-center justify-center rounded-lg bg-slate-900 px-2.5 font-display text-xs font-bold text-white">
+                        Kelas {item.className}
+                      </span>
+                      <div className="flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2 py-1 font-mono text-[11px] font-bold text-slate-900 tabular-nums">
+                        <Clock className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                        <span>
+                          {item.startTime} – {item.endTime} WIB
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-600">
+                      <span className="font-semibold text-slate-700">
+                        {item.periodLabel}
+                      </span>
+                      {item.venue && (
+                        <span className="inline-flex items-center gap-1">
+                          <MapPin className="h-3 w-3 shrink-0 text-sky-600" />
+                          <span>{item.venue}</span>
+                        </span>
+                      )}
+                      {item.teacherName && (
+                        <span className="inline-flex items-center gap-1">
+                          <UserCheck className="h-3 w-3 shrink-0 text-slate-400" />
+                          <span>{item.teacherName}</span>
+                        </span>
+                      )}
+                    </div>
+
+                    {item.materialTopic && (
+                      <div className="flex items-start gap-1.5 text-xs text-slate-900">
+                        <BookOpen className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                        <span className="font-semibold leading-snug">
+                          {item.materialTopic}
+                        </span>
+                      </div>
+                    )}
+
+                    {item.notes && (
+                      <p className="rounded-lg border border-amber-300 border-l-4 border-l-amber-500 bg-amber-100/95 px-2.5 py-1.5 text-[11px] font-semibold leading-snug text-amber-950">
+                        <span className="mr-1 font-bold uppercase tracking-wide text-amber-800">
+                          Catatan:
+                        </span>
+                        {item.notes}
+                      </p>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+
+            {/* Modal Footer */}
+            <div className="flex justify-end border-t border-slate-100 bg-slate-50 px-4 py-3 sm:px-5">
+              <button
+                type="button"
+                onClick={() => setSelectedPopupDateIso(null)}
+                className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-slate-800"
+              >
+                Tutup
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </section>

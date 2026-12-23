@@ -68,6 +68,8 @@ export interface GradeRecord {
   updatedAt: string;
 }
 
+export type BehaviorGrade = 'A' | 'B' | 'C' | 'D';
+
 export interface AttendanceRecord {
   id: string;
   studentId: string;
@@ -79,6 +81,12 @@ export interface AttendanceRecord {
   whatsappMessage: string;
   whatsappUrl?: string;
   notifiedAt?: string;
+  /** Optional A–D behavior grade per meeting; defaults to 'B' when omitted. */
+  behaviorGrade?: BehaviorGrade;
+  /** Optional manual teacher note supplementing the auto-generated description. */
+  behaviorNote?: string;
+  /** Optional meeting material/topic used for auto behavior description. */
+  materialTopic?: string;
 }
 
 export interface NotificationRecord {
@@ -294,6 +302,8 @@ export interface PjokScheduleEntry {
   id: string;
   className: string;
   day: PjokScheduleDay;
+  /** Optional YYYY-MM-DD. Blank/undefined means weekly recurring by day. */
+  date?: string;
   periodLabel: string;
   startTime: string;
   endTime: string;

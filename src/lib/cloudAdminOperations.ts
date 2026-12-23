@@ -4,6 +4,7 @@ import type {
   AttendanceMethod,
   AttendanceRecord,
   AttendanceStatus,
+  BehaviorGrade,
   ExamQuestion,
   ExamSettings,
   FutsalGenderCategory,
@@ -1514,7 +1515,14 @@ export function applyManualAttendanceBatchCloudLocal(
   params: {
     date?: string;
     time?: string;
-    entries: Array<{ studentId: string; status: AttendanceStatus }>;
+    materialTopic?: string;
+    entries: Array<{
+      studentId: string;
+      status: AttendanceStatus;
+      behaviorGrade?: BehaviorGrade;
+      behaviorNote?: string;
+      materialTopic?: string;
+    }>;
   }
 ): {
   nextPayload: AdminDashboardPayload;
@@ -1535,11 +1543,37 @@ export function applyManualAttendanceBatchCloudLocal(
     'Sakit',
     'Alpa',
   ];
-  const dedupedEntries = new Map<string, AttendanceStatus>();
+  const normalizeBhv = (raw: unknown): BehaviorGrade => {
+    const v = String(raw ?? '').trim().toUpperCase();
+    return v === 'A' || v === 'B' || v === 'C' || v === 'D' ? v : 'B';
+  };
+  const cleanBatchMaterial = String(params.materialTopic ?? '')
+    .trim()
+    .slice(0, 160);
+  const dedupedEntries = new Map<
+    string,
+    {
+      status: AttendanceStatus;
+      behaviorGrade: BehaviorGrade;
+      behaviorNote: string;
+      materialTopic: string;
+      hasBehaviorGrade: boolean;
+      hasBehaviorNote: boolean;
+    }
+  >();
   for (const item of params.entries) {
     const sid = item.studentId.trim();
     if (sid && validStatuses.includes(item.status)) {
-      dedupedEntries.set(sid, item.status);
+      dedupedEntries.set(sid, {
+        status: item.status,
+        behaviorGrade: normalizeBhv(item.behaviorGrade),
+        behaviorNote: String(item.behaviorNote ?? '').trim().slice(0, 400),
+        materialTopic: String(item.materialTopic ?? cleanBatchMaterial)
+          .trim()
+          .slice(0, 160),
+        hasBehaviorGrade: item.behaviorGrade !== undefined,
+        hasBehaviorNote: item.behaviorNote !== undefined,
+      });
     }
   }
 
@@ -1552,7 +1586,8 @@ export function applyManualAttendanceBatchCloudLocal(
     whatsappUrl: string;
   }> = [];
 
-  for (const [studentId, resolvedStatus] of dedupedEntries.entries()) {
+  for (const [studentId, entryData] of dedupedEntries.entries()) {
+    const resolvedStatus = entryData.status;
     const student = studentMap.get(studentId);
     if (!student) continue;
 
@@ -1578,6 +1613,16 @@ export function applyManualAttendanceBatchCloudLocal(
     const shouldNotifyParent =
       isAbsent && (!existing || existing.status !== resolvedStatus);
 
+    const resolvedBehaviorGrade: BehaviorGrade = entryData.hasBehaviorGrade
+      ? entryData.behaviorGrade
+      : normalizeBhv(existing?.behaviorGrade);
+    const resolvedBehaviorNote = entryData.hasBehaviorNote
+      ? entryData.behaviorNote
+      : String(existing?.behaviorNote ?? '').trim().slice(0, 400);
+    const resolvedMaterialTopic =
+      entryData.materialTopic ||
+      String(existing?.materialTopic ?? '').trim().slice(0, 160);
+
     const savedRecord: AttendanceRecord = existing
       ? {
           ...existing,
@@ -1588,6 +1633,9 @@ export function applyManualAttendanceBatchCloudLocal(
           whatsappUrl: waUrl,
           whatsappNotified: isAbsent ? true : existing.whatsappNotified,
           notifiedAt: isAbsent ? now.toISOString() : existing.notifiedAt,
+          behaviorGrade: resolvedBehaviorGrade,
+          behaviorNote: resolvedBehaviorNote || undefined,
+          materialTopic: resolvedMaterialTopic || undefined,
         }
       : {
           id: `att-man-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -1600,6 +1648,9 @@ export function applyManualAttendanceBatchCloudLocal(
           whatsappMessage: waMessage,
           whatsappUrl: waUrl,
           notifiedAt: isAbsent ? now.toISOString() : undefined,
+          behaviorGrade: resolvedBehaviorGrade,
+          ...(resolvedBehaviorNote ? { behaviorNote: resolvedBehaviorNote } : {}),
+          ...(resolvedMaterialTopic ? { materialTopic: resolvedMaterialTopic } : {}),
         };
 
     updatedByKey.set(`${student.id}::${targetDate}`, savedRecord);
@@ -3321,6 +3372,8 @@ export function applySavePjokScheduleEntryCloudLocal(
     return { ok: false, error: 'Hari pelajaran wajib dipilih.' };
   }
 
+  const rawDate = String(input.date ?? '').trim();
+  const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : '';
   const startTime = normalizeScheduleTime(input.startTime, '07:00');
   const endTime = normalizeScheduleTime(input.endTime, '08:20');
   const periodLabel = String(input.periodLabel ?? 'Jam ke-1–2').trim().slice(0, 48);
@@ -3352,6 +3405,7 @@ export function applySavePjokScheduleEntryCloudLocal(
           `sch-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     className: cleanClass,
     day: cleanDay,
+    ...(cleanDate ? { date: cleanDate } : {}),
     periodLabel: periodLabel || 'Jam ke-1–2',
     startTime,
     endTime,

@@ -164,6 +164,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'id', 'studentId', 'date', 'time', 'status', 'method',
           'whatsappNotified', 'whatsappMessage', 'whatsappUrl', 'notifiedAt',
+          'behaviorGrade', 'behaviorNote', 'materialTopic',
           'ownerUid', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.id) &&
@@ -176,6 +177,9 @@ service cloud.firestore {
         isOptionalString(data, 'whatsappMessage', 800) &&
         isOptionalString(data, 'whatsappUrl', 1200) &&
         isOptionalString(data, 'notifiedAt', 64) &&
+        (!('behaviorGrade' in data) || data.behaviorGrade in ['A', 'B', 'C', 'D']) &&
+        isOptionalString(data, 'behaviorNote', 400) &&
+        isOptionalString(data, 'materialTopic', 160) &&
         isValidId(data.ownerUid) &&
         data.ownerUid == request.auth.uid &&
         data.createdAt is timestamp &&
@@ -452,7 +456,8 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'date', 'time', 'status', 'method', 'whatsappNotified',
-          'whatsappMessage', 'whatsappUrl', 'notifiedAt', 'updatedAt'
+          'whatsappMessage', 'whatsappUrl', 'notifiedAt',
+          'behaviorGrade', 'behaviorNote', 'materialTopic', 'updatedAt'
         ]);
       allow delete: if isValidId(attendanceId) && isAdmin();
     }

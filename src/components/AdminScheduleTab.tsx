@@ -69,6 +69,7 @@ import {
   formatIndonesianMonthLabel,
   formatScheduleSlotShort,
   getDayBadgeStyles,
+  getIndonesianDayFromDate,
   sanitizeAgendaDate,
   sortPjokScheduleEntries,
 } from '../utils/pjokSchedule.ts';
@@ -232,6 +233,26 @@ type ScheduleRealtimeState =
   | 'today_past'
   | 'other_day';
 
+function formatShortIndonesianDate(isoDate: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(isoDate || '').trim());
+  if (!m) return isoDate;
+  const months = [
+    'Jan',
+    'Feb',
+    'Mar',
+    'Apr',
+    'Mei',
+    'Jun',
+    'Jul',
+    'Agt',
+    'Sep',
+    'Okt',
+    'Nov',
+    'Des',
+  ];
+  return `${Number(m[3])} ${months[Number(m[2]) - 1] ?? ''} ${m[1]}`;
+}
+
 function getScheduleRealtimeStatus(
   item: PjokScheduleEntry,
   now: Date
@@ -240,9 +261,16 @@ function getScheduleRealtimeStatus(
   minutesUntilStart: number | null;
   minutesLeft: number | null;
 } {
-  const targetDow = DAY_TO_JS_INDEX[item.day];
-  if (now.getDay() !== targetDow) {
-    return { state: 'other_day', minutesUntilStart: null, minutesLeft: null };
+  if (item.date) {
+    const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    if (item.date !== todayIso) {
+      return { state: 'other_day', minutesUntilStart: null, minutesLeft: null };
+    }
+  } else {
+    const targetDow = DAY_TO_JS_INDEX[item.day];
+    if (now.getDay() !== targetDow) {
+      return { state: 'other_day', minutesUntilStart: null, minutesLeft: null };
+    }
   }
   const startMins = parseTimeToMinutes(item.startTime);
   const endMins = parseTimeToMinutes(item.endTime);
@@ -330,6 +358,7 @@ export function AdminScheduleTab({
   );
   const [formCustomClass, setFormCustomClass] = useState('');
   const [formDay, setFormDay] = useState<PjokScheduleDay>('Senin');
+  const [formDate, setFormDate] = useState('');
   const [formPeriodLabel, setFormPeriodLabel] = useState('Jam ke-1–2');
   const [formStartTime, setFormStartTime] = useState('07:00');
   const [formEndTime, setFormEndTime] = useState('08:20');
@@ -516,7 +545,7 @@ export function AdminScheduleTab({
   const weekAgendaByScheduleId = useMemo(() => {
     const map = new Map<string, PjokAgendaEntry>();
     schedules.forEach((sch) => {
-      const targetDate = weekDateByDay[sch.day];
+      const targetDate = sch.date || weekDateByDay[sch.day];
       const exactMatch = agendas.find(
         (a) => a.date === targetDate && a.scheduleId === sch.id
       );
@@ -571,7 +600,7 @@ export function AdminScheduleTab({
     item: PjokScheduleEntry,
     manualNotes?: string
   ): Promise<{ ok: boolean; error?: string }> {
-    const targetDate = weekDateByDay[item.day];
+    const targetDate = item.date || weekDateByDay[item.day];
     const existing = weekAgendaByScheduleId.get(item.id);
     const liveAtt = computeClassAttendanceForDate(
       item.className,
@@ -835,6 +864,7 @@ export function AdminScheduleTab({
       setFormCustomClass(chosenClass);
     }
     setFormDay(dayFilter !== 'ALL' ? dayFilter : 'Senin');
+    setFormDate('');
     setFormPeriodLabel('Jam ke-1–2');
     setFormStartTime('07:00');
     setFormEndTime('08:20');
@@ -856,6 +886,7 @@ export function AdminScheduleTab({
       setFormCustomClass(entry.className);
     }
     setFormDay(entry.day);
+    setFormDate(entry.date || '');
     setFormPeriodLabel(entry.periodLabel || 'Jam ke-1–2');
     setFormStartTime(entry.startTime);
     setFormEndTime(entry.endTime);
@@ -888,6 +919,7 @@ export function AdminScheduleTab({
       id: editingId,
       className: effectiveClass,
       day: formDay,
+      date: formDate.trim() || undefined,
       periodLabel: formPeriodLabel.trim() || 'Jam ke-1–2',
       startTime: formStartTime,
       endTime: formEndTime,
@@ -1820,13 +1852,23 @@ export function AdminScheduleTab({
                                   {item.day}
                                 </span>
                                 <span
-                                  title="Tanggal minggu ini"
-                                  className="font-mono text-[10px] text-slate-500 tabular-nums"
+                                  title={
+                                    item.date
+                                      ? `Tanggal khusus: ${formatIndonesianDateLabel(item.date)}`
+                                      : 'Tanggal minggu ini (jadwal rutin mingguan)'
+                                  }
+                                  className={`font-mono text-[10px] tabular-nums ${
+                                    item.date
+                                      ? 'font-semibold text-emerald-700'
+                                      : 'text-slate-500'
+                                  }`}
                                 >
-                                  {resolveCurrentWeekDateForDay(
-                                    item.day,
-                                    nowTick
-                                  )}
+                                  {item.date
+                                    ? formatShortIndonesianDate(item.date)
+                                    : resolveCurrentWeekDateForDay(
+                                        item.day,
+                                        nowTick
+                                      )}
                                 </span>
                                 {rt.state === 'live' && (
                                   <span className="inline-flex items-center gap-1 rounded bg-amber-500 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-white">
@@ -2192,8 +2234,19 @@ export function AdminScheduleTab({
                               />
                               {item.day}
                             </span>
-                            <span className="font-mono text-[10px] text-slate-500 tabular-nums">
-                              {resolveCurrentWeekDateForDay(item.day, nowTick)}
+                            <span
+                              className={`font-mono text-[10px] tabular-nums ${
+                                item.date
+                                  ? 'font-semibold text-emerald-700'
+                                  : 'text-slate-500'
+                              }`}
+                            >
+                              {item.date
+                                ? formatShortIndonesianDate(item.date)
+                                : resolveCurrentWeekDateForDay(
+                                    item.day,
+                                    nowTick
+                                  )}
                             </span>
                             {rt.state === 'live' && (
                               <span className="inline-flex items-center gap-1 rounded bg-amber-500 px-1.5 py-0.5 text-[9px] font-bold uppercase text-white">
@@ -3150,6 +3203,42 @@ export function AdminScheduleTab({
                     ))}
                   </select>
                 </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">
+                  Tanggal Pelajaran (Opsional)
+                </label>
+                <div className="mt-1 flex items-center gap-2">
+                  <input
+                    type="date"
+                    value={formDate}
+                    onChange={(e) => {
+                      const nextDate = e.target.value;
+                      setFormDate(nextDate);
+                      if (nextDate) {
+                        const detectedDay = getIndonesianDayFromDate(nextDate);
+                        if (detectedDay && detectedDay !== 'Minggu') {
+                          setFormDay(detectedDay);
+                        }
+                      }
+                    }}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-slate-800 tabular-nums focus:border-emerald-600 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setFormDate('')}
+                    disabled={!formDate}
+                    className="shrink-0 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-45"
+                  >
+                    Kosongkan
+                  </button>
+                </div>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  {formDate
+                    ? `Jadwal khusus tanggal ${formatIndonesianDateLabel(formDate)}.`
+                    : 'Kosongkan jika jadwal berulang setiap minggu sesuai hari pelajaran.'}
+                </p>
               </div>
 
               <div className="grid grid-cols-3 gap-2.5">

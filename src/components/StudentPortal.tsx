@@ -2,6 +2,7 @@ import {
   Activity,
   Award,
   BookOpen,
+  CalendarDays,
   ClipboardCheck,
   Compass,
   CreditCard,
@@ -37,6 +38,7 @@ import type {
   ExamQuestion,
   LmsModule,
   LmsModuleProgress,
+  PjokScheduleEntry,
   PublicExamPayload,
   StudentOnlineActivity,
   StudentPortalPayload,
@@ -80,10 +82,12 @@ import { ExamPracticeView } from './ExamPracticeView.tsx';
 import { FutAthleteCard } from './FutAthleteCard.tsx';
 import { FutsalRegistrationView } from './FutsalRegistrationView.tsx';
 import { StudentLmsWorkspace } from './StudentLmsWorkspace.tsx';
+import { StudentScheduleView } from './StudentScheduleView.tsx';
 
 interface StudentPortalProps {
   token: string;
   payload: StudentPortalPayload;
+  schedules?: PjokScheduleEntry[];
   onRefresh: () => Promise<void>;
   onLockChange?: (locked: boolean) => void;
   initialTab?: 'rapor' | 'exam';
@@ -93,6 +97,7 @@ interface StudentPortalProps {
 export function StudentPortal({
   token,
   payload,
+  schedules,
   onRefresh,
   onLockChange,
   initialTab,
@@ -106,8 +111,13 @@ export function StudentPortal({
     availableSemesters,
   } = payload;
 
+  const effectiveSchedules = useMemo(
+    () => schedules ?? [],
+    [schedules]
+  );
+
   const [activePortalTab, setActivePortalTab] = useState<
-    'rapor' | 'lms' | 'exam' | 'futsal'
+    'rapor' | 'schedule' | 'lms' | 'exam' | 'futsal'
   >(() => (initialTab === 'exam' ? 'exam' : 'rapor'));
   const [selectedSemester, setSelectedSemester] = useState<string>(
     settings.activeSemester
@@ -402,6 +412,7 @@ export function StudentPortal({
   }, [token, cloudLmsStudentMenuEnabled, settings.lmsMenuEnabled]);
 
   const isFutsalMenuVisible = settings.futsalMenuEnabled !== false;
+  const isScheduleMenuVisible = settings.pjokScheduleMenuEnabled !== false;
   const isExamMenuVisible = studentExamPayload.settings.isPublished !== false;
 
   useEffect(() => {
@@ -434,6 +445,12 @@ export function StudentPortal({
       setActivePortalTab('rapor');
     }
   }, [isFutsalMenuVisible, activePortalTab]);
+
+  useEffect(() => {
+    if (!isScheduleMenuVisible && activePortalTab === 'schedule') {
+      setActivePortalTab('rapor');
+    }
+  }, [isScheduleMenuVisible, activePortalTab]);
 
   function handleLmsProgressUpdated(
     nextProgress: Record<string, LmsModuleProgress>
@@ -936,7 +953,7 @@ export function StudentPortal({
   ]);
 
   return (
-    <main className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
+    <main className="mx-auto max-w-7xl px-4 pt-6 pb-24 sm:px-6 sm:pt-8 md:pb-8 lg:px-8">
       {/* Header & Semester Filter */}
       <section className="rounded-2xl border border-slate-200 bg-white p-6">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
@@ -1042,88 +1059,189 @@ export function StudentPortal({
         </div>
       </section>
 
-      {/* Menu Switcher: Rapor & Analitik vs LMS Pembelajaran */}
-      <div className="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-2">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setActivePortalTab('rapor')}
-            className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition-colors ${
-              activePortalTab === 'rapor'
-                ? 'bg-slate-900 text-white'
-                : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-            }`}
+      {/* Menu Switcher: Rapor & Analitik vs Jadwal vs LMS Pembelajaran */}
+      {(() => {
+        const visibleTabCount =
+          1 +
+          (isScheduleMenuVisible ? 1 : 0) +
+          (isLmsMenuVisible ? 1 : 0) +
+          (isExamMenuVisible ? 1 : 0) +
+          (isFutsalMenuVisible ? 1 : 0);
+        const mobileGridColsClass =
+          visibleTabCount >= 5
+            ? 'grid-cols-5'
+            : visibleTabCount === 4
+              ? 'grid-cols-4'
+              : visibleTabCount === 3
+                ? 'grid-cols-3'
+                : visibleTabCount === 2
+                  ? 'grid-cols-2'
+                  : 'grid-cols-1';
+        return (
+          <div
+            role="navigation"
+            aria-label="Menu Utama Portal Siswa"
+            className={`fixed inset-x-0 bottom-0 z-40 grid ${mobileGridColsClass} items-end gap-1 border-t border-slate-200/90 bg-white/95 px-2 pt-1.5 pb-[calc(0.45rem+env(safe-area-inset-bottom))] shadow-[0_-6px_24px_-6px_rgba(15,23,42,0.12)] backdrop-blur-md md:static md:z-auto md:mt-6 md:flex md:flex-wrap md:items-center md:justify-between md:gap-3 md:rounded-2xl md:border md:border-slate-200 md:bg-white md:p-2 md:shadow-none md:backdrop-blur-none`}
           >
-            <Trophy className="h-4 w-4" />
-            <span>Rapor Nilai & Analitik Bakat</span>
-          </button>
-
-          {isLmsMenuVisible && (
-            <button
-              type="button"
-              onClick={() => setActivePortalTab('lms')}
-              className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition-colors ${
-                activePortalTab === 'lms'
-                  ? 'bg-emerald-600 text-white'
-                  : 'text-slate-700 hover:bg-emerald-50 hover:text-emerald-800'
-              }`}
-            >
-              <BookOpen className="h-4 w-4" />
-              <span>LMS · LK 1 Materi & LK 2 Latihan</span>
-              <span
-                className={`rounded-md px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums ${
-                  activePortalTab === 'lms'
-                    ? 'bg-emerald-800 text-amber-300'
-                    : 'bg-amber-100 text-amber-900'
+            <div className="contents md:flex md:flex-wrap md:items-center md:gap-1.5">
+              <button
+                type="button"
+                onClick={() => setActivePortalTab('rapor')}
+                title="Rapor Nilai & Analitik Bakat"
+                aria-label="Rapor Nilai & Analitik Bakat"
+                aria-current={activePortalTab === 'rapor' ? 'page' : undefined}
+                className={`flex h-12 w-full flex-col items-center justify-center gap-1 rounded-xl transition-colors whitespace-nowrap shrink-0 md:inline-flex md:h-auto md:w-auto md:flex-row md:gap-2 md:px-4 md:py-2 md:text-xs md:font-semibold ${
+                  activePortalTab === 'rapor'
+                    ? 'bg-slate-900 text-white shadow-xs md:shadow-none'
+                    : 'text-slate-500 hover:bg-slate-100 hover:text-slate-900 md:text-slate-600'
                 }`}
               >
-                {lmsSummary.totalPoints} Poin
-              </span>
-            </button>
-          )}
-          {isExamMenuVisible && (
-            <button
-              type="button"
-              onClick={() => setActivePortalTab('exam')}
-              className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition-colors ${
-                activePortalTab === 'exam'
-                  ? 'bg-slate-900 text-white'
-                  : 'text-slate-700 hover:bg-emerald-50 hover:text-emerald-800'
-              }`}
-            >
-              <ClipboardCheck className="h-4 w-4 text-emerald-500" />
-              <span>Ujian PJOK</span>
-            </button>
-          )}
-          {isFutsalMenuVisible && (
-            <button
-              type="button"
-              onClick={() => setActivePortalTab('futsal')}
-              className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition-colors ${
-                activePortalTab === 'futsal'
-                  ? 'bg-slate-900 text-white'
-                  : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
-              }`}
-            >
-              <Sparkles className="h-4 w-4 text-emerald-500" />
-              <span>Daftar Ekskul Futsal</span>
-            </button>
-          )}
-        </div>
+                <Trophy className="h-4 w-4" />
+                <span className="text-[10px] font-semibold leading-none md:hidden">
+                  Rapor
+                </span>
+                <span className="hidden md:inline">
+                  Rapor Nilai & Analitik Bakat
+                </span>
+              </button>
 
-        {activePortalTab === 'rapor' && isLmsMenuVisible && (
-          <button
-            type="button"
-            onClick={() => setActivePortalTab('lms')}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800 transition-colors hover:bg-emerald-100"
-          >
-            <Award className="h-3.5 w-3.5" />
-            <span>Buka Menu LMS & Kumpulkan Poin</span>
-          </button>
-        )}
-      </div>
+              {isScheduleMenuVisible && (
+                <button
+                  type="button"
+                  onClick={() => setActivePortalTab('schedule')}
+                  title="Jadwal Pelajaran PJOK"
+                  aria-label="Jadwal Pelajaran PJOK"
+                  aria-current={
+                    activePortalTab === 'schedule' ? 'page' : undefined
+                  }
+                  className={`flex h-12 w-full flex-col items-center justify-center gap-1 rounded-xl transition-colors whitespace-nowrap shrink-0 md:inline-flex md:h-auto md:w-auto md:flex-row md:gap-2 md:px-4 md:py-2 md:text-xs md:font-semibold ${
+                    activePortalTab === 'schedule'
+                      ? 'bg-sky-600 text-white shadow-xs md:shadow-none'
+                      : 'text-slate-500 hover:bg-sky-50 hover:text-sky-900 md:text-slate-700'
+                  }`}
+                >
+                  <CalendarDays
+                    className={`h-4 w-4 ${
+                      activePortalTab === 'schedule'
+                        ? 'text-white'
+                        : 'text-sky-600 md:text-sky-600'
+                    }`}
+                  />
+                  <span className="text-[10px] font-semibold leading-none md:hidden">
+                    Jadwal
+                  </span>
+                  <span className="hidden md:inline">Jadwal Pelajaran</span>
+                </button>
+              )}
 
-      {activePortalTab === 'futsal' && isFutsalMenuVisible ? (
+              {isLmsMenuVisible && (
+                <button
+                  type="button"
+                  onClick={() => setActivePortalTab('lms')}
+                  title="LMS · LK 1 Materi & LK 2 Latihan"
+                  aria-label="LMS · LK 1 Materi & LK 2 Latihan"
+                  aria-current={activePortalTab === 'lms' ? 'page' : undefined}
+                  className={`relative flex h-12 w-full flex-col items-center justify-center gap-1 rounded-xl transition-colors whitespace-nowrap shrink-0 md:inline-flex md:h-auto md:w-auto md:flex-row md:gap-2 md:px-4 md:py-2 md:text-xs md:font-semibold ${
+                    activePortalTab === 'lms'
+                      ? 'bg-emerald-600 text-white shadow-xs md:shadow-none'
+                      : 'text-slate-500 hover:bg-emerald-50 hover:text-emerald-800 md:text-slate-700'
+                  }`}
+                >
+                  <BookOpen className="h-4 w-4" />
+                  <span className="text-[10px] font-semibold leading-none md:hidden">
+                    LMS
+                  </span>
+                  <span className="hidden md:inline">
+                    LMS · LK 1 Materi & LK 2 Latihan
+                  </span>
+                  <span
+                    className={`hidden rounded-md px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums md:inline-flex ${
+                      activePortalTab === 'lms'
+                        ? 'bg-emerald-800 text-amber-300'
+                        : 'bg-amber-100 text-amber-900'
+                    }`}
+                  >
+                    {lmsSummary.totalPoints} Poin
+                  </span>
+                </button>
+              )}
+              {isExamMenuVisible && (
+                <button
+                  type="button"
+                  onClick={() => setActivePortalTab('exam')}
+                  title="Ujian PJOK"
+                  aria-label="Ujian PJOK"
+                  aria-current={activePortalTab === 'exam' ? 'page' : undefined}
+                  className={`flex h-12 w-full flex-col items-center justify-center gap-1 rounded-xl transition-colors whitespace-nowrap shrink-0 md:inline-flex md:h-auto md:w-auto md:flex-row md:gap-2 md:px-4 md:py-2 md:text-xs md:font-semibold ${
+                    activePortalTab === 'exam'
+                      ? 'bg-slate-900 text-white shadow-xs md:shadow-none'
+                      : 'text-slate-500 hover:bg-emerald-50 hover:text-emerald-800 md:text-slate-700'
+                  }`}
+                >
+                  <ClipboardCheck
+                    className={`h-4 w-4 ${
+                      activePortalTab === 'exam'
+                        ? 'text-emerald-400'
+                        : 'text-emerald-600 md:text-emerald-500'
+                    }`}
+                  />
+                  <span className="text-[10px] font-semibold leading-none md:hidden">
+                    Ujian
+                  </span>
+                  <span className="hidden md:inline">Ujian PJOK</span>
+                </button>
+              )}
+              {isFutsalMenuVisible && (
+                <button
+                  type="button"
+                  onClick={() => setActivePortalTab('futsal')}
+                  title="Daftar Ekskul Futsal"
+                  aria-label="Daftar Ekskul Futsal"
+                  aria-current={
+                    activePortalTab === 'futsal' ? 'page' : undefined
+                  }
+                  className={`flex h-12 w-full flex-col items-center justify-center gap-1 rounded-xl transition-colors whitespace-nowrap shrink-0 md:inline-flex md:h-auto md:w-auto md:flex-row md:gap-2 md:px-4 md:py-2 md:text-xs md:font-semibold ${
+                    activePortalTab === 'futsal'
+                      ? 'bg-slate-900 text-white shadow-xs md:shadow-none'
+                      : 'text-slate-500 hover:bg-slate-100 hover:text-slate-900 md:text-slate-700'
+                  }`}
+                >
+                  <Sparkles
+                    className={`h-4 w-4 ${
+                      activePortalTab === 'futsal'
+                        ? 'text-emerald-400'
+                        : 'text-emerald-600 md:text-emerald-500'
+                    }`}
+                  />
+                  <span className="text-[10px] font-semibold leading-none md:hidden">
+                    Futsal
+                  </span>
+                  <span className="hidden md:inline">Daftar Ekskul Futsal</span>
+                </button>
+              )}
+            </div>
+
+            {activePortalTab === 'rapor' && isLmsMenuVisible && (
+              <button
+                type="button"
+                onClick={() => setActivePortalTab('lms')}
+                className="hidden items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800 transition-colors hover:bg-emerald-100 md:inline-flex"
+              >
+                <Award className="h-3.5 w-3.5" />
+                <span>Buka Menu LMS & Kumpulkan Poin</span>
+              </button>
+            )}
+          </div>
+        );
+      })()}
+
+      {activePortalTab === 'schedule' && isScheduleMenuVisible ? (
+        <StudentScheduleView
+          className={student.className}
+          teacherName={settings.teacherName}
+          schedules={effectiveSchedules}
+        />
+      ) : activePortalTab === 'futsal' && isFutsalMenuVisible ? (
         <div className="mt-4">
           <FutsalRegistrationView
             schoolName={settings.schoolName}

@@ -210,6 +210,13 @@
         "whatsappMessage": { "type": "string", "maxLength": 800 },
         "whatsappUrl": { "type": "string", "maxLength": 1200 },
         "notifiedAt": { "type": "string", "maxLength": 64 },
+        "behaviorGrade": {
+          "type": "string",
+          "enum": ["A", "B", "C", "D"],
+          "maxLength": 2
+        },
+        "behaviorNote": { "type": "string", "maxLength": 400 },
+        "materialTopic": { "type": "string", "maxLength": 160 },
         "ownerUid": {
           "type": "string",
           "maxLength": 128,

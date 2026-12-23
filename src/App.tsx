@@ -1515,6 +1515,7 @@ export default function App() {
                   <StudentPortal
                     token={token}
                     payload={studentData}
+                    schedules={effectivePublicSchedules}
                     initialTab={pendingOpenStudentExam ? 'exam' : undefined}
                     onInitialTabConsumed={() => setPendingOpenStudentExam(false)}
                     onRefresh={() => fetchStudentPortal(token)}

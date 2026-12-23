@@ -45,6 +45,7 @@ import type {
   AttendanceMethod,
   AttendanceRecord,
   AttendanceStatus,
+  BehaviorGrade,
   ChangeHistoryEntry,
   DeviceCategory,
   ExamAttemptRecord,
@@ -3344,10 +3345,17 @@ async function startServer() {
     '/api/admin/attendance/manual-batch',
     requireAuth('admin'),
     async (req, res) => {
-      const { date, time, entries } = req.body as {
+      const { date, time, materialTopic: batchMaterialTopic, entries } = req.body as {
         date?: string;
         time?: string;
-        entries?: Array<{ studentId?: string; status?: AttendanceStatus }>;
+        materialTopic?: string;
+        entries?: Array<{
+          studentId?: string;
+          status?: AttendanceStatus;
+          behaviorGrade?: BehaviorGrade;
+          behaviorNote?: string;
+          materialTopic?: string;
+        }>;
       };
 
       if (!Array.isArray(entries) || entries.length === 0) {
@@ -3364,12 +3372,38 @@ async function startServer() {
         'Sakit',
         'Alpa',
       ];
-      const dedupedEntries = new Map<string, AttendanceStatus>();
+      const normalizeBhv = (raw: unknown): BehaviorGrade => {
+        const v = String(raw ?? '').trim().toUpperCase();
+        return v === 'A' || v === 'B' || v === 'C' || v === 'D' ? v : 'B';
+      };
+      const cleanBatchMaterial = String(batchMaterialTopic ?? '')
+        .trim()
+        .slice(0, 160);
+      const dedupedEntries = new Map<
+        string,
+        {
+          status: AttendanceStatus;
+          behaviorGrade: BehaviorGrade;
+          behaviorNote: string;
+          materialTopic: string;
+          hasBehaviorGrade: boolean;
+          hasBehaviorNote: boolean;
+        }
+      >();
       for (const item of entries) {
         const sid = typeof item?.studentId === 'string' ? item.studentId.trim() : '';
         const st = item?.status;
         if (sid && st && validStatuses.includes(st)) {
-          dedupedEntries.set(sid, st);
+          dedupedEntries.set(sid, {
+            status: st,
+            behaviorGrade: normalizeBhv(item?.behaviorGrade),
+            behaviorNote: String(item?.behaviorNote ?? '').trim().slice(0, 400),
+            materialTopic: String(item?.materialTopic ?? cleanBatchMaterial)
+              .trim()
+              .slice(0, 160),
+            hasBehaviorGrade: item?.behaviorGrade !== undefined,
+            hasBehaviorNote: item?.behaviorNote !== undefined,
+          });
         }
       }
 
@@ -3394,7 +3428,8 @@ async function startServer() {
         whatsappUrl: string;
       }> = [];
 
-      for (const [studentId, resolvedStatus] of dedupedEntries.entries()) {
+      for (const [studentId, entryData] of dedupedEntries.entries()) {
+        const resolvedStatus = entryData.status;
         const student = db.students.find((s) => s.id === studentId);
         if (!student) continue;
 
@@ -3430,6 +3465,16 @@ async function startServer() {
           );
         }
 
+        const resolvedBehaviorGrade: BehaviorGrade = entryData.hasBehaviorGrade
+          ? entryData.behaviorGrade
+          : normalizeBhv(existing?.behaviorGrade);
+        const resolvedBehaviorNote = entryData.hasBehaviorNote
+          ? entryData.behaviorNote
+          : String(existing?.behaviorNote ?? '').trim().slice(0, 400);
+        const resolvedMaterialTopic =
+          entryData.materialTopic ||
+          String(existing?.materialTopic ?? '').trim().slice(0, 160);
+
         let savedRecord: AttendanceRecord;
         if (existing) {
           existing.time = targetTime;
@@ -3443,6 +3488,17 @@ async function startServer() {
           existing.notifiedAt = isAbsent
             ? now.toISOString()
             : existing.notifiedAt;
+          existing.behaviorGrade = resolvedBehaviorGrade;
+          if (resolvedBehaviorNote) {
+            existing.behaviorNote = resolvedBehaviorNote;
+          } else {
+            delete existing.behaviorNote;
+          }
+          if (resolvedMaterialTopic) {
+            existing.materialTopic = resolvedMaterialTopic;
+          } else {
+            delete existing.materialTopic;
+          }
           savedRecord = existing;
         } else {
           savedRecord = {
@@ -3456,6 +3512,9 @@ async function startServer() {
             whatsappMessage: waMessage,
             whatsappUrl: waUrl,
             notifiedAt: isAbsent ? now.toISOString() : undefined,
+            behaviorGrade: resolvedBehaviorGrade,
+            ...(resolvedBehaviorNote ? { behaviorNote: resolvedBehaviorNote } : {}),
+            ...(resolvedMaterialTopic ? { materialTopic: resolvedMaterialTopic } : {}),
           };
           db.attendance.push(savedRecord);
         }
@@ -5243,6 +5302,8 @@ async function startServer() {
     const db = getDb();
     const list = getPjokSchedules(db);
     const nowIso = new Date().toISOString();
+    const rawDate = String(body.date ?? '').trim();
+    const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : '';
     const materialTopic = String(body.materialTopic ?? '').trim().slice(0, 140);
     const venue = String(body.venue ?? '').trim().slice(0, 80);
     const teacherName = String(body.teacherName ?? db.settings.teacherName ?? '')
@@ -5257,6 +5318,7 @@ async function startServer() {
           : `sch-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       className: cleanClass,
       day: cleanDay,
+      ...(cleanDate ? { date: cleanDate } : {}),
       periodLabel:
         String(body.periodLabel ?? 'Jam ke-1–2').trim().slice(0, 48) ||
         'Jam ke-1–2',
@@ -5343,6 +5405,8 @@ async function startServer() {
       return;
     }
     const nowIso = new Date().toISOString();
+    const rawDate = String(body.date ?? '').trim();
+    const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : '';
     const materialTopic = String(body.materialTopic ?? '').trim().slice(0, 140);
     const venue = String(body.venue ?? '').trim().slice(0, 80);
     const teacherName = String(body.teacherName ?? db.settings.teacherName ?? '')
@@ -5354,6 +5418,7 @@ async function startServer() {
       id: list[idx].id,
       className: cleanClass,
       day: cleanDay,
+      ...(cleanDate ? { date: cleanDate } : {}),
       periodLabel:
         String(body.periodLabel ?? 'Jam ke-1–2').trim().slice(0, 48) ||
         'Jam ke-1–2',

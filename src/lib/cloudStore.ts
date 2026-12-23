@@ -982,6 +982,15 @@ function buildStudentReportPayload(params: {
       method: a.method,
       whatsappNotified: Boolean(a.whatsappNotified),
       whatsappMessage: '',
+      behaviorGrade:
+        a.behaviorGrade === 'A' ||
+        a.behaviorGrade === 'B' ||
+        a.behaviorGrade === 'C' ||
+        a.behaviorGrade === 'D'
+          ? a.behaviorGrade
+          : 'B',
+      ...(a.behaviorNote ? { behaviorNote: String(a.behaviorNote).slice(0, 400) } : {}),
+      ...(a.materialTopic ? { materialTopic: String(a.materialTopic).slice(0, 160) } : {}),
     }));
   void notifications;
   const sNotifs: NotificationRecord[] = [];
@@ -4463,6 +4472,15 @@ export async function syncAttendanceDeltaToCloud(
       const existing = existingAttMap.get(a.id);
       const cleanWaUrl = (a.whatsappUrl || '').slice(0, 1180);
       const cleanNotifiedAt = (a.notifiedAt || '').slice(0, 64);
+      const cleanBehaviorGrade =
+        a.behaviorGrade === 'A' ||
+        a.behaviorGrade === 'B' ||
+        a.behaviorGrade === 'C' ||
+        a.behaviorGrade === 'D'
+          ? a.behaviorGrade
+          : undefined;
+      const cleanBehaviorNote = (a.behaviorNote || '').slice(0, 400);
+      const cleanMaterialTopic = (a.materialTopic || '').slice(0, 160);
       const attFields = {
         date: a.date,
         time: a.time,
@@ -4475,6 +4493,17 @@ export async function syncAttendanceDeltaToCloud(
           : {}),
         ...(cleanNotifiedAt || (existing && 'notifiedAt' in existing)
           ? { notifiedAt: cleanNotifiedAt }
+          : {}),
+        ...(cleanBehaviorGrade
+          ? { behaviorGrade: cleanBehaviorGrade }
+          : existing && 'behaviorGrade' in existing
+            ? { behaviorGrade: 'B' as const }
+            : {}),
+        ...(cleanBehaviorNote || (existing && 'behaviorNote' in existing)
+          ? { behaviorNote: cleanBehaviorNote }
+          : {}),
+        ...(cleanMaterialTopic || (existing && 'materialTopic' in existing)
+          ? { materialTopic: cleanMaterialTopic }
           : {}),
       };
       if (existing) {
@@ -5358,6 +5387,15 @@ async function syncFullDatabaseToCloudInternal(
     const existing = existingAttMap.get(a.id);
     const cleanWaUrl = (a.whatsappUrl || '').slice(0, 1180);
     const cleanNotifiedAt = (a.notifiedAt || '').slice(0, 64);
+    const cleanBehaviorGrade =
+      a.behaviorGrade === 'A' ||
+      a.behaviorGrade === 'B' ||
+      a.behaviorGrade === 'C' ||
+      a.behaviorGrade === 'D'
+        ? a.behaviorGrade
+        : undefined;
+    const cleanBehaviorNote = (a.behaviorNote || '').slice(0, 400);
+    const cleanMaterialTopic = (a.materialTopic || '').slice(0, 160);
     const attFields = {
       date: a.date,
       time: a.time,
@@ -5370,6 +5408,17 @@ async function syncFullDatabaseToCloudInternal(
         : {}),
       ...(cleanNotifiedAt || (existing && 'notifiedAt' in existing)
         ? { notifiedAt: cleanNotifiedAt }
+        : {}),
+      ...(cleanBehaviorGrade
+        ? { behaviorGrade: cleanBehaviorGrade }
+        : existing && 'behaviorGrade' in existing
+          ? { behaviorGrade: 'B' as const }
+          : {}),
+      ...(cleanBehaviorNote || (existing && 'behaviorNote' in existing)
+        ? { behaviorNote: cleanBehaviorNote }
+        : {}),
+      ...(cleanMaterialTopic || (existing && 'materialTopic' in existing)
+        ? { materialTopic: cleanMaterialTopic }
         : {}),
     };
     if (existing) {
@@ -5911,6 +5960,15 @@ export async function loadAdminDashboardFromCloud(
         whatsappMessage: String(data.whatsappMessage ?? ''),
         whatsappUrl: data.whatsappUrl ? String(data.whatsappUrl) : undefined,
         notifiedAt: data.notifiedAt ? String(data.notifiedAt) : undefined,
+        behaviorGrade:
+          data.behaviorGrade === 'A' ||
+          data.behaviorGrade === 'B' ||
+          data.behaviorGrade === 'C' ||
+          data.behaviorGrade === 'D'
+            ? (data.behaviorGrade as AttendanceRecord['behaviorGrade'])
+            : undefined,
+        behaviorNote: data.behaviorNote ? String(data.behaviorNote) : undefined,
+        materialTopic: data.materialTopic ? String(data.materialTopic) : undefined,
       };
     })
     .sort((a, b) => `${b.date} ${b.time}`.localeCompare(`${a.date} ${a.time}`));

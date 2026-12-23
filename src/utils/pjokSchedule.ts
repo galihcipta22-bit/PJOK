@@ -107,6 +107,8 @@ export function normalizePjokScheduleEntry(
   const day = normalizePjokScheduleDay(raw.day);
   if (!className || !day) return null;
 
+  const rawDate = String(raw.date ?? '').trim();
+  const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : '';
   const startTime = normalizeScheduleTime(raw.startTime, '07:00');
   const endTime = normalizeScheduleTime(raw.endTime, '08:20');
   const periodLabel = String(raw.periodLabel ?? 'Jam ke-1–2')
@@ -129,6 +131,7 @@ export function normalizePjokScheduleEntry(
     id: sanitizeScheduleEntryId(raw.id, index),
     className,
     day,
+    ...(cleanDate ? { date: cleanDate } : {}),
     periodLabel: periodLabel || 'Jam ke-1–2',
     startTime,
     endTime,
