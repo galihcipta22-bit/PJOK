@@ -1,8 +1,10 @@
 import {
   AlertTriangle,
+  BellRing,
   BookOpen,
   CalendarDays,
   CheckCircle2,
+  CheckSquare,
   ClipboardCheck,
   Clock,
   Download,
@@ -16,7 +18,9 @@ import {
   Plus,
   Printer,
   RefreshCw,
+  Save,
   Search,
+  Square,
   Trash2,
   Upload,
   UserCheck,
@@ -24,6 +28,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -64,8 +69,8 @@ import {
   formatIndonesianMonthLabel,
   formatScheduleSlotShort,
   getDayBadgeStyles,
-  groupPjokSchedulesByClass,
   sanitizeAgendaDate,
+  sortPjokScheduleEntries,
 } from '../utils/pjokSchedule.ts';
 
 interface AdminScheduleTabProps {
@@ -163,6 +168,129 @@ function resolveRecentDateForDay(day: PjokScheduleDay): string {
   return `${y}-${m}-${d}`;
 }
 
+function resolveCurrentWeekIsoDateForDay(
+  day: PjokScheduleDay,
+  baseDate = new Date()
+): string {
+  const currentDow = baseDate.getDay();
+  const diffToMonday = currentDow === 0 ? 1 : 1 - currentDow;
+  const dayOffset = DAY_TO_JS_INDEX[day] - 1;
+  const dt = new Date(
+    baseDate.getFullYear(),
+    baseDate.getMonth(),
+    baseDate.getDate() + diffToMonday + dayOffset
+  );
+  const y = dt.getFullYear();
+  const m = String(dt.getMonth() + 1).padStart(2, '0');
+  const d = String(dt.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function resolveCurrentWeekDateForDay(
+  day: PjokScheduleDay,
+  baseDate = new Date()
+): string {
+  const currentDow = baseDate.getDay();
+  const diffToMonday = currentDow === 0 ? 1 : 1 - currentDow;
+  const dayOffset = DAY_TO_JS_INDEX[day] - 1;
+  const dt = new Date(
+    baseDate.getFullYear(),
+    baseDate.getMonth(),
+    baseDate.getDate() + diffToMonday + dayOffset
+  );
+  const months = [
+    'Jan',
+    'Feb',
+    'Mar',
+    'Apr',
+    'Mei',
+    'Jun',
+    'Jul',
+    'Agt',
+    'Sep',
+    'Okt',
+    'Nov',
+    'Des',
+  ];
+  return `${dt.getDate()} ${months[dt.getMonth()] ?? ''} ${dt.getFullYear()}`;
+}
+
+function parseTimeToMinutes(timeStr: string): number | null {
+  const match = /^(\d{1,2}):(\d{2})/.exec(String(timeStr || '').trim());
+  if (!match) return null;
+  const hh = Number(match[1]);
+  const mm = Number(match[2]);
+  if (!Number.isFinite(hh) || !Number.isFinite(mm)) return null;
+  if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return null;
+  return hh * 60 + mm;
+}
+
+type ScheduleRealtimeState =
+  | 'live'
+  | 'upcoming_soon'
+  | 'today_later'
+  | 'today_past'
+  | 'other_day';
+
+function getScheduleRealtimeStatus(
+  item: PjokScheduleEntry,
+  now: Date
+): {
+  state: ScheduleRealtimeState;
+  minutesUntilStart: number | null;
+  minutesLeft: number | null;
+} {
+  const targetDow = DAY_TO_JS_INDEX[item.day];
+  if (now.getDay() !== targetDow) {
+    return { state: 'other_day', minutesUntilStart: null, minutesLeft: null };
+  }
+  const startMins = parseTimeToMinutes(item.startTime);
+  const endMins = parseTimeToMinutes(item.endTime);
+  const nowMins = now.getHours() * 60 + now.getMinutes();
+
+  if (startMins === null || endMins === null) {
+    return { state: 'today_later', minutesUntilStart: null, minutesLeft: null };
+  }
+  if (nowMins >= startMins && nowMins <= endMins) {
+    return {
+      state: 'live',
+      minutesUntilStart: 0,
+      minutesLeft: Math.max(0, endMins - nowMins),
+    };
+  }
+  if (nowMins < startMins) {
+    const diff = startMins - nowMins;
+    if (diff <= 30) {
+      return {
+        state: 'upcoming_soon',
+        minutesUntilStart: diff,
+        minutesLeft: null,
+      };
+    }
+    return {
+      state: 'today_later',
+      minutesUntilStart: diff,
+      minutesLeft: null,
+    };
+  }
+  return { state: 'today_past', minutesUntilStart: null, minutesLeft: null };
+}
+
+function formatRealtimeClockLabel(now: Date): string {
+  const dayNames = [
+    'Minggu',
+    'Senin',
+    'Selasa',
+    'Rabu',
+    'Kamis',
+    'Jumat',
+    'Sabtu',
+  ];
+  const hh = String(now.getHours()).padStart(2, '0');
+  const mm = String(now.getMinutes()).padStart(2, '0');
+  return `${dayNames[now.getDay()] ?? ''}, ${hh}:${mm} WIB`;
+}
+
 export function AdminScheduleTab({
   settings,
   schedules,
@@ -232,6 +360,24 @@ export function AdminScheduleTab({
     type: 'success' | 'error';
     text: string;
   } | null>(null);
+
+  // Real-time reminder clock + schedule completion/note sync state
+  const [nowTick, setNowTick] = useState<Date>(() => new Date());
+  const [syncingScheduleId, setSyncingScheduleId] = useState<string | null>(
+    null
+  );
+  const [confirmUnmarkId, setConfirmUnmarkId] = useState<string | null>(null);
+  const [editingNoteScheduleId, setEditingNoteScheduleId] = useState<
+    string | null
+  >(null);
+  const [noteDraft, setNoteDraft] = useState('');
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setNowTick(new Date());
+    }, 30000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   // Agenda Pembelajaran state
   const todayIso = useMemo(() => getTodayLocalIso(), []);
@@ -344,10 +490,71 @@ export function AdminScheduleTab({
     });
   }, [schedules, classFilter, dayFilter, searchQuery]);
 
-  const groupedByClass = useMemo(
-    () => groupPjokSchedulesByClass(filteredEntries),
+  const sortedFilteredEntries = useMemo(
+    () =>
+      sortPjokScheduleEntries(filteredEntries).sort((a, b) => {
+        if (a.day !== b.day) {
+          return DAY_TO_JS_INDEX[a.day] - DAY_TO_JS_INDEX[b.day];
+        }
+        const startDiff = a.startTime.localeCompare(b.startTime);
+        if (startDiff !== 0) return startDiff;
+        const endDiff = a.endTime.localeCompare(b.endTime);
+        if (endDiff !== 0) return endDiff;
+        return compareClassNames(a.className, b.className);
+      }),
     [filteredEntries]
   );
+
+  const weekDateByDay = useMemo(() => {
+    const map = {} as Record<PjokScheduleDay, string>;
+    PJOK_SCHEDULE_DAYS.forEach((day) => {
+      map[day] = resolveCurrentWeekIsoDateForDay(day, nowTick);
+    });
+    return map;
+  }, [nowTick]);
+
+  const weekAgendaByScheduleId = useMemo(() => {
+    const map = new Map<string, PjokAgendaEntry>();
+    schedules.forEach((sch) => {
+      const targetDate = weekDateByDay[sch.day];
+      const exactMatch = agendas.find(
+        (a) => a.date === targetDate && a.scheduleId === sch.id
+      );
+      if (exactMatch) {
+        map.set(sch.id, exactMatch);
+        return;
+      }
+      const fallbackMatch = agendas.find(
+        (a) =>
+          a.date === targetDate &&
+          a.className === sch.className &&
+          !a.scheduleId
+      );
+      if (fallbackMatch) {
+        map.set(sch.id, fallbackMatch);
+      }
+    });
+    return map;
+  }, [schedules, agendas, weekDateByDay]);
+
+  const realtimeScheduleStats = useMemo(() => {
+    let liveItems: PjokScheduleEntry[] = [];
+    let soonItems: PjokScheduleEntry[] = [];
+    let doneCount = 0;
+
+    sortedFilteredEntries.forEach((item) => {
+      if (weekAgendaByScheduleId.has(item.id)) doneCount += 1;
+      const rt = getScheduleRealtimeStatus(item, nowTick);
+      if (rt.state === 'live') liveItems.push(item);
+      else if (rt.state === 'upcoming_soon') soonItems.push(item);
+    });
+
+    return {
+      liveItems,
+      soonItems,
+      doneCount,
+    };
+  }, [sortedFilteredEntries, weekAgendaByScheduleId, nowTick]);
 
   const statsSummary = useMemo(() => {
     const classSet = new Set(schedules.map((s) => s.className));
@@ -359,6 +566,159 @@ export function AdminScheduleTab({
       filteredSlots: filteredEntries.length,
     };
   }, [schedules, filteredEntries]);
+
+  async function saveScheduleEntryToAgenda(
+    item: PjokScheduleEntry,
+    manualNotes?: string
+  ): Promise<{ ok: boolean; error?: string }> {
+    const targetDate = weekDateByDay[item.day];
+    const existing = weekAgendaByScheduleId.get(item.id);
+    const liveAtt = computeClassAttendanceForDate(
+      item.className,
+      targetDate,
+      students,
+      attendance
+    );
+    const nextMaterial =
+      existing?.materialTaught ||
+      item.materialTopic ||
+      activeSemesterMaterialsForSchedule[0]?.name ||
+      availableMaterials[0]?.name ||
+      'Pembelajaran PJOK';
+    const nextNotes =
+      manualNotes !== undefined ? manualNotes.trim() : existing?.teachingNotes || '';
+
+    return onSaveAgenda({
+      id: existing?.id,
+      date: existing?.date || targetDate,
+      semester:
+        existing?.semester ||
+        settings.activeSemester ||
+        semesterOptions[0] ||
+        'Ganjil 2026/2027',
+      className: item.className,
+      scheduleId: item.id,
+      scheduleSlotLabel: formatScheduleSlotShort(item),
+      materialTaught: nextMaterial,
+      presentCount:
+        liveAtt.recordedCount > 0
+          ? liveAtt.presentCount
+          : (existing?.presentCount ?? liveAtt.presentCount),
+      totalStudentsCount:
+        liveAtt.totalStudents > 0
+          ? liveAtt.totalStudents
+          : existing?.totalStudentsCount,
+      attendanceSummaryText:
+        liveAtt.recordedCount > 0
+          ? liveAtt.summaryText
+          : existing?.attendanceSummaryText || liveAtt.summaryText,
+      teachingNotes: nextNotes,
+      teacherName:
+        existing?.teacherName || item.teacherName || settings.teacherName,
+    });
+  }
+
+  async function handleToggleScheduleDone(item: PjokScheduleEntry) {
+    const existing = weekAgendaByScheduleId.get(item.id);
+    if (existing) {
+      if (existing.teachingNotes?.trim()) {
+        setConfirmUnmarkId(item.id);
+        return;
+      }
+      setSyncingScheduleId(item.id);
+      setSchedulePdfFeedback(null);
+      try {
+        const res = await onDeleteAgenda(existing.id);
+        if (!res.ok) {
+          setSchedulePdfFeedback({
+            type: 'error',
+            text: res.error || 'Gagal membatalkan tanda terlaksana.',
+          });
+        } else {
+          setSchedulePdfFeedback({
+            type: 'success',
+            text: `Tanda terlaksana Kelas ${item.className} (${item.day}) dibatalkan & dihapus dari Agenda minggu ini.`,
+          });
+        }
+      } finally {
+        setSyncingScheduleId(null);
+      }
+      return;
+    }
+
+    setSyncingScheduleId(item.id);
+    setSchedulePdfFeedback(null);
+    try {
+      const res = await saveScheduleEntryToAgenda(item);
+      if (!res.ok) {
+        setSchedulePdfFeedback({
+          type: 'error',
+          text: res.error || 'Gagal menandai jadwal & sinkron ke Agenda.',
+        });
+      } else {
+        setSchedulePdfFeedback({
+          type: 'success',
+          text: `Kelas ${item.className} (${item.day}, ${item.startTime}–${item.endTime}) ditandai TERLAKSANA & disinkronkan ke Agenda.`,
+        });
+      }
+    } finally {
+      setSyncingScheduleId(null);
+    }
+  }
+
+  async function handleConfirmUnmarkDone(item: PjokScheduleEntry) {
+    const existing = weekAgendaByScheduleId.get(item.id);
+    setConfirmUnmarkId(null);
+    if (!existing) return;
+    setSyncingScheduleId(item.id);
+    setSchedulePdfFeedback(null);
+    try {
+      const res = await onDeleteAgenda(existing.id);
+      if (!res.ok) {
+        setSchedulePdfFeedback({
+          type: 'error',
+          text: res.error || 'Gagal membatalkan tanda terlaksana.',
+        });
+      } else {
+        setSchedulePdfFeedback({
+          type: 'success',
+          text: `Tanda terlaksana & catatan Kelas ${item.className} (${item.day}) dibatalkan dari Agenda minggu ini.`,
+        });
+      }
+    } finally {
+      setSyncingScheduleId(null);
+    }
+  }
+
+  function handleOpenInlineNote(item: PjokScheduleEntry) {
+    const existing = weekAgendaByScheduleId.get(item.id);
+    setConfirmUnmarkId(null);
+    setEditingNoteScheduleId(item.id);
+    setNoteDraft(existing?.teachingNotes || '');
+  }
+
+  async function handleSaveInlineNote(item: PjokScheduleEntry) {
+    setSyncingScheduleId(item.id);
+    setSchedulePdfFeedback(null);
+    try {
+      const res = await saveScheduleEntryToAgenda(item, noteDraft);
+      if (!res.ok) {
+        setSchedulePdfFeedback({
+          type: 'error',
+          text: res.error || 'Gagal menyimpan catatan & sinkron ke Agenda.',
+        });
+        return;
+      }
+      setEditingNoteScheduleId(null);
+      setNoteDraft('');
+      setSchedulePdfFeedback({
+        type: 'success',
+        text: `Catatan Kelas ${item.className} (${item.day}) tersimpan, ditandai terlaksana & tersinkron ke Agenda.`,
+      });
+    } finally {
+      setSyncingScheduleId(null);
+    }
+  }
 
   // Live attendance & schedule matcher for Agenda modal
   const liveModalAttendance = useMemo(
@@ -1309,8 +1669,8 @@ export function AdminScheduleTab({
             </div>
           </div>
 
-          {/* Per-Class Schedule Grid */}
-          {groupedByClass.length === 0 ? (
+          {/* Sorted Schedule Table (Ordered by Day/Date & Lesson Time) */}
+          {sortedFilteredEntries.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-slate-300 bg-white px-4 py-12 text-center">
               <CalendarDays className="mx-auto h-9 w-9 text-slate-300" />
               <p className="mt-2 text-sm font-semibold text-slate-800">
@@ -1330,140 +1690,565 @@ export function AdminScheduleTab({
               </button>
             </div>
           ) : (
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-              {groupedByClass.map((group) => (
-                <article
-                  key={group.className}
-                  className="flex flex-col rounded-2xl border border-slate-200 bg-white overflow-hidden"
-                >
-                  {/* Card Header */}
-                  <div className="flex items-center justify-between border-b border-slate-100 bg-slate-50/70 px-4 py-3">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <span className="inline-flex h-8 min-w-[3.25rem] items-center justify-center rounded-lg bg-slate-900 px-2.5 font-display text-xs font-bold text-white">
-                        {group.className}
-                      </span>
-                      <div className="min-w-0">
-                        <p className="text-xs font-bold text-slate-900 truncate">
-                          Kelas {group.className}
-                        </p>
-                        <p className="text-[11px] text-slate-500 tabular-nums">
-                          {group.items.length} sesi jadwal/minggu
-                        </p>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => openAddModal(group.className)}
-                      title={`Tambah sesi untuk Kelas ${group.className}`}
-                      aria-label={`Tambah sesi untuk Kelas ${group.className}`}
-                      className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 transition-colors hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-700"
-                    >
-                      <Plus className="h-4 w-4" />
-                    </button>
+            <>
+              {/* Desktop Structured Table */}
+              <div className="hidden overflow-hidden rounded-2xl border border-slate-200 bg-white md:block">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/70 px-4 py-2.5">
+                  <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-slate-800">
+                    <CalendarDays className="h-4 w-4 text-emerald-700" />
+                    <span>Tabel Jadwal Pelajaran PJOK</span>
+                    <span className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-0.5 font-mono text-[10px] font-semibold text-slate-700 tabular-nums">
+                      <Clock className="h-3 w-3 text-slate-500" />
+                      {formatRealtimeClockLabel(nowTick)}
+                    </span>
                   </div>
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] font-medium text-slate-500">
+                    {realtimeScheduleStats.liveItems.length > 0 && (
+                      <span className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900">
+                        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-600" />
+                        {realtimeScheduleStats.liveItems.length} Masuk Sekarang
+                      </span>
+                    )}
+                    {realtimeScheduleStats.soonItems.length > 0 && (
+                      <span className="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-sky-100 px-2 py-0.5 text-[10px] font-bold text-sky-900">
+                        <BellRing className="h-3 w-3" />
+                        {realtimeScheduleStats.soonItems.length} Segera Mulai
+                      </span>
+                    )}
+                    <span className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-800 tabular-nums">
+                      <CheckCircle2 className="h-3 w-3" />
+                      {realtimeScheduleStats.doneCount}/
+                      {sortedFilteredEntries.length} Terlaksana
+                    </span>
+                    <span className="hidden lg:inline">
+                      Urut: Senin–Sabtu &amp; Jam
+                    </span>
+                  </div>
+                </div>
 
-                  {/* Sessions List */}
-                  <div className="divide-y divide-slate-100 p-3.5 space-y-3">
-                    {group.items.map((item, idx) => {
-                      const badge = getDayBadgeStyles(item.day);
-                      const isConfirmDelete = confirmDeleteId === item.id;
+                {(realtimeScheduleStats.liveItems.length > 0 ||
+                  realtimeScheduleStats.soonItems.length > 0) && (
+                  <div className="flex flex-wrap items-center gap-2 border-b border-amber-200 bg-amber-50/90 px-4 py-2 text-xs text-amber-950">
+                    <BellRing className="h-4 w-4 shrink-0 text-amber-600" />
+                    <span className="font-bold">Pengingat Jam Mengajar:</span>
+                    {realtimeScheduleStats.liveItems.map((s) => (
+                      <span
+                        key={`live-${s.id}`}
+                        className="inline-flex items-center gap-1.5 rounded-md border border-amber-300 bg-white px-2 py-0.5 text-[11px] font-bold text-amber-900"
+                      >
+                        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-600" />
+                        Kelas {s.className} · {s.startTime}–{s.endTime} WIB
+                        (Berlangsung)
+                      </span>
+                    ))}
+                    {realtimeScheduleStats.soonItems.map((s) => {
+                      const rt = getScheduleRealtimeStatus(s, nowTick);
                       return (
-                        <div
-                          key={item.id}
-                          className={idx > 0 ? 'pt-3 space-y-2' : 'space-y-2'}
+                        <span
+                          key={`soon-${s.id}`}
+                          className="inline-flex items-center gap-1.5 rounded-md border border-sky-300 bg-sky-50 px-2 py-0.5 text-[11px] font-bold text-sky-900"
                         >
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                              <span
-                                className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-bold ${badge.bg} ${badge.text} ${badge.border}`}
-                              >
-                                <span
-                                  className={`h-1.5 w-1.5 rounded-full ${badge.dot}`}
-                                />
-                                {item.day}
-                              </span>
-                              <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
-                                {item.periodLabel}
-                              </span>
-                            </div>
+                          Kelas {s.className} · {s.startTime} WIB (
+                          {rt.minutesUntilStart} mnt lagi)
+                        </span>
+                      );
+                    })}
+                  </div>
+                )}
 
-                            <div className="flex items-center gap-1 shrink-0">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  openAddAgendaModal({
-                                    className: item.className,
-                                    slot: item,
-                                  })
-                                }
-                                title="Catat Agenda Pembelajaran untuk sesi ini"
-                                aria-label="Catat Agenda Pembelajaran untuk sesi ini"
-                                className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-1 text-[10px] font-bold text-emerald-700 transition-colors hover:bg-emerald-100"
-                              >
-                                <NotebookPen className="h-3 w-3" />
-                                <span className="hidden sm:inline">Agenda</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => openEditModal(item)}
-                                title="Edit jadwal"
-                                aria-label="Edit jadwal"
-                                className="rounded-md p-1.5 text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900"
-                              >
-                                <Pencil className="h-3.5 w-3.5" />
-                              </button>
-                              {isConfirmDelete ? (
-                                <div className="flex items-center gap-1">
-                                  <button
-                                    type="button"
-                                    disabled={savingSchedule}
-                                    onClick={async () => {
-                                      await onDeleteEntry(item.id);
-                                      setConfirmDeleteId(null);
-                                    }}
-                                    className="rounded bg-red-600 px-2 py-1 text-[10px] font-bold text-white hover:bg-red-700"
-                                  >
-                                    Hapus
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setConfirmDeleteId(null)}
-                                    className="rounded border border-slate-200 px-1.5 py-1 text-[10px] font-semibold text-slate-600 hover:bg-slate-100"
-                                  >
-                                    Batal
-                                  </button>
-                                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b border-slate-200 bg-slate-50 text-[11px] font-bold uppercase tracking-wide text-slate-600">
+                      <tr>
+                        <th className="w-10 px-3 py-3 text-center">No</th>
+                        <th className="px-3 py-3">Hari / Tanggal</th>
+                        <th className="px-3 py-3">Jam Pelajaran</th>
+                        <th className="px-3 py-3">Kelas</th>
+                        <th className="px-3 py-3">Materi &amp; Tempat</th>
+                        <th className="min-w-[230px] px-3 py-3">
+                          Status &amp; Catatan (Agenda)
+                        </th>
+                        <th className="px-3 py-3 text-center">Cetak PDF</th>
+                        <th className="px-3 py-3 text-right">Aksi</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {sortedFilteredEntries.map((item, idx) => {
+                        const badge = getDayBadgeStyles(item.day);
+                        const isConfirmDelete = confirmDeleteId === item.id;
+                        const prevDay =
+                          idx > 0 ? sortedFilteredEntries[idx - 1].day : null;
+                        const isNewDay = prevDay !== null && prevDay !== item.day;
+                        const linkedAgenda = weekAgendaByScheduleId.get(item.id);
+                        const isDone = Boolean(linkedAgenda);
+                        const isSyncing = syncingScheduleId === item.id;
+                        const isEditingNote = editingNoteScheduleId === item.id;
+                        const isConfirmUnmark = confirmUnmarkId === item.id;
+                        const rt = getScheduleRealtimeStatus(item, nowTick);
+
+                        const rowHighlightClass =
+                          rt.state === 'live'
+                            ? 'bg-amber-50/90 hover:bg-amber-50 border-l-4 border-l-amber-500'
+                            : rt.state === 'upcoming_soon'
+                              ? 'bg-sky-50/80 hover:bg-sky-50 border-l-4 border-l-sky-500'
+                              : isDone
+                                ? 'bg-emerald-50/40 hover:bg-emerald-50/60 border-l-4 border-l-emerald-500'
+                                : rt.state === 'today_later' ||
+                                    rt.state === 'today_past'
+                                  ? 'bg-indigo-50/25 hover:bg-slate-50/90 border-l-4 border-l-indigo-300'
+                                  : 'hover:bg-slate-50/80 border-l-4 border-l-transparent';
+
+                        return (
+                          <tr
+                            key={item.id}
+                            className={`align-top transition-colors ${rowHighlightClass} ${
+                              isNewDay ? 'border-t-2 border-t-slate-200' : ''
+                            }`}
+                          >
+                            <td className="px-3 py-3 text-center font-mono text-[11px] text-slate-400 tabular-nums">
+                              {idx + 1}
+                            </td>
+
+                            <td className="px-3 py-3 whitespace-nowrap">
+                              <div className="flex flex-col items-start gap-1">
+                                <span
+                                  className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-bold ${badge.bg} ${badge.text} ${badge.border}`}
+                                >
+                                  <span
+                                    className={`h-1.5 w-1.5 rounded-full ${badge.dot}`}
+                                  />
+                                  {item.day}
+                                </span>
+                                <span
+                                  title="Tanggal minggu ini"
+                                  className="font-mono text-[10px] text-slate-500 tabular-nums"
+                                >
+                                  {resolveCurrentWeekDateForDay(
+                                    item.day,
+                                    nowTick
+                                  )}
+                                </span>
+                                {rt.state === 'live' && (
+                                  <span className="inline-flex items-center gap-1 rounded bg-amber-500 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-white">
+                                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-white" />
+                                    Masuk Sekarang
+                                  </span>
+                                )}
+                                {rt.state === 'upcoming_soon' && (
+                                  <span className="inline-flex items-center gap-1 rounded bg-sky-600 px-1.5 py-0.5 text-[9px] font-bold text-white">
+                                    <BellRing className="h-2.5 w-2.5" />
+                                    {rt.minutesUntilStart} mnt lagi
+                                  </span>
+                                )}
+                                {(rt.state === 'today_later' ||
+                                  rt.state === 'today_past') && (
+                                  <span className="inline-flex items-center rounded bg-indigo-100 px-1.5 py-0.5 text-[9px] font-bold text-indigo-700">
+                                    Hari Ini
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+
+                            <td className="px-3 py-3 whitespace-nowrap">
+                              <div className="flex items-center gap-1.5 font-mono text-xs font-bold text-slate-900 tabular-nums">
+                                <Clock
+                                  className={`h-3.5 w-3.5 shrink-0 ${
+                                    rt.state === 'live'
+                                      ? 'text-amber-600'
+                                      : rt.state === 'upcoming_soon'
+                                        ? 'text-sky-600'
+                                        : 'text-emerald-600'
+                                  }`}
+                                />
+                                <span>
+                                  {item.startTime} – {item.endTime} WIB
+                                </span>
+                              </div>
+                              <p className="mt-1 text-[11px] font-semibold text-slate-500">
+                                {item.periodLabel}
+                              </p>
+                            </td>
+
+                            <td className="px-3 py-3 whitespace-nowrap">
+                              <span className="inline-flex h-7 min-w-[3.25rem] items-center justify-center rounded-md bg-slate-900 px-2 font-display text-[11px] font-bold text-white">
+                                {item.className}
+                              </span>
+                            </td>
+
+                            <td className="max-w-[210px] px-3 py-3">
+                              {item.materialTopic ? (
+                                <p className="font-semibold leading-snug text-slate-900">
+                                  {item.materialTopic}
+                                </p>
                               ) : (
+                                <span className="text-slate-400">-</span>
+                              )}
+                              <div className="mt-1 space-y-0.5 text-[10px] text-slate-500">
+                                {item.venue && (
+                                  <div className="flex items-start gap-1">
+                                    <MapPin className="mt-0.5 h-3 w-3 shrink-0 text-slate-400" />
+                                    <span>{item.venue}</span>
+                                  </div>
+                                )}
+                                {item.teacherName && (
+                                  <div className="flex items-start gap-1">
+                                    <UserCheck className="mt-0.5 h-3 w-3 shrink-0 text-slate-400" />
+                                    <span>{item.teacherName}</span>
+                                  </div>
+                                )}
+                              </div>
+                              {item.notes && (
+                                <p className="mt-1 text-[10px] italic text-slate-500">
+                                  {item.notes}
+                                </p>
+                              )}
+                            </td>
+
+                            <td className="max-w-[280px] px-3 py-3">
+                              <div className="space-y-1.5">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    disabled={isSyncing || savingAgenda}
+                                    onClick={() =>
+                                      void handleToggleScheduleDone(item)
+                                    }
+                                    title={
+                                      isDone
+                                        ? 'Sudah terlaksana & tersinkron ke Agenda (klik untuk batal)'
+                                        : 'Tandai jam pelajaran sudah terlaksana & sinkron ke Agenda'
+                                    }
+                                    className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] font-bold transition-colors disabled:opacity-50 ${
+                                      isDone
+                                        ? 'border-emerald-300 bg-emerald-100 text-emerald-900 hover:bg-emerald-200/80'
+                                        : 'border-slate-300 bg-white text-slate-700 hover:border-emerald-400 hover:bg-emerald-50 hover:text-emerald-800'
+                                    }`}
+                                  >
+                                    {isDone ? (
+                                      <CheckSquare className="h-3.5 w-3.5 shrink-0 text-emerald-700" />
+                                    ) : (
+                                      <Square className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                                    )}
+                                    <span>
+                                      {isSyncing
+                                        ? 'Menyimpan...'
+                                        : isDone
+                                          ? 'Terlaksana'
+                                          : 'Tandai Selesai'}
+                                    </span>
+                                  </button>
+
+                                  {isDone && (
+                                    <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-700">
+                                      <CheckCircle2 className="h-3 w-3" />
+                                      Agenda
+                                    </span>
+                                  )}
+                                </div>
+
+                                {isConfirmUnmark && (
+                                  <div className="flex flex-wrap items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-2 py-1 text-[10px] text-amber-900">
+                                    <span>Hapus tanda &amp; catatan Agenda?</span>
+                                    <button
+                                      type="button"
+                                      disabled={isSyncing || savingAgenda}
+                                      onClick={() =>
+                                        void handleConfirmUnmarkDone(item)
+                                      }
+                                      className="rounded bg-red-600 px-1.5 py-0.5 font-bold text-white hover:bg-red-700"
+                                    >
+                                      Ya
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmUnmarkId(null)}
+                                      className="rounded border border-slate-300 bg-white px-1.5 py-0.5 font-semibold text-slate-700 hover:bg-slate-100"
+                                    >
+                                      Batal
+                                    </button>
+                                  </div>
+                                )}
+
+                                {isEditingNote ? (
+                                  <div className="space-y-1.5 rounded-lg border border-emerald-200 bg-white p-2">
+                                    <textarea
+                                      rows={2}
+                                      value={noteDraft}
+                                      onChange={(e) =>
+                                        setNoteDraft(e.target.value)
+                                      }
+                                      placeholder="Tulis catatan mengajar manual..."
+                                      className="w-full resize-none rounded border border-slate-300 px-2 py-1 text-[11px] text-slate-900 focus:border-emerald-600 focus:outline-none"
+                                    />
+                                    <div className="flex items-center justify-end gap-1">
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setEditingNoteScheduleId(null);
+                                          setNoteDraft('');
+                                        }}
+                                        className="rounded border border-slate-200 px-2 py-0.5 text-[10px] font-semibold text-slate-600 hover:bg-slate-100"
+                                      >
+                                        Batal
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={isSyncing || savingAgenda}
+                                        onClick={() =>
+                                          void handleSaveInlineNote(item)
+                                        }
+                                        className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2 py-0.5 text-[10px] font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
+                                      >
+                                        <Save className="h-3 w-3" />
+                                        Simpan &amp; Sinkron
+                                      </button>
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <div className="space-y-1">
+                                    {linkedAgenda?.teachingNotes && (
+                                      <p className="rounded-md border border-emerald-100 bg-white/90 px-2 py-1 text-[11px] leading-snug text-slate-700">
+                                        {linkedAgenda.teachingNotes}
+                                      </p>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => handleOpenInlineNote(item)}
+                                      className="inline-flex items-center gap-1 text-[10px] font-semibold text-slate-600 hover:text-emerald-700"
+                                    >
+                                      <Pencil className="h-2.5 w-2.5" />
+                                      <span>
+                                        {linkedAgenda?.teachingNotes
+                                          ? 'Edit catatan manual'
+                                          : '+ Tambah catatan (sinkron Agenda)'}
+                                      </span>
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            </td>
+
+                            <td className="px-3 py-3 text-center whitespace-nowrap">
+                              <div className="inline-flex flex-col items-center gap-1">
                                 <button
                                   type="button"
-                                  onClick={() => setConfirmDeleteId(item.id)}
-                                  title="Hapus jadwal"
-                                  aria-label="Hapus jadwal"
-                                  className="rounded-md p-1.5 text-slate-400 transition-colors hover:bg-red-50 hover:text-red-600"
+                                  onClick={() =>
+                                    void handlePrintScheduleAttendancePdf(item)
+                                  }
+                                  disabled={
+                                    exportingSchedulePdfKey === `att-${item.id}`
+                                  }
+                                  title={`Cetak Absen Manual PDF Kelas ${item.className}`}
+                                  aria-label={`Cetak Absen Manual PDF Kelas ${item.className}`}
+                                  className="inline-flex h-7 w-16 items-center justify-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 text-[10px] font-bold text-emerald-800 transition-colors hover:bg-emerald-100 disabled:opacity-50"
                                 >
-                                  <Trash2 className="h-3.5 w-3.5" />
+                                  <Printer className="h-3 w-3 shrink-0" />
+                                  <span>
+                                    {exportingSchedulePdfKey === `att-${item.id}`
+                                      ? '...'
+                                      : 'Absen'}
+                                  </span>
                                 </button>
-                              )}
-                            </div>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handlePrintScheduleGradePdf(item)
+                                  }
+                                  disabled={
+                                    exportingSchedulePdfKey === `grd-${item.id}`
+                                  }
+                                  title={`Cetak Input Nilai Manual PDF Kelas ${item.className}`}
+                                  aria-label={`Cetak Input Nilai Manual PDF Kelas ${item.className}`}
+                                  className="inline-flex h-7 w-16 items-center justify-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2 text-[10px] font-bold text-indigo-800 transition-colors hover:bg-indigo-100 disabled:opacity-50"
+                                >
+                                  <FileText className="h-3 w-3 shrink-0" />
+                                  <span>
+                                    {exportingSchedulePdfKey === `grd-${item.id}`
+                                      ? '...'
+                                      : 'Nilai'}
+                                  </span>
+                                </button>
+                              </div>
+                            </td>
+
+                            <td className="px-3 py-3 text-right whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    openAddAgendaModal({
+                                      className: item.className,
+                                      slot: item,
+                                    })
+                                  }
+                                  title="Buka formulir lengkap Agenda Pembelajaran"
+                                  aria-label="Buka formulir lengkap Agenda Pembelajaran"
+                                  className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-emerald-200 bg-emerald-50 text-emerald-700 transition-colors hover:bg-emerald-100"
+                                >
+                                  <NotebookPen className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => openEditModal(item)}
+                                  title="Edit jadwal"
+                                  aria-label="Edit jadwal"
+                                  className="rounded-md p-1.5 text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900"
+                                >
+                                  <Pencil className="h-3.5 w-3.5" />
+                                </button>
+                                {isConfirmDelete ? (
+                                  <div className="flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      disabled={savingSchedule}
+                                      onClick={async () => {
+                                        await onDeleteEntry(item.id);
+                                        setConfirmDeleteId(null);
+                                      }}
+                                      className="rounded bg-red-600 px-2 py-1 text-[10px] font-bold text-white hover:bg-red-700"
+                                    >
+                                      Hapus
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteId(null)}
+                                      className="rounded border border-slate-200 px-1.5 py-1 text-[10px] font-semibold text-slate-600 hover:bg-slate-100"
+                                    >
+                                      Batal
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteId(item.id)}
+                                    title="Hapus jadwal"
+                                    aria-label="Hapus jadwal"
+                                    className="rounded-md p-1.5 text-slate-400 transition-colors hover:bg-red-50 hover:text-red-600"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Mobile Compact Sorted List (No Horizontal Scroll) */}
+              <div className="space-y-2.5 md:hidden">
+                <div className="flex flex-wrap items-center justify-between gap-1.5 px-1 text-[11px] font-medium text-slate-500">
+                  <span className="inline-flex items-center gap-1 font-mono text-[10px] font-semibold text-slate-700">
+                    <Clock className="h-3 w-3 text-slate-500" />
+                    {formatRealtimeClockLabel(nowTick)}
+                  </span>
+                  <span className="font-mono text-[10px] font-bold text-emerald-700 tabular-nums">
+                    {realtimeScheduleStats.doneCount}/
+                    {sortedFilteredEntries.length} Terlaksana
+                  </span>
+                </div>
+
+                {sortedFilteredEntries.map((item, idx) => {
+                  const badge = getDayBadgeStyles(item.day);
+                  const isConfirmDelete = confirmDeleteId === item.id;
+                  const linkedAgenda = weekAgendaByScheduleId.get(item.id);
+                  const isDone = Boolean(linkedAgenda);
+                  const isSyncing = syncingScheduleId === item.id;
+                  const isEditingNote = editingNoteScheduleId === item.id;
+                  const isConfirmUnmark = confirmUnmarkId === item.id;
+                  const rt = getScheduleRealtimeStatus(item, nowTick);
+
+                  const cardHighlightClass =
+                    rt.state === 'live'
+                      ? 'border-amber-400 bg-amber-50/90 ring-1 ring-amber-300'
+                      : rt.state === 'upcoming_soon'
+                        ? 'border-sky-400 bg-sky-50/80 ring-1 ring-sky-200'
+                        : isDone
+                          ? 'border-emerald-300 bg-emerald-50/50'
+                          : rt.state === 'today_later' ||
+                              rt.state === 'today_past'
+                            ? 'border-indigo-200 bg-indigo-50/30'
+                            : 'border-slate-200 bg-white';
+
+                  return (
+                    <article
+                      key={item.id}
+                      className={`w-full space-y-2 rounded-xl border p-3 ${cardHighlightClass}`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-mono text-[10px] text-slate-400">
+                              {idx + 1}.
+                            </span>
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-bold ${badge.bg} ${badge.text} ${badge.border}`}
+                            >
+                              <span
+                                className={`h-1.5 w-1.5 rounded-full ${badge.dot}`}
+                              />
+                              {item.day}
+                            </span>
+                            <span className="font-mono text-[10px] text-slate-500 tabular-nums">
+                              {resolveCurrentWeekDateForDay(item.day, nowTick)}
+                            </span>
+                            {rt.state === 'live' && (
+                              <span className="inline-flex items-center gap-1 rounded bg-amber-500 px-1.5 py-0.5 text-[9px] font-bold uppercase text-white">
+                                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-white" />
+                                Masuk
+                              </span>
+                            )}
+                            {rt.state === 'upcoming_soon' && (
+                              <span className="inline-flex items-center gap-0.5 rounded bg-sky-600 px-1.5 py-0.5 text-[9px] font-bold text-white">
+                                {rt.minutesUntilStart}m lagi
+                              </span>
+                            )}
+                            {(rt.state === 'today_later' ||
+                              rt.state === 'today_past') && (
+                              <span className="inline-flex rounded bg-indigo-100 px-1.5 py-0.5 text-[9px] font-bold text-indigo-700">
+                                Hari Ini
+                              </span>
+                            )}
                           </div>
 
-                          <div className="flex items-center gap-1.5 font-mono text-xs font-bold text-slate-900 tabular-nums">
-                            <Clock className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
-                            <span>
-                              {item.startTime} – {item.endTime} WIB
+                          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                            <span className="inline-flex items-center gap-1 font-mono text-xs font-bold text-slate-900 tabular-nums">
+                              <Clock
+                                className={`h-3 w-3 shrink-0 ${
+                                  rt.state === 'live'
+                                    ? 'text-amber-600'
+                                    : rt.state === 'upcoming_soon'
+                                      ? 'text-sky-600'
+                                      : 'text-emerald-600'
+                                }`}
+                              />
+                              {item.startTime}–{item.endTime} WIB
+                            </span>
+                            <span className="text-[10px] font-semibold text-slate-500">
+                              {item.periodLabel}
                             </span>
                           </div>
+                        </div>
 
+                        <span className="inline-flex h-7 shrink-0 items-center justify-center rounded-md bg-slate-900 px-2 font-display text-[11px] font-bold text-white">
+                          {item.className}
+                        </span>
+                      </div>
+
+                      {(item.materialTopic || item.venue || item.teacherName) && (
+                        <div className="space-y-1 border-t border-slate-200/60 pt-2 text-[11px]">
                           {item.materialTopic && (
-                            <div className="flex items-start gap-1.5 text-xs text-slate-700">
+                            <div className="flex items-start gap-1.5 text-slate-800">
                               <BookOpen className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400" />
                               <span className="font-medium leading-snug">
                                 {item.materialTopic}
                               </span>
                             </div>
                           )}
-
-                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500">
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10px] text-slate-500">
                             {item.venue && (
                               <span className="inline-flex items-center gap-1">
                                 <MapPin className="h-3 w-3 shrink-0 text-slate-400" />
@@ -1477,53 +2262,220 @@ export function AdminScheduleTab({
                               </span>
                             )}
                           </div>
-
-                          {item.notes && (
-                            <p className="rounded-lg bg-slate-50 px-2.5 py-1.5 text-[11px] text-slate-600">
-                              {item.notes}
-                            </p>
-                          )}
-
-                          {/* Quick PDF Print Actions per Schedule Session */}
-                          <div className="grid grid-cols-2 gap-1.5 pt-1">
-                            <button
-                              type="button"
-                              onClick={() => void handlePrintScheduleAttendancePdf(item)}
-                              disabled={exportingSchedulePdfKey === `att-${item.id}`}
-                              title={`Cetak Absen Manual PDF Kelas ${item.className}`}
-                              aria-label={`Cetak Absen Manual PDF Kelas ${item.className}`}
-                              className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50/80 px-2 text-[11px] font-semibold text-emerald-800 transition-colors hover:bg-emerald-100 disabled:opacity-50 whitespace-nowrap"
-                            >
-                              <Printer className="h-3.5 w-3.5 shrink-0" />
-                              <span className="truncate">
-                                {exportingSchedulePdfKey === `att-${item.id}`
-                                  ? 'Mencetak...'
-                                  : 'Absen PDF'}
-                              </span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void handlePrintScheduleGradePdf(item)}
-                              disabled={exportingSchedulePdfKey === `grd-${item.id}`}
-                              title={`Cetak Input Nilai Manual PDF Kelas ${item.className}`}
-                              aria-label={`Cetak Input Nilai Manual PDF Kelas ${item.className}`}
-                              className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50/80 px-2 text-[11px] font-semibold text-indigo-800 transition-colors hover:bg-indigo-100 disabled:opacity-50 whitespace-nowrap"
-                            >
-                              <FileText className="h-3.5 w-3.5 shrink-0" />
-                              <span className="truncate">
-                                {exportingSchedulePdfKey === `grd-${item.id}`
-                                  ? 'Mencetak...'
-                                  : 'Nilai PDF'}
-                              </span>
-                            </button>
-                          </div>
                         </div>
-                      );
-                    })}
-                  </div>
-                </article>
-              ))}
-            </div>
+                      )}
+
+                      {/* Completion Mark & Manual Note Synced to Agenda */}
+                      <div className="space-y-1.5 border-t border-slate-200/60 pt-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            disabled={isSyncing || savingAgenda}
+                            onClick={() => void handleToggleScheduleDone(item)}
+                            className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[10px] font-bold disabled:opacity-50 ${
+                              isDone
+                                ? 'border-emerald-300 bg-emerald-100 text-emerald-900'
+                                : 'border-slate-300 bg-white text-slate-700'
+                            }`}
+                          >
+                            {isDone ? (
+                              <CheckSquare className="h-3.5 w-3.5 text-emerald-700" />
+                            ) : (
+                              <Square className="h-3.5 w-3.5 text-slate-400" />
+                            )}
+                            <span>
+                              {isSyncing
+                                ? 'Menyimpan...'
+                                : isDone
+                                  ? 'Terlaksana (Agenda)'
+                                  : 'Tandai Terlaksana'}
+                            </span>
+                          </button>
+
+                          {!isEditingNote && (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenInlineNote(item)}
+                              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[10px] font-semibold text-slate-700"
+                            >
+                              <Pencil className="h-2.5 w-2.5" />
+                              <span>
+                                {linkedAgenda?.teachingNotes
+                                  ? 'Edit Catatan'
+                                  : 'Catatan'}
+                              </span>
+                            </button>
+                          )}
+                        </div>
+
+                        {isConfirmUnmark && (
+                          <div className="flex flex-wrap items-center justify-between gap-1 rounded-md border border-amber-200 bg-amber-50 px-2 py-1 text-[10px] text-amber-900">
+                            <span>Hapus tanda &amp; catatan Agenda?</span>
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={isSyncing || savingAgenda}
+                                onClick={() =>
+                                  void handleConfirmUnmarkDone(item)
+                                }
+                                className="rounded bg-red-600 px-1.5 py-0.5 font-bold text-white"
+                              >
+                                Ya
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmUnmarkId(null)}
+                                className="rounded border border-slate-300 bg-white px-1.5 py-0.5 font-semibold text-slate-700"
+                              >
+                                Batal
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        {isEditingNote ? (
+                          <div className="space-y-1.5 rounded-lg border border-emerald-200 bg-white p-2">
+                            <textarea
+                              rows={2}
+                              value={noteDraft}
+                              onChange={(e) => setNoteDraft(e.target.value)}
+                              placeholder="Tulis catatan mengajar manual..."
+                              className="w-full resize-none rounded border border-slate-300 px-2 py-1 text-[11px] text-slate-900 focus:border-emerald-600 focus:outline-none"
+                            />
+                            <div className="flex items-center justify-end gap-1">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingNoteScheduleId(null);
+                                  setNoteDraft('');
+                                }}
+                                className="rounded border border-slate-200 px-2 py-1 text-[10px] font-semibold text-slate-600"
+                              >
+                                Batal
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isSyncing || savingAgenda}
+                                onClick={() => void handleSaveInlineNote(item)}
+                                className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2 py-1 text-[10px] font-bold text-white disabled:opacity-50"
+                              >
+                                <Save className="h-3 w-3" />
+                                Simpan
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          linkedAgenda?.teachingNotes && (
+                            <p className="rounded-md border border-emerald-100 bg-white/90 px-2 py-1 text-[10px] text-slate-700">
+                              {linkedAgenda.teachingNotes}
+                            </p>
+                          )
+                        )}
+                      </div>
+
+                      <div className="flex items-center justify-between gap-1.5 border-t border-slate-200/60 pt-2">
+                        <div className="grid flex-1 grid-cols-2 gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handlePrintScheduleAttendancePdf(item)
+                            }
+                            disabled={
+                              exportingSchedulePdfKey === `att-${item.id}`
+                            }
+                            title={`Cetak Absen Manual PDF Kelas ${item.className}`}
+                            className="inline-flex h-7 items-center justify-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-1.5 text-[10px] font-bold text-emerald-800 disabled:opacity-50"
+                          >
+                            <Printer className="h-3 w-3 shrink-0" />
+                            <span className="truncate">
+                              {exportingSchedulePdfKey === `att-${item.id}`
+                                ? '...'
+                                : 'Absen PDF'}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handlePrintScheduleGradePdf(item)
+                            }
+                            disabled={
+                              exportingSchedulePdfKey === `grd-${item.id}`
+                            }
+                            title={`Cetak Input Nilai Manual PDF Kelas ${item.className}`}
+                            className="inline-flex h-7 items-center justify-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-1.5 text-[10px] font-bold text-indigo-800 disabled:opacity-50"
+                          >
+                            <FileText className="h-3 w-3 shrink-0" />
+                            <span className="truncate">
+                              {exportingSchedulePdfKey === `grd-${item.id}`
+                                ? '...'
+                                : 'Nilai PDF'}
+                            </span>
+                          </button>
+                        </div>
+
+                        <div className="flex shrink-0 items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              openAddAgendaModal({
+                                className: item.className,
+                                slot: item,
+                              })
+                            }
+                            title="Buka formulir lengkap Agenda Pembelajaran"
+                            aria-label="Buka formulir lengkap Agenda Pembelajaran"
+                            className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-emerald-200 bg-emerald-50 text-emerald-700"
+                          >
+                            <NotebookPen className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(item)}
+                            title="Edit jadwal"
+                            aria-label="Edit jadwal"
+                            className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-200 bg-slate-50 text-slate-600"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </button>
+                          {isConfirmDelete ? (
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={savingSchedule}
+                                onClick={async () => {
+                                  await onDeleteEntry(item.id);
+                                  setConfirmDeleteId(null);
+                                }}
+                                className="h-7 rounded bg-red-600 px-2 text-[10px] font-bold text-white"
+                              >
+                                Hapus
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(null)}
+                                className="h-7 rounded border border-slate-200 px-1.5 text-[10px] font-semibold text-slate-600"
+                              >
+                                Batal
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(item.id)}
+                              title="Hapus jadwal"
+                              aria-label="Hapus jadwal"
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-red-200 bg-red-50 text-red-600"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            </>
           )}
         </>
       ) : (
