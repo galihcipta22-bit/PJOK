@@ -23,8 +23,10 @@ interface StudentIdCardModalProps {
   studentsList: StudentRecord[];
   allStudents?: StudentRecord[];
   settings: SchoolSettings;
-  onSelectStudent: (nextStudent: StudentRecord) => void;
+  onSelectStudent?: (nextStudent: StudentRecord) => void;
   onClose: () => void;
+  /** When true (student portal), hides the student switcher and bulk ZIP downloads. */
+  singleStudentMode?: boolean;
 }
 
 export function StudentIdCardModal({
@@ -34,6 +36,7 @@ export function StudentIdCardModal({
   settings,
   onSelectStudent,
   onClose,
+  singleStudentMode = false,
 }: StudentIdCardModalProps) {
   const [orientation, setOrientation] = useState<IdCardOrientation>('vertical');
   const [theme, setTheme] = useState<IdCardTheme>('light');
@@ -276,34 +279,36 @@ export function StudentIdCardModal({
         </div>
 
         {/* Control Toolbar */}
-        <div className="flex flex-col gap-3 border-b border-slate-200 bg-slate-50 px-5 py-3.5 lg:flex-row lg:items-center lg:justify-between">
-          {/* Student Switcher */}
-          <div className="flex flex-1 flex-col gap-1 sm:flex-row sm:items-center sm:gap-2.5">
-            <label
-              htmlFor="id-card-student-select"
-              className="shrink-0 text-xs font-semibold text-slate-600"
-            >
-              Pilih Siswa
-            </label>
-            <select
-              id="id-card-student-select"
-              value={student.id}
-              disabled={batchProgress !== null}
-              onChange={(e) => {
-                const found = completeStudentsList.find(
-                  (item) => item.id === e.target.value
-                );
-                if (found) onSelectStudent(found);
-              }}
-              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 focus:border-emerald-600 focus:outline-none disabled:opacity-60 lg:max-w-xs"
-            >
-              {studentsList.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.className} — {s.name} ({s.nis})
-                </option>
-              ))}
-            </select>
-          </div>
+        <div className={`flex flex-col gap-3 border-b border-slate-200 bg-slate-50 px-5 py-3.5 lg:flex-row lg:items-center ${singleStudentMode ? 'lg:justify-center' : 'lg:justify-between'}`}>
+          {/* Student Switcher (Admin only) */}
+          {!singleStudentMode && (
+            <div className="flex flex-1 flex-col gap-1 sm:flex-row sm:items-center sm:gap-2.5">
+              <label
+                htmlFor="id-card-student-select"
+                className="shrink-0 text-xs font-semibold text-slate-600"
+              >
+                Pilih Siswa
+              </label>
+              <select
+                id="id-card-student-select"
+                value={student.id}
+                disabled={batchProgress !== null}
+                onChange={(e) => {
+                  const found = completeStudentsList.find(
+                    (item) => item.id === e.target.value
+                  );
+                  if (found && onSelectStudent) onSelectStudent(found);
+                }}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 focus:border-emerald-600 focus:outline-none disabled:opacity-60 lg:max-w-xs"
+              >
+                {studentsList.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.className} — {s.name} ({s.nis})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
           {/* Orientation & Theme Controls */}
           <div className="flex flex-wrap items-center gap-2.5">
@@ -456,7 +461,7 @@ export function StudentIdCardModal({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {hasFilteredSubset && (
+            {!singleStudentMode && hasFilteredSubset && (
               <button
                 type="button"
                 onClick={() =>
@@ -469,19 +474,21 @@ export function StudentIdCardModal({
                 <span>Download Filter ({studentsList.length} PNG · .ZIP)</span>
               </button>
             )}
-            <button
-              type="button"
-              onClick={() =>
-                handleDownloadAllZip(completeStudentsList, 'Semua_Siswa')
-              }
-              disabled={isBusy || completeStudentsList.length === 0}
-              className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white whitespace-nowrap shrink-0 transition-colors hover:bg-slate-800 disabled:opacity-50"
-            >
-              <FolderArchive className="h-3.5 w-3.5" />
-              <span>
-                Download Semua ({completeStudentsList.length} PNG · .ZIP)
-              </span>
-            </button>
+            {!singleStudentMode && (
+              <button
+                type="button"
+                onClick={() =>
+                  handleDownloadAllZip(completeStudentsList, 'Semua_Siswa')
+                }
+                disabled={isBusy || completeStudentsList.length === 0}
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white whitespace-nowrap shrink-0 transition-colors hover:bg-slate-800 disabled:opacity-50"
+              >
+                <FolderArchive className="h-3.5 w-3.5" />
+                <span>
+                  Download Semua ({completeStudentsList.length} PNG · .ZIP)
+                </span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => handleDownload('jpeg')}

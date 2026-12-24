@@ -669,35 +669,32 @@ function computeOverviewSnapshot(params: {
 
   const highestScore =
     studentComposites.length > 0
-      ? Math.round(Math.max(...studentComposites) * 10) / 10
+      ? Math.round(Math.max(...studentComposites))
       : 0;
   const lowestScore =
     studentComposites.length > 0
-      ? Math.round(Math.min(...studentComposites) * 10) / 10
+      ? Math.round(Math.min(...studentComposites))
       : 0;
   const averageScore =
     studentComposites.length > 0
       ? Math.round(
-          (studentComposites.reduce((a, b) => a + b, 0) /
-            studentComposites.length) *
-            10
-        ) / 10
+          studentComposites.reduce((a, b) => a + b, 0) /
+            studentComposites.length
+        )
       : 0;
   const averagePraktik =
     studentPraktiks.length > 0
       ? Math.round(
-          (studentPraktiks.reduce((a, b) => a + b, 0) /
-            studentPraktiks.length) *
-            10
-        ) / 10
+          studentPraktiks.reduce((a, b) => a + b, 0) /
+            studentPraktiks.length
+        )
       : 0;
   const averagePengetahuan =
     studentPengetahuans.length > 0
       ? Math.round(
-          (studentPengetahuans.reduce((a, b) => a + b, 0) /
-            studentPengetahuans.length) *
-            10
-        ) / 10
+          studentPengetahuans.reduce((a, b) => a + b, 0) /
+            studentPengetahuans.length
+        )
       : 0;
 
   const scopedAttendance = attendance.filter((a) =>
@@ -845,18 +842,14 @@ function computeOverviewSnapshot(params: {
         }
 
         const avgP = pVals.length
-          ? Math.round(
-              (pVals.reduce((sum, v) => sum + v, 0) / pVals.length) * 10
-            ) / 10
+          ? Math.round(pVals.reduce((sum, v) => sum + v, 0) / pVals.length)
           : null;
         const avgK = kVals.length
-          ? Math.round(
-              (kVals.reduce((sum, v) => sum + v, 0) / kVals.length) * 10
-            ) / 10
+          ? Math.round(kVals.reduce((sum, v) => sum + v, 0) / kVals.length)
           : null;
         const avgCombined =
           avgP !== null && avgK !== null
-            ? Math.round(((avgP + avgK) / 2) * 10) / 10
+            ? Math.round((avgP + avgK) / 2)
             : (avgP ?? avgK);
         if (avgCombined === null) return null;
 
@@ -3275,6 +3268,14 @@ export async function syncGradeDeltaToCloud(params: {
         const ref = doc(db, 'grades', gId);
         const existing = existingGradeDataMap.get(gId);
         const cleanRemedial = (g.remedialDetail || '').slice(0, 495);
+        const cleanBhvGrade =
+          g.behaviorGrade === 'A' ||
+          g.behaviorGrade === 'B' ||
+          g.behaviorGrade === 'C' ||
+          g.behaviorGrade === 'D'
+            ? g.behaviorGrade
+            : undefined;
+        const cleanBhvNote = (g.behaviorNote || '').slice(0, 400);
         const safeSemester = (
           String(g.semester || '').trim() ||
           payload.settings.activeSemester ||
@@ -3295,6 +3296,14 @@ export async function syncGradeDeltaToCloud(params: {
           teacherNote: (g.teacherNote || '').slice(0, 495),
           ...(cleanRemedial || (existing && 'remedialDetail' in existing)
             ? { remedialDetail: cleanRemedial }
+            : {}),
+          ...(cleanBhvGrade
+            ? { behaviorGrade: cleanBhvGrade }
+            : existing && 'behaviorGrade' in existing
+              ? { behaviorGrade: 'B' as const }
+              : {}),
+          ...(cleanBhvNote || (existing && 'behaviorNote' in existing)
+            ? { behaviorNote: cleanBhvNote }
             : {}),
           updatedAt: (g.updatedAt || new Date().toISOString()).slice(0, 64),
         });
@@ -4774,6 +4783,14 @@ export async function syncStudentsDeltaToCloud(
         const gId = sanitizeFirestoreId(g.id, 'grd');
         const sId = sanitizeFirestoreId(g.studentId, 'stu');
         const cleanRemedial = (g.remedialDetail || '').slice(0, 495);
+        const cleanBhvGrade =
+          g.behaviorGrade === 'A' ||
+          g.behaviorGrade === 'B' ||
+          g.behaviorGrade === 'C' ||
+          g.behaviorGrade === 'D'
+            ? g.behaviorGrade
+            : undefined;
+        const cleanBhvNote = (g.behaviorNote || '').slice(0, 400);
         newGradeQueue.addSet(
           doc(db, 'grades', gId),
           {
@@ -4799,6 +4816,8 @@ export async function syncStudentsDeltaToCloud(
                   : null,
               teacherNote: (g.teacherNote || '').slice(0, 495),
               ...(cleanRemedial ? { remedialDetail: cleanRemedial } : {}),
+              ...(cleanBhvGrade ? { behaviorGrade: cleanBhvGrade } : {}),
+              ...(cleanBhvNote ? { behaviorNote: cleanBhvNote } : {}),
               updatedAt: (g.updatedAt || new Date().toISOString()).slice(0, 64),
             }),
             ownerUid,
@@ -5321,6 +5340,14 @@ async function syncFullDatabaseToCloudInternal(
       String(g.materialName || '').trim() || safeMatCode
     ).slice(0, 120);
     const cleanRemedial = (g.remedialDetail || '').slice(0, 495);
+    const cleanBhvGrade =
+      g.behaviorGrade === 'A' ||
+      g.behaviorGrade === 'B' ||
+      g.behaviorGrade === 'C' ||
+      g.behaviorGrade === 'D'
+        ? g.behaviorGrade
+        : undefined;
+    const cleanBhvNote = (g.behaviorNote || '').slice(0, 400);
     const gradeFields = stripUndefined({
       semester: safeSemester,
       materialCode: safeMatCode,
@@ -5330,6 +5357,14 @@ async function syncFullDatabaseToCloudInternal(
       teacherNote: (g.teacherNote || '').slice(0, 495),
       ...(cleanRemedial || (existing && 'remedialDetail' in existing)
         ? { remedialDetail: cleanRemedial }
+        : {}),
+      ...(cleanBhvGrade
+        ? { behaviorGrade: cleanBhvGrade }
+        : existing && 'behaviorGrade' in existing
+          ? { behaviorGrade: 'B' as const }
+          : {}),
+      ...(cleanBhvNote || (existing && 'behaviorNote' in existing)
+        ? { behaviorNote: cleanBhvNote }
         : {}),
       updatedAt: (g.updatedAt || new Date().toISOString()).slice(0, 64),
     });
@@ -5942,6 +5977,14 @@ export async function loadAdminDashboardFromCloud(
         typeof data.pengetahuanScore === 'number' ? data.pengetahuanScore : null,
       teacherNote: String(data.teacherNote ?? ''),
       remedialDetail: data.remedialDetail ? String(data.remedialDetail) : undefined,
+      behaviorGrade:
+        data.behaviorGrade === 'A' ||
+        data.behaviorGrade === 'B' ||
+        data.behaviorGrade === 'C' ||
+        data.behaviorGrade === 'D'
+          ? (data.behaviorGrade as GradeRecord['behaviorGrade'])
+          : undefined,
+      behaviorNote: data.behaviorNote ? String(data.behaviorNote) : undefined,
       updatedAt: String(data.updatedAt ?? new Date().toISOString()),
     };
   });

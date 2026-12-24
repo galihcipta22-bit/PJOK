@@ -10,6 +10,10 @@ import type {
 } from '../types.ts';
 import { formatIndonesianDateLabel } from './pjokSchedule.ts';
 import { sanitizePdfText } from './pdfExport.ts';
+import {
+  drawTeacherDigitalSignatureCard,
+  generateTeacherDigitalSignatureQrDataUrl,
+} from './pdfDigitalSignature.ts';
 
 export type ExamPacketCode = 'A' | 'B' | 'C' | 'D';
 export const EXAM_PACKET_CODES: readonly ExamPacketCode[] = ['A', 'B', 'C', 'D'];
@@ -672,6 +676,7 @@ function renderSingleAnswerSheetPage(params: {
   examSettings: ExamSettings;
   logoDataUrl: string | null;
   qrDataUrl: string | null;
+  teacherSigQrDataUrl?: string | null;
   student?: StudentRecord | null;
   classLabel?: string;
   activeClasses?: string[];
@@ -687,6 +692,7 @@ function renderSingleAnswerSheetPage(params: {
     examSettings,
     logoDataUrl,
     qrDataUrl,
+    teacherSigQrDataUrl = null,
     student,
     classLabel = '',
     activeClasses = [],
@@ -1202,33 +1208,21 @@ function renderSingleAnswerSheetPage(params: {
     doc.text(lbl, bx + cellW / 2, footY + 8.6, { align: 'center' });
   });
 
-  // Box 3: Teacher signature
+  // Box 3: Teacher digital signature card
   const tX = scX + scoreBoxW + 3;
-  doc.setDrawColor(148, 163, 184);
-  doc.setLineWidth(0.25);
-  doc.roundedRect(tX, footY, sigBoxW, 18.5, 1.5, 1.5, 'S');
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(6.8);
-  doc.setTextColor(71, 85, 105);
-  doc.text('Guru Mata Pelajaran PJOK', tX + sigBoxW / 2, footY + 4.2, {
-    align: 'center',
+  drawTeacherDigitalSignatureCard({
+    doc,
+    x: tX,
+    y: footY,
+    width: sigBoxW,
+    height: 18.5,
+    teacherName: settings.teacherName || 'Guru PJOK',
+    teacherNip: settings.teacherNip || '-',
+    schoolName: settings.schoolName || 'SMP Negeri 2 Ciamis',
+    qrDataUrl: teacherSigQrDataUrl,
+    caption: 'Guru Mapel PJOK',
+    hint: 'Pindai QR untuk verifikasi.',
   });
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(6.3);
-  doc.text(
-    fitSingleLine(doc, settings.teacherName, sigBoxW - 6),
-    tX + sigBoxW / 2,
-    footY + 14.3,
-    { align: 'center' }
-  );
-  doc.setFontSize(5.8);
-  doc.setTextColor(100, 116, 139);
-  doc.text(
-    settings.teacherNip ? `NIP. ${settings.teacherNip}` : '',
-    tX + sigBoxW / 2,
-    footY + 17.2,
-    { align: 'center' }
-  );
 
   // Subtle bottom barcode strip label
   doc.setFont('helvetica', 'normal');
@@ -1285,6 +1279,14 @@ export async function exportOfflineAnswerSheetBlankPdf(params: {
     color: { dark: '#0f172a', light: '#ffffff' },
   }).catch(() => null);
 
+  const teacherSigQrDataUrl = await generateTeacherDigitalSignatureQrDataUrl({
+    documentTitle: `LJK ${examSettings.title || 'Ujian PJOK'}`,
+    schoolName: settings.schoolName || 'SMP Negeri 2 Ciamis',
+    teacherName: settings.teacherName || 'Guru PJOK',
+    teacherNip: settings.teacherNip || '-',
+    extraLines: [classLabel ? `Kelas: ${classLabel}` : 'Universal'],
+  });
+
   renderSingleAnswerSheetPage({
     doc,
     totalQuestions,
@@ -1295,6 +1297,7 @@ export async function exportOfflineAnswerSheetBlankPdf(params: {
     examSettings,
     logoDataUrl,
     qrDataUrl,
+    teacherSigQrDataUrl,
     student: null,
     classLabel,
     activeClasses,
@@ -1379,6 +1382,17 @@ export async function exportOfflineAnswerSheetPerStudentPdf(params: {
       color: { dark: '#0f172a', light: '#ffffff' },
     }).catch(() => null);
 
+    const teacherSigQrDataUrl = await generateTeacherDigitalSignatureQrDataUrl({
+      documentTitle: `LJK ${examSettings.title || 'Ujian PJOK'}`,
+      schoolName: settings.schoolName || 'SMP Negeri 2 Ciamis',
+      teacherName: settings.teacherName || 'Guru PJOK',
+      teacherNip: settings.teacherNip || '-',
+      extraLines: [
+        `Siswa: ${stu.name} (${stu.nis})`,
+        `Kelas: ${stu.className || classLabel}`,
+      ],
+    });
+
     renderSingleAnswerSheetPage({
       doc,
       totalQuestions: packet.totalQuestions,
@@ -1389,6 +1403,7 @@ export async function exportOfflineAnswerSheetPerStudentPdf(params: {
       examSettings,
       logoDataUrl,
       qrDataUrl,
+      teacherSigQrDataUrl,
       student: stu,
       classLabel,
       activeClasses,

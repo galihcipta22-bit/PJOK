@@ -228,6 +228,8 @@ export function applySingleGradeCloudLocal(
     pengetahuanScore: number | string | null;
     teacherNote?: string;
     remedialDetail?: string;
+    behaviorGrade?: BehaviorGrade;
+    behaviorNote?: string;
   }
 ):
   | {
@@ -241,16 +243,37 @@ export function applySingleGradeCloudLocal(
     return { ok: false, error: 'Siswa, semester, dan materi wajib dipilih.' };
   }
 
+  const normalizeOptionalBhv = (raw: unknown): BehaviorGrade | undefined => {
+    const clean = String(raw ?? '').trim().toUpperCase();
+    if (clean === 'A' || clean === 'B' || clean === 'C' || clean === 'D') {
+      return clean;
+    }
+    return undefined;
+  };
+
   const pScore = parseOptionalScore(input.praktikScore);
   const kScore = parseOptionalScore(input.pengetahuanScore);
   const trimmedNote = String(input.teacherNote ?? '').trim();
   const trimmedDetail = String(input.remedialDetail ?? '').trim();
+  const hasBehaviorGrade = input.behaviorGrade !== undefined;
+  const hasBehaviorNote = input.behaviorNote !== undefined;
+  const cleanBehaviorGrade = normalizeOptionalBhv(input.behaviorGrade);
+  const trimmedBehaviorNote = String(input.behaviorNote ?? '')
+    .trim()
+    .slice(0, 400);
 
-  if (pScore === null && kScore === null && !trimmedNote && !trimmedDetail) {
+  if (
+    pScore === null &&
+    kScore === null &&
+    !trimmedNote &&
+    !trimmedDetail &&
+    !cleanBehaviorGrade &&
+    !trimmedBehaviorNote
+  ) {
     return {
       ok: false,
       error:
-        'Isi minimal salah satu nilai (Praktik/Pengetahuan) atau detail keterangan guru.',
+        'Isi minimal salah satu nilai (Praktik/Pengetahuan/Prilaku) atau detail keterangan guru.',
     };
   }
 
@@ -293,6 +316,12 @@ export function applySingleGradeCloudLocal(
               ? defaultNote
               : existing.teacherNote),
         remedialDetail: trimmedDetail || undefined,
+        ...(hasBehaviorGrade
+          ? { behaviorGrade: cleanBehaviorGrade ?? 'B' }
+          : {}),
+        ...(hasBehaviorNote
+          ? { behaviorNote: trimmedBehaviorNote || undefined }
+          : {}),
         updatedAt: nowIso,
       }
     : {
@@ -305,6 +334,10 @@ export function applySingleGradeCloudLocal(
         pengetahuanScore: kScore,
         teacherNote: trimmedNote || defaultNote,
         remedialDetail: trimmedDetail || undefined,
+        ...(hasBehaviorGrade
+          ? { behaviorGrade: cleanBehaviorGrade ?? 'B' }
+          : {}),
+        ...(trimmedBehaviorNote ? { behaviorNote: trimmedBehaviorNote } : {}),
         updatedAt: nowIso,
       };
 

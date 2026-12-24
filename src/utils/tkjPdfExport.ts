@@ -9,6 +9,10 @@ import type {
 } from '../types.ts';
 import { loadLogoPngDataUrl, sanitizePdfText } from './pdfExport.ts';
 import {
+  drawTeacherDigitalSignatureCard,
+  generateTeacherDigitalSignatureQrDataUrl,
+} from './pdfDigitalSignature.ts';
+import {
   TKJ_CATEGORY_ORDER,
   formatSecondsToMmSs,
   normalizeTkjConfig,
@@ -585,56 +589,73 @@ export async function exportTkjSelfAssessmentPdf(
   drawWriteInLine(doc, rightBoxX + 3.5, summaryY + 19.8, rightBoxW - 7);
   drawWriteInLine(doc, rightBoxX + 3.5, summaryY + 24.0, rightBoxW - 7);
 
-  // Signatures row (Guru PJOK & Peserta Didik)
-  const sigY = summaryY + summaryH + 5.5;
-  const sigLeftX = marginX + 6;
+  // Signatures row (Digital signature Guru PJOK & Peserta Didik)
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const sigY = summaryY + summaryH + 4.8;
+  const sigLeftX = marginX;
   const sigRightX = pageWidth - marginX - 66;
+  const cardTopY = sigY + 4.8;
+  const tkjDigH = Math.max(17.5, Math.min(23.5, pageHeight - 14.5 - cardTopY));
+  const tkjDigW = tkjDigH >= 21.5 ? 86 : 80;
+  const cardBottomY = cardTopY + tkjDigH;
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.8);
-  doc.setTextColor(51, 65, 85);
-  doc.text('Mengetahui,', sigLeftX, sigY);
-  doc.text('Guru Mata Pelajaran PJOK,', sigLeftX, sigY + 4.2);
-
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8.2);
-  doc.setTextColor(15, 23, 42);
-  doc.text(teacherName, sigLeftX, sigY + 18.5);
-  doc.setDrawColor(15, 23, 42);
-  doc.setLineWidth(0.25);
-  doc.line(
-    sigLeftX,
-    sigY + 19.4,
-    sigLeftX + Math.min(58, Math.max(38, doc.getTextWidth(teacherName) + 2)),
-    sigY + 19.4
-  );
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.4);
+  doc.setFontSize(7.0);
   doc.setTextColor(71, 85, 105);
-  doc.text(`NIP. ${teacherNip}`, sigLeftX, sigY + 23.2);
+  doc.text('Mengetahui,', sigLeftX, sigY);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.4);
+  doc.setTextColor(30, 41, 59);
+  doc.text('Guru Mata Pelajaran PJOK', sigLeftX, sigY + 3.6);
 
-  // Student signature
+  const tkjTeacherQr = await generateTeacherDigitalSignatureQrDataUrl({
+    documentTitle: 'Lembar Penilaian Mandiri TKJ',
+    schoolName: options.settings?.schoolName || 'SMP Negeri 2 Ciamis',
+    teacherName,
+    teacherNip,
+    extraLines: [
+      cleanName ? `Siswa: ${cleanName}` : 'Lembar Kosong',
+      cleanClass ? `Kelas: ${cleanClass}` : '',
+    ],
+  });
+
+  drawTeacherDigitalSignatureCard({
+    doc,
+    x: sigLeftX,
+    y: cardTopY,
+    width: tkjDigW,
+    height: tkjDigH,
+    teacherName,
+    teacherNip,
+    schoolName: options.settings?.schoolName || 'SMP Negeri 2 Ciamis',
+    qrDataUrl: tkjTeacherQr,
+  });
+
+  // Student signature aligned to match the digital signature card bottom
+  const stuNameY = cardBottomY - 4.8;
+  const stuLineY = cardBottomY - 3.9;
+  const stuSubY = cardBottomY - 0.5;
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.8);
+  doc.setFontSize(7.6);
   doc.setTextColor(51, 65, 85);
   doc.text(
     cleanDate ? `Ciamis, ${cleanDate}` : 'Ciamis, ......................... 20....',
     sigRightX,
     sigY
   );
-  doc.text('Peserta Didik,', sigRightX, sigY + 4.2);
+  doc.text('Peserta Didik,', sigRightX, sigY + 3.6);
 
   if (cleanName) {
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8.2);
     doc.setTextColor(15, 23, 42);
-    doc.text(fitLine(doc, cleanName, 60), sigRightX, sigY + 18.5);
+    doc.text(fitLine(doc, cleanName, 60), sigRightX, stuNameY);
     doc.setDrawColor(15, 23, 42);
     doc.line(
       sigRightX,
-      sigY + 19.4,
+      stuLineY,
       sigRightX + Math.min(58, Math.max(38, doc.getTextWidth(cleanName) + 2)),
-      sigY + 19.4
+      stuLineY
     );
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7.4);
@@ -642,14 +663,14 @@ export async function exportTkjSelfAssessmentPdf(
     doc.text(
       cleanClass ? `Kelas ${cleanClass}${cleanNis ? ` | NISN ${cleanNis}` : ''}` : 'Peserta Didik',
       sigRightX,
-      sigY + 23.2
+      stuSubY
     );
   } else {
-    drawWriteInLine(doc, sigRightX, sigY + 19.2, 56);
+    drawWriteInLine(doc, sigRightX, stuLineY, 56);
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7.2);
     doc.setTextColor(100, 116, 139);
-    doc.text('(Nama Terang & Tanda Tangan)', sigRightX + 4, sigY + 23.0);
+    doc.text('(Nama Terang & Tanda Tangan)', sigRightX + 4, stuSubY);
   }
 
   // =========================================================================

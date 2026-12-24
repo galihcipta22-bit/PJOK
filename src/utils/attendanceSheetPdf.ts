@@ -5,6 +5,10 @@ import { resolveCloudMediaUrl } from '../components/CloudImage.tsx';
 import type { SchoolSettings, StudentRecord } from '../types.ts';
 import { formatIndonesianDateLabel } from './pjokSchedule.ts';
 import { sanitizePdfText } from './pdfExport.ts';
+import {
+  drawTeacherDigitalSignatureCard,
+  generateTeacherDigitalSignatureQrDataUrl,
+} from './pdfDigitalSignature.ts';
 
 async function loadImageAsDataUrl(url: string): Promise<string | null> {
   const cleanUrl = url.trim();
@@ -293,7 +297,7 @@ function drawAttendanceHeader(params: {
   const tipFontSize = dense ? 6.2 : 6.5;
   const tipLineH = dense ? 2.65 : 2.9;
   const instructionText =
-    'Beri tanda centang (v), silang (X), atau arsiran penuh pada SATU kotak [H] Hadir, [I/D] Izin/Dispen, [S] Sakit, atau [A] Alpa dengan pulpen hitam/biru. Pastikan 4 kotak hitam di sudut kertas ikut terlihat saat difoto/scan.';
+    'Beri tanda centang (v), silang (X), atau arsiran penuh pada SATU kotak [H] Hadir, [I/D] Izin/Dispen, [S] Sakit, atau [A] Alpa serta nilai Prilaku [A] Sangat Baik / [B] Baik / [C] Cukup / [D] Kurang Baik (kosong = default B) dengan pulpen hitam/biru. Pastikan 4 kotak hitam di sudut kertas ikut terlihat saat difoto/scan.';
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(tipFontSize);
@@ -450,11 +454,10 @@ export async function exportManualAttendanceSheetPdf(
       dense,
     });
 
-    const sumH = dense ? 8.2 : 9.4;
-    const sigGap = dense ? 3.2 : 4.4;
-    const sigBlockH = ultraDense ? 19 : dense ? 21.5 : 25;
-    const footerReserve = dense ? 10.5 : 12;
-    const bottomReserved = sumH + sigGap + sigBlockH + footerReserve + 3;
+    const sigGap = dense ? 2.4 : 3.4;
+    const sigBlockH = ultraDense ? 16.5 : dense ? 18.0 : 20.0;
+    const footerReserve = dense ? 10.0 : 11.0;
+    const bottomReserved = sigGap + sigBlockH + footerReserve + 1.5;
 
     const headH = ultraDense ? 5.2 : dense ? 5.8 : 6.6;
     const availableBodyH = Math.max(
@@ -476,15 +479,25 @@ export async function exportManualAttendanceSheetPdf(
         ? group.list.map((stu, idx) => [
             String(idx + 1),
             sanitizePdfText(stu.nis || '-'),
-            fitSingleLine(doc, stu.name, 63),
+            fitSingleLine(doc, stu.name, 52),
             stu.gender === 'P' ? 'P' : 'L',
             '',
             '',
             '',
             '',
             '',
+            '',
           ])
-        : [['-', '-', 'Belum ada data siswa pada kelas ini', '-', '', '', '', '', '']];
+        : [['-', '-', 'Belum ada data siswa pada kelas ini', '-', '', '', '', '', '', '']];
+
+    const colNo = 7.5;
+    const colNis = 20.5;
+    const colName = 53;
+    const colLp = 7.5;
+    const colStatus = 9.2;
+    const colBehavior = 22.5;
+    const colNotes =
+      contentW - (colNo + colNis + colName + colLp + colStatus * 4 + colBehavior);
 
     autoTable(doc, {
       startY: tableStartY,
@@ -505,7 +518,8 @@ export async function exportManualAttendanceSheetPdf(
           'I/D',
           'S',
           'A',
-          'Catatan',
+          'Prilaku',
+          'Catatan Tambahan',
         ],
       ],
       body: bodyRows,
@@ -513,7 +527,7 @@ export async function exportManualAttendanceSheetPdf(
       styles: {
         font: 'helvetica',
         fontSize: bodyFontSize,
-        cellPadding: { top: padY, right: 1.4, bottom: padY, left: 1.4 },
+        cellPadding: { top: padY, right: 1.2, bottom: padY, left: 1.2 },
         minCellHeight: targetRowH,
         valign: 'middle',
         textColor: [15, 23, 42],
@@ -525,27 +539,25 @@ export async function exportManualAttendanceSheetPdf(
         fillColor: [15, 23, 42],
         textColor: [255, 255, 255],
         fontStyle: 'bold',
-        fontSize: dense ? 6.9 : 7.4,
+        fontSize: dense ? 6.5 : 7,
         halign: 'center',
         minCellHeight: headH,
-        cellPadding: { top: 0.8, right: 1.2, bottom: 0.8, left: 1.2 },
+        cellPadding: { top: 0.8, right: 1, bottom: 0.8, left: 1 },
       },
       alternateRowStyles: {
         fillColor: [248, 250, 252],
       },
       columnStyles: {
-        0: { cellWidth: 8.5, halign: 'center', fontStyle: 'bold' },
-        1: { cellWidth: 22.5, halign: 'center', font: 'courier', fontSize: nisFontSize },
-        2: { cellWidth: 67, halign: 'left' },
-        3: { cellWidth: 8.5, halign: 'center', fontSize: nisFontSize },
-        4: { cellWidth: 11.2, halign: 'center' },
-        5: { cellWidth: 11.2, halign: 'center' },
-        6: { cellWidth: 11.2, halign: 'center' },
-        7: { cellWidth: 11.2, halign: 'center' },
-        8: {
-          cellWidth: contentW - (8.5 + 22.5 + 67 + 8.5 + 11.2 * 4),
-          halign: 'left',
-        },
+        0: { cellWidth: colNo, halign: 'center', fontStyle: 'bold' },
+        1: { cellWidth: colNis, halign: 'center', font: 'courier', fontSize: nisFontSize },
+        2: { cellWidth: colName, halign: 'left' },
+        3: { cellWidth: colLp, halign: 'center', fontSize: nisFontSize },
+        4: { cellWidth: colStatus, halign: 'center' },
+        5: { cellWidth: colStatus, halign: 'center' },
+        6: { cellWidth: colStatus, halign: 'center' },
+        7: { cellWidth: colStatus, halign: 'center' },
+        8: { cellWidth: colBehavior, halign: 'center' },
+        9: { cellWidth: colNotes, halign: 'left' },
       },
       didDrawCell: (data) => {
         if (
@@ -585,55 +597,53 @@ export async function exportManualAttendanceSheetPdf(
             { align: 'center' }
           );
         }
+
+        if (
+          data.section === 'body' &&
+          data.column.index === 8 &&
+          group.list.length > 0
+        ) {
+          const bhvBoxSize = Math.min(boxSize, 3.6);
+          const gap = 1.25;
+          const totalGroupW = bhvBoxSize * 4 + gap * 3;
+          const startX = data.cell.x + (data.cell.width - totalGroupW) / 2;
+          const by = data.cell.y + (data.cell.height - bhvBoxSize) / 2;
+          const bhvItems: Array<{ label: string; color: [number, number, number] }> = [
+            { label: 'A', color: [5, 150, 105] },
+            { label: 'B', color: [2, 132, 199] },
+            { label: 'C', color: [217, 119, 6] },
+            { label: 'D', color: [225, 29, 72] },
+          ];
+          const wmSize = Math.max(3.4, Math.min(4.8, bhvBoxSize * 1.15));
+
+          bhvItems.forEach((item, idx) => {
+            const bx = startX + idx * (bhvBoxSize + gap);
+            doc.setFillColor(255, 255, 255);
+            doc.setDrawColor(item.color[0], item.color[1], item.color[2]);
+            doc.setLineWidth(0.28);
+            doc.roundedRect(bx, by, bhvBoxSize, bhvBoxSize, 0.5, 0.5, 'FD');
+            doc.setFont('helvetica', 'bold');
+            doc.setFontSize(wmSize);
+            doc.setTextColor(180, 192, 208);
+            doc.text(
+              item.label,
+              bx + bhvBoxSize / 2,
+              by + bhvBoxSize / 2 + wmSize * 0.19,
+              { align: 'center' }
+            );
+          });
+        }
       },
     });
 
     const autoTableState = doc as unknown as {
       lastAutoTable?: { finalY?: number };
     };
-    const maxBlockTop = pageHeight - bottomReserved + 1.8;
-    const tableEndY = autoTableState.lastAutoTable?.finalY ?? maxBlockTop - 2.2;
-    const blockY = Math.min(maxBlockTop, tableEndY + 2.4);
+    const maxSigY = pageHeight - (sigBlockH + footerReserve);
+    const tableEndY = autoTableState.lastAutoTable?.finalY ?? maxSigY - 2.0;
 
-    // Summary write-in strip
-    doc.setFillColor(248, 250, 252);
-    doc.setDrawColor(203, 213, 225);
-    doc.setLineWidth(0.28);
-    doc.roundedRect(marginX, blockY, contentW, sumH, 1.3, 1.3, 'FD');
-
-    const segW = contentW / 5;
-    const summaryItems: Array<{ label: string; color: [number, number, number] }> = [
-      { label: 'HADIR (H)', color: [4, 120, 87] },
-      { label: 'IZIN/DISP (I/D)', color: [29, 78, 216] },
-      { label: 'SAKIT (S)', color: [180, 83, 9] },
-      { label: 'ALPA (A)', color: [190, 18, 60] },
-      { label: 'TOTAL SISWA', color: [15, 23, 42] },
-    ];
-    summaryItems.forEach((item, idx) => {
-      const sx = marginX + segW * idx;
-      if (idx > 0) {
-        doc.setDrawColor(203, 213, 225);
-        doc.line(sx, blockY + 1.4, sx, blockY + sumH - 1.4);
-      }
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(dense ? 5.9 : 6.4);
-      doc.setTextColor(item.color[0], item.color[1], item.color[2]);
-      doc.text(item.label, sx + segW / 2, blockY + (dense ? 3 : 3.5), {
-        align: 'center',
-      });
-      doc.setFont('helvetica', idx === 4 ? 'bold' : 'normal');
-      doc.setFontSize(dense ? 7.2 : 7.8);
-      doc.setTextColor(idx === 4 ? 15 : 71, idx === 4 ? 23 : 85, idx === 4 ? 42 : 105);
-      doc.text(
-        idx === 4 ? String(group.list.length) : '________',
-        sx + segW / 2,
-        blockY + (dense ? 6.8 : 7.7),
-        { align: 'center' }
-      );
-    });
-
-    // Signature block synced with global Principal & Teacher settings
-    const sigY = blockY + sumH + sigGap;
+    // Signature block positioned directly below the table (rekap strip removed to keep 1 page)
+    const sigY = Math.min(maxSigY, tableEndY + sigGap);
     const leftCenterX = marginX + contentW * 0.25;
     const rightCenterX = marginX + contentW * 0.75;
 
@@ -653,41 +663,63 @@ export async function exportManualAttendanceSheetPdf(
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(dense ? 7 : 7.5);
     doc.setTextColor(51, 65, 85);
-    doc.text('Mengetahui,', leftCenterX, sigY, { align: 'center' });
-    doc.text(
-      cleanDate
-        ? `Tanggal: ${sanitizePdfText(formatIndonesianDateLabel(cleanDate))}`
-        : 'Tanggal: _____________________',
-      rightCenterX,
-      sigY,
-      { align: 'center' }
-    );
+    doc.text('Mengetahui,', leftCenterX, sigY + 0.4, { align: 'center' });
 
     doc.setFont('helvetica', 'bold');
-    doc.text('Kepala Sekolah,', leftCenterX, sigY + 3.4, { align: 'center' });
-    doc.text('Guru Mata Pelajaran PJOK,', rightCenterX, sigY + 3.4, {
-      align: 'center',
+    doc.text('Kepala Sekolah,', leftCenterX, sigY + 3.8, { align: 'center' });
+
+    const teacherQrDataUrl = await generateTeacherDigitalSignatureQrDataUrl({
+      documentTitle: 'Daftar Hadir Manual PJOK',
+      schoolName: settings.schoolName || 'SMP Negeri 2 Ciamis',
+      teacherName,
+      teacherNip,
+      extraLines: [
+        group.label,
+        cleanDate ? `Tanggal: ${formatIndonesianDateLabel(cleanDate)}` : 'Tanggal: Belum Diisi',
+      ],
     });
 
-    const nameY = sigY + (ultraDense ? 13.5 : dense ? 15.2 : 17.5);
+    const cardTopY = Math.max(tableEndY + 1.8, sigY - 1.2);
+    const maxCardBottomY = pageHeight - 10.6;
+    const cardW = Math.min(82, contentW * 0.46);
+    const cardX = Math.min(
+      pageWidth - marginX - cardW,
+      Math.max(marginX + contentW * 0.52, rightCenterX - cardW / 2)
+    );
+    const cardH = Math.max(
+      15.5,
+      Math.min(ultraDense ? 17.5 : dense ? 19.5 : 22.0, maxCardBottomY - cardTopY)
+    );
+    const cardBottomY = cardTopY + cardH;
+
+    drawTeacherDigitalSignatureCard({
+      doc,
+      x: cardX,
+      y: cardTopY,
+      width: cardW,
+      height: cardH,
+      teacherName,
+      teacherNip,
+      schoolName: settings.schoolName || 'SMP Negeri 2 Ciamis',
+      qrDataUrl: teacherQrDataUrl,
+      caption: 'Guru Mata Pelajaran PJOK',
+    });
+
+    const nameY = cardBottomY - 4.1;
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(dense ? 7.3 : 7.8);
+    doc.setFontSize(dense ? 7.0 : 7.5);
     doc.setTextColor(15, 23, 42);
     doc.text(principalName, leftCenterX, nameY, { align: 'center' });
-    doc.text(teacherName, rightCenterX, nameY, { align: 'center' });
 
     const pLineHalf = Math.min(34, Math.max(20, doc.getTextWidth(principalName) / 2 + 2));
-    const tLineHalf = Math.min(34, Math.max(20, doc.getTextWidth(teacherName) / 2 + 2));
     doc.setDrawColor(15, 23, 42);
     doc.setLineWidth(0.28);
-    doc.line(leftCenterX - pLineHalf, nameY + 0.9, leftCenterX + pLineHalf, nameY + 0.9);
-    doc.line(rightCenterX - tLineHalf, nameY + 0.9, rightCenterX + tLineHalf, nameY + 0.9);
+    doc.line(leftCenterX - pLineHalf, nameY + 0.8, leftCenterX + pLineHalf, nameY + 0.8);
 
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(dense ? 6.6 : 7);
+    doc.setFontSize(dense ? 6.4 : 6.8);
     doc.setTextColor(71, 85, 105);
-    doc.text(`NIP. ${principalNip}`, leftCenterX, nameY + 3.8, { align: 'center' });
-    doc.text(`NIP. ${teacherNip}`, rightCenterX, nameY + 3.8, { align: 'center' });
+    doc.text(`NIP. ${principalNip}`, leftCenterX, cardBottomY - 0.6, { align: 'center' });
 
     // Footer bar on page
     doc.setFont('helvetica', 'normal');

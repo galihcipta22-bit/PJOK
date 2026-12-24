@@ -290,36 +290,6 @@ export function FutAthleteCard({
           ))}
         </div>
 
-        {/* Direct Praktik, Pengetahuan & Kehadiran Strip */}
-        <div
-          className={`mt-3 grid grid-cols-3 gap-1.5 rounded-xl border px-2 py-2 text-center ${tierTheme.inner}`}
-        >
-          <div>
-            <p className={`text-[10px] font-semibold uppercase tracking-wider ${tierTheme.subtext}`}>
-              Praktik
-            </p>
-            <p className="font-mono text-sm font-extrabold tabular-nums">
-              {futStats.avgPraktik}
-            </p>
-          </div>
-          <div className="border-x border-current/15 px-1">
-            <p className={`text-[10px] font-semibold uppercase tracking-wider ${tierTheme.subtext}`}>
-              Pengetahuan
-            </p>
-            <p className="font-mono text-sm font-extrabold tabular-nums">
-              {futStats.avgPengetahuan}
-            </p>
-          </div>
-          <div>
-            <p className={`text-[10px] font-semibold uppercase tracking-wider ${tierTheme.subtext}`}>
-              Hadir
-            </p>
-            <p className="font-mono text-sm font-extrabold tabular-nums">
-              {futStats.attendanceRate}%
-            </p>
-          </div>
-        </div>
-
         {/* Footer Identifier */}
         <div
           onMouseEnter={() => setHoveredTarget('BEST')}

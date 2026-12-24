@@ -4,10 +4,9 @@ import {
   BookOpen,
   CalendarDays,
   ClipboardCheck,
+  ClipboardList,
   Compass,
-  CreditCard,
   Download,
-  QrCode,
   Sparkles,
   Trophy,
 } from 'lucide-react';
@@ -63,6 +62,7 @@ import {
   normalizeTkjConfig,
 } from '../utils/tkjAssessment.ts';
 import { exportTkjSelfAssessmentPdf } from '../utils/tkjPdfExport.ts';
+import { exportStudentReportCardPdf } from '../utils/studentReportCardPdf.ts';
 import {
   getPengetahuanDescription,
   getPraktikDescription,
@@ -81,8 +81,13 @@ import { resolveCloudMediaUrl } from './CloudImage.tsx';
 import { ExamPracticeView } from './ExamPracticeView.tsx';
 import { FutAthleteCard } from './FutAthleteCard.tsx';
 import { FutsalRegistrationView } from './FutsalRegistrationView.tsx';
+import { StudentAttendanceLogView } from './StudentAttendanceLogView.tsx';
 import { StudentLmsWorkspace } from './StudentLmsWorkspace.tsx';
 import { StudentScheduleView } from './StudentScheduleView.tsx';
+import {
+  BEHAVIOR_GRADE_META,
+  computeGradeBehaviorAverage,
+} from '../utils/behaviorAssessment.ts';
 
 interface StudentPortalProps {
   token: string;
@@ -117,13 +122,15 @@ export function StudentPortal({
   );
 
   const [activePortalTab, setActivePortalTab] = useState<
-    'rapor' | 'schedule' | 'lms' | 'exam' | 'futsal'
+    'rapor' | 'schedule' | 'attendance' | 'lms' | 'exam' | 'futsal'
   >(() => (initialTab === 'exam' ? 'exam' : 'rapor'));
   const [selectedSemester, setSelectedSemester] = useState<string>(
     settings.activeSemester
   );
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [exportingTkjPdf, setExportingTkjPdf] = useState<boolean>(false);
+  const [exportingReportCardPdf, setExportingReportCardPdf] =
+    useState<boolean>(false);
 
   const lmsStorageKey = `pjok_lms_progress_${student.nis}`;
   const [localLmsProgress, setLocalLmsProgress] = useState<
@@ -902,7 +909,7 @@ export function StudentPortal({
     const p = avgKeterampilan?.score ?? null;
     const k = unifiedPengetahuanScore ?? avgPengetahuan?.score ?? null;
     if (p !== null && k !== null) {
-      return Math.round(((p + k) / 2) * 10) / 10;
+      return Math.round((p + k) / 2);
     }
     return p ?? k;
   }, [avgKeterampilan, unifiedPengetahuanScore, avgPengetahuan]);
@@ -969,13 +976,13 @@ export function StudentPortal({
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
-            <label className="text-xs font-semibold text-slate-600">
-              Semester:
+          <div className="flex w-full flex-col gap-2.5 sm:w-auto sm:flex-row sm:items-center">
+            <label className="flex w-full items-center gap-2 text-xs font-semibold text-slate-600 sm:w-auto">
+              <span className="shrink-0">Semester:</span>
               <select
                 value={selectedSemester}
                 onChange={(e) => setSelectedSemester(e.target.value)}
-                className="ml-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-900 focus:border-emerald-600 focus:outline-none"
+                className="h-9 min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-900 focus:border-emerald-600 focus:outline-none sm:flex-none"
               >
                 {availableSemesters.map((sem) => (
                   <option key={sem} value={sem}>
@@ -984,6 +991,38 @@ export function StudentPortal({
                 ))}
               </select>
             </label>
+            <button
+              type="button"
+              disabled={exportingReportCardPdf}
+              onClick={async () => {
+                setExportingReportCardPdf(true);
+                try {
+                  await exportStudentReportCardPdf({
+                    student,
+                    settings,
+                    semester: selectedSemester,
+                    grades,
+                    attendance,
+                    availableMaterials: payload.availableMaterials,
+                    semesterMaterials: payload.semesterMaterials,
+                    semesterKkm: payload.semesterKkm,
+                    classKkm: payload.classKkm,
+                    tkjRecords: payload.tkjRecords,
+                    tkjConfig: payload.tkjConfig,
+                  });
+                } finally {
+                  setExportingReportCardPdf(false);
+                }
+              }}
+              className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 text-xs font-semibold whitespace-nowrap text-white shadow-xs transition-colors hover:bg-emerald-700 disabled:opacity-60 sm:w-auto"
+            >
+              <Download className="h-3.5 w-3.5 shrink-0" />
+              <span>
+                {exportingReportCardPdf
+                  ? 'Membuat PDF...'
+                  : 'Unduh Rapot PDF'}
+              </span>
+            </button>
           </div>
         </div>
 
@@ -1009,9 +1048,15 @@ export function StudentPortal({
             </p>
           </div>
           <div>
-            <p className="text-[11px] text-slate-500">Unggul dalam bidang olahraga</p>
+            <p className="text-[11px] text-slate-500">Materi Terbaik</p>
             <p className="mt-0.5 font-semibold text-slate-900">
-              {student.primarySportInterest}
+              {dynamicFutStats.bestMaterialName
+                ? `${dynamicFutStats.bestMaterialName}${
+                    typeof dynamicFutStats.bestMaterialScore === 'number'
+                      ? ` (${dynamicFutStats.bestMaterialScore})`
+                      : ''
+                  }`
+                : 'Belum ada nilai'}
             </p>
           </div>
           <div>
@@ -1023,20 +1068,35 @@ export function StudentPortal({
               {student.qrCodeValue || `SMPN2PJOK:${student.nis}`}
             </p>
           </div>
-          <div>
-            <p className="text-[11px] text-slate-500">
-              Status Materi ({selectedSemester})
+          <div
+            className={
+              isLmsMenuVisible
+                ? 'flex h-full flex-col justify-center py-2 sm:block sm:py-0'
+                : 'col-span-2 flex items-center justify-between gap-3 border-t border-slate-100 pt-3 sm:col-span-1 sm:block sm:border-t-0 sm:pt-0'
+            }
+          >
+            <p className="text-[11px] leading-tight text-slate-500">
+              Status ({selectedSemester})
             </p>
-            <p className="mt-0.5 font-mono font-semibold tabular-nums text-slate-900">
-              <span className="text-emerald-700">{completionSummary.tuntas} Tuntas</span>
-              {' · '}
-              <span className={completionSummary.belowKkm > 0 ? 'text-red-600 font-bold' : 'text-slate-600'}>
-                {completionSummary.belowKkm} &lt; KKTP
-              </span>
-              {' · '}
-              <span className={completionSummary.empty > 0 ? 'text-amber-700' : 'text-slate-600'}>
-                {completionSummary.empty} Kosong
-              </span>
+            <p
+              title={
+                realCombinedAvg !== null
+                  ? `Nilai Akhir: ${realCombinedAvg} · KKM: ${currentKkm}`
+                  : `Belum ada nilai akhir · KKM: ${currentKkm}`
+              }
+              className={`shrink-0 whitespace-nowrap font-display font-extrabold uppercase leading-none tracking-tight ${
+                isLmsMenuVisible
+                  ? 'mt-1.5 text-[15px] sm:mt-0.5 sm:text-xl'
+                  : 'text-lg sm:mt-0.5 sm:text-xl'
+              } ${
+                realCombinedAvg !== null && realCombinedAvg >= currentKkm
+                  ? 'text-emerald-600'
+                  : 'text-red-600'
+              }`}
+            >
+              {realCombinedAvg !== null && realCombinedAvg >= currentKkm
+                ? 'TUNTAS'
+                : 'TIDAK TUNTAS'}
             </p>
           </div>
           {isLmsMenuVisible && (
@@ -1062,21 +1122,23 @@ export function StudentPortal({
       {/* Menu Switcher: Rapor & Analitik vs Jadwal vs LMS Pembelajaran */}
       {(() => {
         const visibleTabCount =
-          1 +
+          2 +
           (isScheduleMenuVisible ? 1 : 0) +
           (isLmsMenuVisible ? 1 : 0) +
           (isExamMenuVisible ? 1 : 0) +
           (isFutsalMenuVisible ? 1 : 0);
         const mobileGridColsClass =
-          visibleTabCount >= 5
-            ? 'grid-cols-5'
-            : visibleTabCount === 4
-              ? 'grid-cols-4'
-              : visibleTabCount === 3
-                ? 'grid-cols-3'
-                : visibleTabCount === 2
-                  ? 'grid-cols-2'
-                  : 'grid-cols-1';
+          visibleTabCount >= 6
+            ? 'grid-cols-6'
+            : visibleTabCount === 5
+              ? 'grid-cols-5'
+              : visibleTabCount === 4
+                ? 'grid-cols-4'
+                : visibleTabCount === 3
+                  ? 'grid-cols-3'
+                  : visibleTabCount === 2
+                    ? 'grid-cols-2'
+                    : 'grid-cols-1';
         return (
           <div
             role="navigation"
@@ -1133,6 +1195,33 @@ export function StudentPortal({
                   <span className="hidden md:inline">Jadwal Pelajaran</span>
                 </button>
               )}
+
+              <button
+                type="button"
+                onClick={() => setActivePortalTab('attendance')}
+                title="Log Kehadiran & Nilai Prilaku"
+                aria-label="Log Kehadiran & Nilai Prilaku"
+                aria-current={
+                  activePortalTab === 'attendance' ? 'page' : undefined
+                }
+                className={`flex h-12 w-full flex-col items-center justify-center gap-1 rounded-xl transition-colors whitespace-nowrap shrink-0 md:inline-flex md:h-auto md:w-auto md:flex-row md:gap-2 md:px-4 md:py-2 md:text-xs md:font-semibold ${
+                  activePortalTab === 'attendance'
+                    ? 'bg-emerald-600 text-white shadow-xs md:shadow-none'
+                    : 'text-slate-500 hover:bg-emerald-50 hover:text-emerald-900 md:text-slate-700'
+                }`}
+              >
+                <ClipboardList
+                  className={`h-4 w-4 ${
+                    activePortalTab === 'attendance'
+                      ? 'text-white'
+                      : 'text-emerald-600'
+                  }`}
+                />
+                <span className="text-[10px] font-semibold leading-none md:hidden">
+                  Absensi
+                </span>
+                <span className="hidden md:inline">Log Kehadiran</span>
+              </button>
 
               {isLmsMenuVisible && (
                 <button
@@ -1241,6 +1330,18 @@ export function StudentPortal({
           teacherName={settings.teacherName}
           schedules={effectiveSchedules}
         />
+      ) : activePortalTab === 'attendance' ? (
+        <StudentAttendanceLogView
+          student={student}
+          settings={settings}
+          studentName={student.name}
+          studentNis={student.nis}
+          className={student.className}
+          rfidUid={student.rfidUid}
+          parentWhatsapp={student.parentWhatsapp}
+          qrDataUrl={qrDataUrl}
+          attendance={attendance}
+        />
       ) : activePortalTab === 'futsal' && isFutsalMenuVisible ? (
         <div className="mt-4">
           <FutsalRegistrationView
@@ -1311,16 +1412,16 @@ export function StudentPortal({
             logoUrl={settings.logoUrl}
           />
 
-          <div className="mt-5 grid grid-cols-3 gap-2 border-t border-slate-800 pt-4 text-center">
+          <div className="mt-5 grid grid-cols-4 gap-2 border-t border-slate-800 pt-4 text-center">
             <div>
-              <p className="text-[11px] text-slate-400">Praktik</p>
-              <p className="font-mono text-lg font-bold text-emerald-400 tabular-nums">
+              <p className="text-[10px] text-slate-400">Praktik</p>
+              <p className="font-mono text-base font-bold text-emerald-400 tabular-nums sm:text-lg">
                 {avgKeterampilan ? avgKeterampilan.score : '-'}
               </p>
             </div>
             <div>
-              <p className="text-[11px] text-slate-400">Pengetahuan</p>
-              <p className="font-mono text-lg font-bold text-white tabular-nums">
+              <p className="text-[10px] text-slate-400">Pengetahuan</p>
+              <p className="font-mono text-base font-bold text-white tabular-nums sm:text-lg">
                 {unifiedPengetahuanScore !== null
                   ? unifiedPengetahuanScore
                   : avgPengetahuan
@@ -1329,10 +1430,32 @@ export function StudentPortal({
               </p>
             </div>
             <div>
-              <p className="text-[11px] text-slate-400">Kehadiran</p>
-              <p className="font-mono text-lg font-bold text-amber-400 tabular-nums">
+              <p className="text-[10px] text-slate-400">Kehadiran</p>
+              <p className="font-mono text-base font-bold text-amber-400 tabular-nums sm:text-lg">
                 {dynamicFutStats.attendanceRate}%
               </p>
+            </div>
+            <div>
+              <p className="text-[10px] text-slate-400">Prilaku</p>
+              {(() => {
+                const gradeBhv = computeGradeBehaviorAverage(semesterGrades);
+                return (
+                  <p
+                    title={`Nilai rata-rata prilaku (dari nilai materi): ${gradeBhv.predicate} (${Math.round(gradeBhv.averagePoints)}/4)`}
+                    className={`font-mono text-base font-bold tabular-nums sm:text-lg ${
+                      BEHAVIOR_GRADE_META[gradeBhv.averageGrade].grade === 'A'
+                        ? 'text-emerald-400'
+                        : BEHAVIOR_GRADE_META[gradeBhv.averageGrade].grade === 'B'
+                          ? 'text-sky-400'
+                          : BEHAVIOR_GRADE_META[gradeBhv.averageGrade].grade === 'C'
+                            ? 'text-amber-400'
+                            : 'text-red-400'
+                    }`}
+                  >
+                    {gradeBhv.averageGrade}
+                  </p>
+                );
+              })()}
             </div>
           </div>
         </div>
@@ -2087,9 +2210,9 @@ export function StudentPortal({
         </div>
       </section>
 
-      {/* Semester History Chart + Digital QR/RFID Attendance Card */}
+      {/* Semester History Chart */}
       <section className="mt-8 grid grid-cols-1 gap-6 lg:grid-cols-12">
-        <div className="rounded-2xl border border-slate-200 bg-white p-6 lg:col-span-7">
+        <div className="rounded-2xl border border-slate-200 bg-white p-6 lg:col-span-12">
           <h2 className="font-display text-lg font-bold text-slate-900">
             Grafik Riwayat Perkembangan Nilai Semester
           </h2>
@@ -2125,120 +2248,6 @@ export function StudentPortal({
                 />
               </LineChart>
             </ResponsiveContainer>
-          </div>
-        </div>
-
-        {/* Digital QR & RFID Attendance Pass + Log */}
-        <div className="rounded-2xl border border-slate-200 bg-white p-6 lg:col-span-5">
-          <div className="flex items-center justify-between">
-            <h2 className="font-display text-lg font-bold text-slate-900">
-              Kartu Presensi QR & RFID
-            </h2>
-            <QrCode className="h-5 w-5 text-emerald-600" />
-          </div>
-          <p className="mt-1 text-xs text-slate-500">
-            Tunjukkan QR Code ini saat scan absensi kelas atau tempelkan kartu RFID Anda.
-          </p>
-
-          <div className="mt-4 flex items-center gap-4 rounded-xl border border-slate-200 bg-slate-50 p-4">
-            {qrDataUrl ? (
-              <img
-                src={qrDataUrl}
-                alt={`QR Code Presensi ${student.name}`}
-                className="h-24 w-24 shrink-0 rounded-lg border border-slate-200 bg-white p-1"
-              />
-            ) : (
-              <div className="h-24 w-24 shrink-0 rounded-lg bg-slate-200" />
-            )}
-            <div className="min-w-0 space-y-1 text-xs">
-              <p className="font-semibold text-slate-900 truncate">{student.name}</p>
-              <p className="font-mono text-slate-600 tabular-nums">NISN: {student.nis}</p>
-              <p className="flex items-center gap-1.5 font-mono text-slate-600">
-                <CreditCard className="h-3.5 w-3.5 text-emerald-600" />
-                <span>RFID: {student.rfidUid}</span>
-              </p>
-              <p className="text-[11px] text-slate-500">
-                WA Wali: {student.parentWhatsapp}
-              </p>
-              {qrDataUrl && (
-                <a
-                  href={qrDataUrl}
-                  download={`QR_Presensi_${student.nis}.png`}
-                  className="mt-1 inline-block font-semibold text-emerald-700 hover:underline"
-                >
-                  Unduh Kartu QR
-                </a>
-              )}
-            </div>
-          </div>
-
-          <div className="mt-4 grid grid-cols-4 gap-2 text-center">
-            <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-2 py-1.5">
-              <div className="text-[10px] font-semibold text-emerald-700">Hadir</div>
-              <div className="font-mono text-sm font-bold text-emerald-900 tabular-nums">
-                {attendance.filter((a) => a.status === 'Hadir' || a.status === 'Terlambat').length}
-              </div>
-            </div>
-            <div className="rounded-lg border border-sky-200 bg-sky-50/70 px-2 py-1.5">
-              <div className="text-[10px] font-semibold text-sky-700">Ijin/Dispen</div>
-              <div className="font-mono text-sm font-bold text-sky-900 tabular-nums">
-                {attendance.filter((a) => a.status === 'Izin').length}
-              </div>
-            </div>
-            <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-2 py-1.5">
-              <div className="text-[10px] font-semibold text-amber-700">Sakit</div>
-              <div className="font-mono text-sm font-bold text-amber-900 tabular-nums">
-                {attendance.filter((a) => a.status === 'Sakit').length}
-              </div>
-            </div>
-            <div className="rounded-lg border border-red-200 bg-red-50/70 px-2 py-1.5">
-              <div className="text-[10px] font-semibold text-red-700">Alpa</div>
-              <div className="font-mono text-sm font-bold text-red-900 tabular-nums">
-                {attendance.filter((a) => a.status === 'Alpa').length}
-              </div>
-            </div>
-          </div>
-
-          <div className="mt-3 max-h-48 overflow-y-auto divide-y divide-slate-100">
-            {attendance.length === 0 ? (
-              <p className="py-4 text-center text-xs text-slate-400">
-                Belum ada catatan presensi.
-              </p>
-            ) : (
-              attendance.slice(0, 20).map((att) => (
-                <div
-                  key={att.id}
-                  className="flex items-center justify-between py-2 text-xs"
-                >
-                  <div>
-                    <span className="font-mono font-medium text-slate-800 tabular-nums">
-                      {att.date}
-                    </span>
-                    <span className="ml-2 text-slate-400 font-mono">
-                      {att.time}
-                    </span>
-                  </div>
-                  <span
-                    className={`font-semibold ${
-                      att.status === 'Hadir'
-                        ? 'text-emerald-700'
-                        : att.status === 'Alpa'
-                          ? 'text-red-600'
-                          : att.status === 'Izin'
-                            ? 'text-sky-700'
-                            : 'text-amber-700'
-                    }`}
-                  >
-                    {att.status === 'Izin' ? 'Ijin/Dispen' : att.status} ·{' '}
-                    {att.method === 'RFID_TAP'
-                      ? 'RFID'
-                      : att.method === 'QR_SCAN'
-                        ? 'QR'
-                        : 'Manual Guru'}
-                  </span>
-                </div>
-              ))
-            )}
           </div>
         </div>
       </section>

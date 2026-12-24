@@ -5,6 +5,10 @@ import { resolveCloudMediaUrl } from '../components/CloudImage.tsx';
 import type { SchoolSettings, StudentRecord } from '../types.ts';
 import { formatIndonesianDateLabel } from './pjokSchedule.ts';
 import { sanitizePdfText } from './pdfExport.ts';
+import {
+  drawTeacherDigitalSignatureCard,
+  generateTeacherDigitalSignatureQrDataUrl,
+} from './pdfDigitalSignature.ts';
 
 async function loadImageAsDataUrl(url: string): Promise<string | null> {
   const cleanUrl = url.trim();
@@ -399,12 +403,11 @@ export async function exportManualGradeSheetPdf(
     tableStartY += tipH + 1.5;
 
     // Strict single-page bottom budget with extra safety gap so autoTable NEVER breaks page
-    const sumH = ultraDense ? 7.4 : dense ? 8.2 : 9.2;
-    const sigGap = ultraDense ? 2.2 : dense ? 3 : 4;
-    const sigBlockH = ultraDense ? 16.5 : dense ? 19.5 : 23;
-    const footerReserve = 10;
-    const safetyGap = 4.5;
-    const bottomReserved = sumH + sigGap + sigBlockH + footerReserve + safetyGap;
+    const sigGap = ultraDense ? 2.2 : dense ? 2.8 : 3.6;
+    const sigBlockH = ultraDense ? 16.5 : dense ? 18.0 : 20.0;
+    const footerReserve = dense ? 10.0 : 11.0;
+    const safetyGap = 2.5;
+    const bottomReserved = sigGap + sigBlockH + footerReserve + safetyGap;
 
     const headH = ultraDense ? 5 : dense ? 5.6 : 6.6;
     const availableBodyH = Math.max(
@@ -499,93 +502,76 @@ export async function exportManualGradeSheetPdf(
       },
     });
 
-    // Summary strip anchored cleanly on the exact SAME page below the table
+    // Signature block positioned directly below the table (summary strip removed to keep 1 page)
     const autoTableState = doc as unknown as {
       lastAutoTable?: { finalY?: number };
     };
-    const maxBlockTop = pageHeight - (sumH + sigGap + sigBlockH + footerReserve);
-    const tableEndY = autoTableState.lastAutoTable?.finalY ?? maxBlockTop - 2;
-    const blockY = Math.min(maxBlockTop, tableEndY + 2.2);
-
-    doc.setFillColor(248, 250, 252);
-    doc.setDrawColor(203, 213, 225);
-    doc.setLineWidth(0.26);
-    doc.roundedRect(marginX, blockY, contentW, sumH, 1.2, 1.2, 'FD');
-
-    const segW = contentW / 5;
-    const summaryItems: Array<{ label: string; color: [number, number, number] }> = [
-      { label: 'RATA-RATA', color: [55, 48, 163] },
-      { label: 'TERTINGGI', color: [4, 120, 87] },
-      { label: 'TERENDAH', color: [190, 18, 60] },
-      { label: 'TUNTAS KKTP', color: [29, 78, 216] },
-      { label: 'TOTAL SISWA', color: [15, 23, 42] },
-    ];
-    summaryItems.forEach((item, idx) => {
-      const sx = marginX + segW * idx;
-      if (idx > 0) {
-        doc.setDrawColor(203, 213, 225);
-        doc.line(sx, blockY + 1.2, sx, blockY + sumH - 1.2);
-      }
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(ultraDense ? 5.5 : dense ? 5.9 : 6.4);
-      doc.setTextColor(item.color[0], item.color[1], item.color[2]);
-      doc.text(item.label, sx + segW / 2, blockY + (ultraDense ? 2.6 : dense ? 3 : 3.4), {
-        align: 'center',
-      });
-      doc.setFont('helvetica', idx === 4 ? 'bold' : 'normal');
-      doc.setFontSize(ultraDense ? 6.8 : dense ? 7.2 : 7.8);
-      doc.setTextColor(idx === 4 ? 15 : 71, idx === 4 ? 23 : 85, idx === 4 ? 42 : 105);
-      doc.text(
-        idx === 4 ? String(sortedStudents.length) : '________',
-        sx + segW / 2,
-        blockY + (ultraDense ? 6.1 : dense ? 6.8 : 7.6),
-        { align: 'center' }
-      );
-    });
-
-    // Signature block synced with global Principal & Teacher settings
-    const sigY = blockY + sumH + sigGap;
+    const maxSigY = pageHeight - (sigBlockH + footerReserve);
+    const tableEndY = autoTableState.lastAutoTable?.finalY ?? maxSigY - 2;
+    const sigY = Math.min(maxSigY, tableEndY + sigGap);
     const leftCenterX = marginX + contentW * 0.25;
     const rightCenterX = marginX + contentW * 0.75;
 
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(ultraDense ? 6.5 : dense ? 7 : 7.4);
     doc.setTextColor(51, 65, 85);
-    doc.text('Mengetahui,', leftCenterX, sigY, { align: 'center' });
-    doc.text(
-      cleanDate
-        ? `Tanggal: ${sanitizePdfText(formatIndonesianDateLabel(cleanDate))}`
-        : 'Tanggal: _____________________',
-      rightCenterX,
-      sigY,
-      { align: 'center' }
-    );
+    doc.text('Mengetahui,', leftCenterX, sigY + 0.4, { align: 'center' });
 
     doc.setFont('helvetica', 'bold');
-    doc.text('Kepala Sekolah,', leftCenterX, sigY + 3.1, { align: 'center' });
-    doc.text('Guru Mata Pelajaran PJOK,', rightCenterX, sigY + 3.1, {
-      align: 'center',
+    doc.text('Kepala Sekolah,', leftCenterX, sigY + 3.8, { align: 'center' });
+
+    const teacherQrDataUrl = await generateTeacherDigitalSignatureQrDataUrl({
+      documentTitle: 'Lembar Input Nilai Manual PJOK',
+      schoolName,
+      teacherName,
+      teacherNip,
+      extraLines: [
+        group.label,
+        cleanDate ? `Tanggal: ${formatIndonesianDateLabel(cleanDate)}` : 'Tanggal: Belum Diisi',
+      ],
     });
 
-    const nameY = sigY + (ultraDense ? 11.4 : dense ? 13.8 : 16.5);
+    const cardTopY = Math.max(tableEndY + 1.8, sigY - 1.2);
+    const maxCardBottomY = pageHeight - 10.6;
+    const cardW = Math.min(82, contentW * 0.46);
+    const cardX = Math.min(
+      pageWidth - marginX - cardW,
+      Math.max(marginX + contentW * 0.52, rightCenterX - cardW / 2)
+    );
+    const cardH = Math.max(
+      15.5,
+      Math.min(ultraDense ? 17.5 : dense ? 19.5 : 22.0, maxCardBottomY - cardTopY)
+    );
+    const cardBottomY = cardTopY + cardH;
+
+    drawTeacherDigitalSignatureCard({
+      doc,
+      x: cardX,
+      y: cardTopY,
+      width: cardW,
+      height: cardH,
+      teacherName,
+      teacherNip,
+      schoolName,
+      qrDataUrl: teacherQrDataUrl,
+      caption: 'Guru Mata Pelajaran PJOK',
+    });
+
+    const nameY = cardBottomY - 4.1;
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(ultraDense ? 6.8 : dense ? 7.2 : 7.7);
     doc.setTextColor(15, 23, 42);
     doc.text(principalName, leftCenterX, nameY, { align: 'center' });
-    doc.text(teacherName, rightCenterX, nameY, { align: 'center' });
 
     const pLineHalf = Math.min(34, Math.max(20, doc.getTextWidth(principalName) / 2 + 2));
-    const tLineHalf = Math.min(34, Math.max(20, doc.getTextWidth(teacherName) / 2 + 2));
     doc.setDrawColor(15, 23, 42);
     doc.setLineWidth(0.26);
     doc.line(leftCenterX - pLineHalf, nameY + 0.8, leftCenterX + pLineHalf, nameY + 0.8);
-    doc.line(rightCenterX - tLineHalf, nameY + 0.8, rightCenterX + tLineHalf, nameY + 0.8);
 
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(ultraDense ? 6.1 : dense ? 6.5 : 6.9);
     doc.setTextColor(71, 85, 105);
-    doc.text(`NIP. ${principalNip}`, leftCenterX, nameY + 3.5, { align: 'center' });
-    doc.text(`NIP. ${teacherNip}`, rightCenterX, nameY + 3.5, { align: 'center' });
+    doc.text(`NIP. ${principalNip}`, leftCenterX, cardBottomY - 0.6, { align: 'center' });
 
     // Footer bar
     doc.setFont('helvetica', 'normal');

@@ -2077,6 +2077,8 @@ async function startServer() {
       pengetahuanScore,
       teacherNote,
       remedialDetail,
+      behaviorGrade,
+      behaviorNote,
       notifyParentWhatsapp,
     } = req.body as {
       studentId?: string;
@@ -2086,6 +2088,8 @@ async function startServer() {
       pengetahuanScore?: number | string | null;
       teacherNote?: string;
       remedialDetail?: string;
+      behaviorGrade?: BehaviorGrade;
+      behaviorNote?: string;
       notifyParentWhatsapp?: boolean;
     };
 
@@ -2103,15 +2107,34 @@ async function startServer() {
       return Math.max(0, Math.min(100, Math.round(num)));
     };
 
+    const normalizeOptionalBhv = (raw: unknown): BehaviorGrade | undefined => {
+      const clean = String(raw ?? '').trim().toUpperCase();
+      if (clean === 'A' || clean === 'B' || clean === 'C' || clean === 'D') {
+        return clean;
+      }
+      return undefined;
+    };
+
     const pScore = parseOptionalScore(praktikScore);
     const kScore = parseOptionalScore(pengetahuanScore);
     const trimmedNote = String(teacherNote ?? '').trim();
     const trimmedDetail = String(remedialDetail ?? '').trim();
+    const hasBehaviorGrade = behaviorGrade !== undefined;
+    const hasBehaviorNote = behaviorNote !== undefined;
+    const cleanBehaviorGrade = normalizeOptionalBhv(behaviorGrade);
+    const trimmedBehaviorNote = String(behaviorNote ?? '').trim().slice(0, 400);
 
-    if (pScore === null && kScore === null && !trimmedNote && !trimmedDetail) {
+    if (
+      pScore === null &&
+      kScore === null &&
+      !trimmedNote &&
+      !trimmedDetail &&
+      !cleanBehaviorGrade &&
+      !trimmedBehaviorNote
+    ) {
       res.status(400).json({
         error:
-          'Isi minimal salah satu nilai (Praktik/Pengetahuan) atau detail keterangan guru.',
+          'Isi minimal salah satu nilai (Praktik/Pengetahuan/Prilaku) atau detail keterangan guru.',
       });
       return;
     }
@@ -2156,6 +2179,12 @@ async function startServer() {
             ? defaultNote
             : existing.teacherNote);
       existing.remedialDetail = trimmedDetail || undefined;
+      if (hasBehaviorGrade) {
+        existing.behaviorGrade = cleanBehaviorGrade ?? 'B';
+      }
+      if (hasBehaviorNote) {
+        existing.behaviorNote = trimmedBehaviorNote || undefined;
+      }
       existing.updatedAt = nowIso;
       savedGrade = existing;
     } else {
@@ -2169,6 +2198,8 @@ async function startServer() {
         pengetahuanScore: kScore,
         teacherNote: trimmedNote || defaultNote,
         remedialDetail: trimmedDetail || undefined,
+        ...(hasBehaviorGrade ? { behaviorGrade: cleanBehaviorGrade ?? 'B' } : {}),
+        ...(trimmedBehaviorNote ? { behaviorNote: trimmedBehaviorNote } : {}),
         updatedAt: nowIso,
       };
       db.grades.push(savedGrade);

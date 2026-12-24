@@ -837,7 +837,7 @@ export function AdminScheduleTab({
       (sum, item) => sum + item.presentCount,
       0
     );
-    const avgPresent = count > 0 ? (totalPresent / count).toFixed(1) : '0';
+    const avgPresent = count > 0 ? String(Math.round(totalPresent / count)) : '0';
     const uniqueClasses = new Set(filteredAgendas.map((a) => a.className)).size;
     return {
       totalAll: agendas.length,

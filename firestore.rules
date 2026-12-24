@@ -140,7 +140,8 @@ service cloud.firestore {
       return data.keys().hasAll(['id', 'studentId', 'semester', 'materialCode', 'materialName', 'ownerUid', 'createdAt', 'serverUpdatedAt']) &&
         data.keys().hasOnly([
           'id', 'studentId', 'semester', 'materialCode', 'materialName',
-          'praktikScore', 'pengetahuanScore', 'teacherNote', 'remedialDetail', 'updatedAt',
+          'praktikScore', 'pengetahuanScore', 'teacherNote', 'remedialDetail',
+          'behaviorGrade', 'behaviorNote', 'updatedAt',
           'ownerUid', 'createdAt', 'serverUpdatedAt'
         ]) &&
         isValidId(data.id) &&
@@ -152,6 +153,8 @@ service cloud.firestore {
         isOptionalScore(data, 'pengetahuanScore') &&
         isOptionalString(data, 'teacherNote', 500) &&
         isOptionalString(data, 'remedialDetail', 500) &&
+        (!('behaviorGrade' in data) || data.behaviorGrade in ['A', 'B', 'C', 'D']) &&
+        isOptionalString(data, 'behaviorNote', 400) &&
         isOptionalString(data, 'updatedAt', 64) &&
         isValidId(data.ownerUid) &&
         data.ownerUid == request.auth.uid &&
@@ -430,7 +433,8 @@ service cloud.firestore {
         incoming().serverUpdatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'semester', 'materialCode', 'materialName', 'praktikScore',
-          'pengetahuanScore', 'teacherNote', 'remedialDetail', 'updatedAt', 'serverUpdatedAt'
+          'pengetahuanScore', 'teacherNote', 'remedialDetail',
+          'behaviorGrade', 'behaviorNote', 'updatedAt', 'serverUpdatedAt'
         ]);
       allow delete: if isValidId(gradeId) && isAdmin();
     }

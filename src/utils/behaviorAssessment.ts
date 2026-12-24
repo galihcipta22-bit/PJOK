@@ -1,4 +1,4 @@
-import type { AttendanceRecord, BehaviorGrade } from '../types.ts';
+import type { AttendanceRecord, BehaviorGrade, GradeRecord } from '../types.ts';
 
 export const BEHAVIOR_GRADES: readonly BehaviorGrade[] = [
   'A',
@@ -174,3 +174,53 @@ export function computeBehaviorAverage(
     defaultedCount,
   };
 }
+
+/**
+ * Computes accumulated average behavior grade across grade entries (independent of attendance logs).
+ * Entries without an explicit behaviorGrade default to 'B' (3 points).
+ */
+export function computeGradeBehaviorAverage(
+  records: Pick<GradeRecord, 'behaviorGrade'>[]
+): BehaviorAverageSummary {
+  const distribution: Record<BehaviorGrade, number> = {
+    A: 0,
+    B: 0,
+    C: 0,
+    D: 0,
+  };
+
+  if (!Array.isArray(records) || records.length === 0) {
+    return {
+      totalMeetings: 0,
+      averagePoints: 3,
+      averageGrade: DEFAULT_BEHAVIOR_GRADE,
+      predicate: BEHAVIOR_GRADE_META[DEFAULT_BEHAVIOR_GRADE].predicate,
+      distribution,
+      defaultedCount: 0,
+    };
+  }
+
+  let totalPoints = 0;
+  let defaultedCount = 0;
+
+  records.forEach((rec) => {
+    const explicit = normalizeBehaviorGrade(rec.behaviorGrade);
+    if (!explicit) defaultedCount += 1;
+    const resolved = explicit ?? DEFAULT_BEHAVIOR_GRADE;
+    distribution[resolved] += 1;
+    totalPoints += BEHAVIOR_GRADE_POINTS[resolved];
+  });
+
+  const averagePoints = totalPoints / records.length;
+  const averageGrade = pointsToBehaviorGrade(averagePoints);
+
+  return {
+    totalMeetings: records.length,
+    averagePoints,
+    averageGrade,
+    predicate: BEHAVIOR_GRADE_META[averageGrade].predicate,
+    distribution,
+    defaultedCount,
+  };
+}
+

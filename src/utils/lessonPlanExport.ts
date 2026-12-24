@@ -15,6 +15,10 @@ import {
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import type { LessonPlanRecord, SchoolSettings } from '../types.ts';
+import {
+  drawTeacherDigitalSignatureCard,
+  generateTeacherDigitalSignatureQrDataUrl,
+} from './pdfDigitalSignature.ts';
 import { TEACHING_RESOURCE_GRADE_LABELS } from './teachingResources.ts';
 
 function slugifyFileName(title: string): string {
@@ -279,22 +283,21 @@ export async function exportLessonPlanToPdf(
   drawSection('I. Pengayaan & Remedial', plan.enrichmentRemedial);
   drawSection('J. Sumber Belajar & Referensi', plan.references);
 
-  // Signature block
-  ensureSpace(34);
+  // Signature block (Left: Kepala Sekolah, Right: Tanda Tangan Digital Guru PJOK)
+  ensureSpace(42);
   cursorY += 4;
-  const sigRightX = pageWidth - marginX - 66;
-  const sigLeftX = marginX + 6;
+  const sigTopY = cursorY;
+  const sigLeftX = marginX + 4;
+  const digBoxW = 86;
+  const digBoxH = 24.5;
+  const digBoxX = pageWidth - marginX - digBoxW;
   const todayStr = formatCurrentIndonesianDate();
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.5);
   doc.setTextColor(30, 41, 59);
-  doc.text('Mengetahui,', sigLeftX, cursorY);
-  doc.text(`Ciamis, ${todayStr}`, sigRightX, cursorY);
-  cursorY += 4.5;
-  doc.text('Kepala Sekolah', sigLeftX, cursorY);
-  doc.text('Guru Mata Pelajaran PJOK', sigRightX, cursorY);
-  cursorY += 18;
+  doc.text('Mengetahui,', sigLeftX, sigTopY);
+  doc.text('Kepala Sekolah', sigLeftX, sigTopY + 4.5);
 
   const principalNameText = sanitizePdfText(
     (plan.principalName || '').trim() || (settings.principalName || '').trim()
@@ -303,22 +306,52 @@ export async function exportLessonPlanToPdf(
     (plan.principalNip || '').trim() || (settings.principalNip || '').trim()
   );
 
+  const principalCardBottomY = sigTopY + 6.4 + digBoxH;
   doc.setFont('helvetica', 'bold');
-  doc.text(
-    principalNameText || '( ........................................ )',
-    sigLeftX,
-    cursorY
-  );
-  doc.text(teacherName, sigRightX, cursorY);
-  cursorY += 4.3;
+  const pDisp = principalNameText || '( ........................................ )';
+  doc.text(pDisp, sigLeftX, principalCardBottomY - 5.2);
+  const pLineW = Math.min(72, Math.max(40, doc.getTextWidth(pDisp) + 2));
+  doc.setDrawColor(15, 23, 42);
+  doc.setLineWidth(0.25);
+  doc.line(sigLeftX, principalCardBottomY - 4.1, sigLeftX + pLineW, principalCardBottomY - 4.1);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8);
   doc.text(
     `NIP. ${principalNipText || '..................................'}`,
     sigLeftX,
-    cursorY
+    principalCardBottomY - 0.6
   );
-  doc.text(`NIP. ${teacherNip}`, sigRightX, cursorY);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.6);
+  doc.setTextColor(71, 85, 105);
+  doc.text(`Ciamis, ${todayStr}`, digBoxX + digBoxW, sigTopY, { align: 'right' });
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8);
+  doc.setTextColor(30, 41, 59);
+  doc.text('Guru Mata Pelajaran PJOK', digBoxX + digBoxW, sigTopY + 4.1, { align: 'right' });
+
+  const teacherQrDataUrl = await generateTeacherDigitalSignatureQrDataUrl({
+    documentTitle: `RPP / Modul Ajar: ${plan.title}`,
+    schoolName,
+    teacherName,
+    teacherNip,
+    extraLines: [`Kelas/Fase: ${gradeLabel} (Fase D)`],
+  });
+
+  drawTeacherDigitalSignatureCard({
+    doc,
+    x: digBoxX,
+    y: sigTopY + 6.4,
+    width: digBoxW,
+    height: digBoxH,
+    teacherName,
+    teacherNip,
+    schoolName,
+    qrDataUrl: teacherQrDataUrl,
+  });
+
+  cursorY = sigTopY + 32;
 
   // Page footers
   const totalPages = doc.getNumberOfPages();

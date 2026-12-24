@@ -65,6 +65,10 @@ export interface GradeRecord {
   pengetahuanScore: number | null;
   teacherNote: string;
   remedialDetail?: string;
+  /** Optional A–D behavior grade recorded on the grade entry; defaults to 'B' when omitted. */
+  behaviorGrade?: BehaviorGrade;
+  /** Optional manual teacher note supplementing the auto-generated behavior description. */
+  behaviorNote?: string;
   updatedAt: string;
 }
 

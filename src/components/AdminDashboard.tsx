@@ -139,6 +139,7 @@ import type {
   AttendanceMethod,
   AttendanceRecord,
   AttendanceStatus,
+  BehaviorGrade,
   ChangeHistoryEntry,
   DefaultSnapshotInfo,
   ExamQuestion,
@@ -156,6 +157,7 @@ import type {
   PjokScheduleEntry,
   SchoolSettings,
   StudentPresenceRecord,
+  StudentRecord,
   TeachingResourceGrade,
   TeachingResourceItem,
   TeachingResourceType,
@@ -257,6 +259,13 @@ import {
   unlockAttendanceAudio,
 } from '../utils/attendanceVoice.ts';
 import { exportManualAttendanceSheetPdf } from '../utils/attendanceSheetPdf.ts';
+import {
+  BEHAVIOR_GRADES,
+  BEHAVIOR_GRADE_META,
+  computeGradeBehaviorAverage,
+  getAutoBehaviorDescription,
+  resolveBehaviorGrade,
+} from '../utils/behaviorAssessment.ts';
 import { AttendanceSheetScannerModal } from './AttendanceSheetScannerModal.tsx';
 import {
   GradeSheetScannerModal,
@@ -267,6 +276,7 @@ import {
   exportStudentRecapToPdf,
   generateMonthlyPdfReport,
 } from '../utils/pdfExport.ts';
+import { exportStudentReportCardPdf } from '../utils/studentReportCardPdf.ts';
 import {
   matchesFractionColumnFilter,
   matchesNumericColumnFilter,
@@ -611,6 +621,8 @@ export function AdminDashboard({
   const [gradeNote, setGradeNote] = useState<string>('');
   const [gradeNoteManual, setGradeNoteManual] = useState<boolean>(false);
   const [gradeRemedialDetail, setGradeRemedialDetail] = useState<string>('');
+  const [gradeBehavior, setGradeBehavior] = useState<BehaviorGrade>('B');
+  const [gradeBehaviorNote, setGradeBehaviorNote] = useState<string>('');
   const [savingGrade, setSavingGrade] = useState(false);
   const [exportMaterialFilter, setExportMaterialFilter] =
     useState<string>('ALL');
@@ -630,6 +642,8 @@ export function AdminDashboard({
   const [mobileJumpHint, setMobileJumpHint] = useState<string>('');
   const [exportingRecapPdf, setExportingRecapPdf] = useState(false);
   const [exportingLmsPdf, setExportingLmsPdf] = useState(false);
+  const [exportingReportCardStudentId, setExportingReportCardStudentId] =
+    useState<string | null>(null);
 
   // Analytics Recap Table State
   const [recapSearch, setRecapSearch] = useState<string>('');
@@ -758,6 +772,14 @@ export function AdminDashboard({
   const [manualAttDrafts, setManualAttDrafts] = useState<
     Record<string, AttendanceStatus>
   >({});
+  const [manualAttBehaviorDrafts, setManualAttBehaviorDrafts] = useState<
+    Record<string, BehaviorGrade>
+  >({});
+  const [manualAttNoteDrafts, setManualAttNoteDrafts] = useState<
+    Record<string, string>
+  >({});
+  const [manualAttMaterialTopic, setManualAttMaterialTopic] =
+    useState<string>('');
   const [savingManualAtt, setSavingManualAtt] = useState<boolean>(false);
   const [exportingManualAttPdf, setExportingManualAttPdf] =
     useState<boolean>(false);
@@ -1764,12 +1786,16 @@ export function AdminDashboard({
             ) || match.teacherNote || ''
       );
       setGradeRemedialDetail(match.remedialDetail || '');
+      setGradeBehavior(resolveBehaviorGrade(match.behaviorGrade));
+      setGradeBehaviorNote(match.behaviorNote ?? '');
     } else {
       setGradePraktik('');
       setGradePengetahuan(unifiedK !== null ? String(unifiedK) : '');
       setGradeNote('');
       setGradeNoteManual(false);
       setGradeRemedialDetail('');
+      setGradeBehavior('B');
+      setGradeBehaviorNote('');
     }
   }, [
     gradeStudentId,
@@ -1812,6 +1838,18 @@ export function AdminDashboard({
       setGradeNote(liveAutoGradeDesc);
     }
   }, [gradeNoteManual, liveAutoGradeDesc]);
+
+  const gradeStudentBehaviorAvg = useMemo(() => {
+    const studentSemGrades = grades.filter(
+      (g) => g.studentId === gradeStudentId && g.semester === semesterFilter
+    );
+    return computeGradeBehaviorAverage(studentSemGrades);
+  }, [grades, gradeStudentId, semesterFilter]);
+
+  const liveGradeBehaviorDesc = useMemo(
+    () => getAutoBehaviorDescription(gradeBehavior, selectedGradeMaterialName),
+    [gradeBehavior, selectedGradeMaterialName]
+  );
 
   useEffect(() => {
     return () => {
@@ -1857,18 +1895,14 @@ export function AdminDashboard({
         }
 
         const avgPraktik = pVals.length
-          ? Math.round(
-              (pVals.reduce((sum, v) => sum + v, 0) / pVals.length) * 10
-            ) / 10
+          ? Math.round(pVals.reduce((sum, v) => sum + v, 0) / pVals.length)
           : null;
         const avgPengetahuan = kVals.length
-          ? Math.round(
-              (kVals.reduce((sum, v) => sum + v, 0) / kVals.length) * 10
-            ) / 10
+          ? Math.round(kVals.reduce((sum, v) => sum + v, 0) / kVals.length)
           : null;
         const avgCombined =
           avgPraktik !== null && avgPengetahuan !== null
-            ? Math.round(((avgPraktik + avgPengetahuan) / 2) * 10) / 10
+            ? Math.round((avgPraktik + avgPengetahuan) / 2)
             : (avgPraktik ?? avgPengetahuan);
         if (avgCombined === null) return null;
 
@@ -1990,10 +2024,9 @@ export function AdminDashboard({
           .map((g) => g.pengetahuanScore)
           .filter((v): v is number => typeof v === 'number');
         if (kVals.length > 0) {
-          pengetahuanScore =
-            Math.round(
-              (kVals.reduce((sum, v) => sum + v, 0) / kVals.length) * 10
-            ) / 10;
+          pengetahuanScore = Math.round(
+            kVals.reduce((sum, v) => sum + v, 0) / kVals.length
+          );
         }
       }
 
@@ -2001,15 +2034,14 @@ export function AdminDashboard({
         ? (selectedMatGrade?.praktikScore ?? null)
         : praktikValues.length
           ? Math.round(
-              (praktikValues.reduce((sum, v) => sum + v, 0) /
-                praktikValues.length) *
-                10
-            ) / 10
+              praktikValues.reduce((sum, v) => sum + v, 0) /
+                praktikValues.length
+            )
           : null;
 
       const avgCombined =
         pengetahuanScore !== null && avgKeterampilan !== null
-          ? Math.round(((pengetahuanScore + avgKeterampilan) / 2) * 10) / 10
+          ? Math.round((pengetahuanScore + avgKeterampilan) / 2)
           : (pengetahuanScore ?? avgKeterampilan);
 
       const activeKkm = resolveEffectiveKkm({
@@ -2094,10 +2126,10 @@ export function AdminDashboard({
       .filter((v): v is number => v !== null);
 
     const avgPengetahuan = pVals.length
-      ? (pVals.reduce((sum, v) => sum + v, 0) / pVals.length).toFixed(1)
+      ? String(Math.round(pVals.reduce((sum, v) => sum + v, 0) / pVals.length))
       : '-';
     const avgKeterampilan = kVals.length
-      ? (kVals.reduce((sum, v) => sum + v, 0) / kVals.length).toFixed(1)
+      ? String(Math.round(kVals.reduce((sum, v) => sum + v, 0) / kVals.length))
       : '-';
 
     const tuntasCount = allStudentRecapRows.filter(
@@ -2324,13 +2356,13 @@ export function AdminDashboard({
       }
     });
     const highest = composites.length
-      ? Math.round(Math.max(...composites) * 10) / 10
+      ? Math.round(Math.max(...composites))
       : 0;
     const lowest = composites.length
-      ? Math.round(Math.min(...composites) * 10) / 10
+      ? Math.round(Math.min(...composites))
       : 0;
     const avg = composites.length
-      ? (composites.reduce((a, b) => a + b, 0) / composites.length).toFixed(1)
+      ? String(Math.round(composites.reduce((a, b) => a + b, 0) / composites.length))
       : '0';
     const todayCount = attendance.filter(
       (a) => a.date === attendanceDate && a.status === 'Hadir'
@@ -2360,6 +2392,8 @@ export function AdminDashboard({
           gradePengetahuan.trim() === '' ? null : Number(gradePengetahuan),
         teacherNote: gradeNote,
         remedialDetail: gradeRemedialDetail,
+        behaviorGrade: resolveBehaviorGrade(gradeBehavior),
+        behaviorNote: gradeBehaviorNote.trim().slice(0, 400),
         notifyParentWhatsapp: true,
       };
       const apiRes = await tryJsonApiFetchWithRetry<{
@@ -2420,9 +2454,10 @@ export function AdminDashboard({
       } else {
         await onRefresh();
       }
+
       setFeedbackBanner({
         type: 'success',
-        text: `Nilai & deskripsi otomatis langsung tersimpan${cloudNote}`,
+        text: `Nilai & Nilai Prilaku (${resolveBehaviorGrade(gradeBehavior)}) langsung tersimpan ke data nilai (tidak mengubah Log Kehadiran)${cloudNote}`,
         waUrl: createdNotification?.whatsappUrl,
       });
     } catch (err) {
@@ -3959,10 +3994,61 @@ export function AdminDashboard({
     });
   }
 
+  function handleSetManualBehavior(studentId: string, grade: BehaviorGrade) {
+    setManualAttBehaviorDrafts((prev) => ({ ...prev, [studentId]: grade }));
+  }
+
+  function handleSetManualBehaviorNote(studentId: string, note: string) {
+    setManualAttNoteDrafts((prev) => ({ ...prev, [studentId]: note }));
+  }
+
+  function handleSetAllManualBehavior(grade: BehaviorGrade) {
+    setManualAttBehaviorDrafts((prev) => {
+      const next = { ...prev };
+      manualAttStudents.forEach((stu) => {
+        next[stu.id] = grade;
+      });
+      return next;
+    });
+  }
+
+  function handleClearManualAttDrafts() {
+    setManualAttDrafts({});
+    setManualAttBehaviorDrafts({});
+    setManualAttNoteDrafts({});
+  }
+
   async function handleSaveManualAttendance() {
-    const entries = Object.entries(manualAttDrafts)
-      .filter(([studentId]) => studentLookup.has(studentId))
-      .map(([studentId, status]) => ({ studentId, status }));
+    const touchedIds = new Set<string>([
+      ...Object.keys(manualAttDrafts),
+      ...Object.keys(manualAttBehaviorDrafts),
+      ...Object.keys(manualAttNoteDrafts),
+    ]);
+    const cleanMaterialTopic = manualAttMaterialTopic.trim().slice(0, 160);
+    const entries = Array.from(touchedIds)
+      .filter((studentId) => studentLookup.has(studentId))
+      .map((studentId) => {
+        const savedRecord = attendanceByStudentOnDate.get(studentId);
+        const status = manualAttDrafts[studentId] ?? savedRecord?.status;
+        if (!status) return null;
+        const behaviorGrade = resolveBehaviorGrade(
+          manualAttBehaviorDrafts[studentId] ?? savedRecord?.behaviorGrade
+        );
+        const behaviorNote =
+          manualAttNoteDrafts[studentId] !== undefined
+            ? manualAttNoteDrafts[studentId].trim().slice(0, 400)
+            : (savedRecord?.behaviorNote ?? '').trim().slice(0, 400);
+        const itemMaterial =
+          cleanMaterialTopic || (savedRecord?.materialTopic ?? '').trim().slice(0, 160);
+        return {
+          studentId,
+          status,
+          behaviorGrade,
+          behaviorNote,
+          ...(itemMaterial ? { materialTopic: itemMaterial } : {}),
+        };
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null);
 
     if (entries.length === 0) {
       setFeedbackBanner({
@@ -4002,6 +4088,7 @@ export function AdminDashboard({
           body: JSON.stringify({
             date: attendanceDate,
             time: timeStr,
+            ...(cleanMaterialTopic ? { materialTopic: cleanMaterialTopic } : {}),
             entries,
           }),
         },
@@ -4020,10 +4107,10 @@ export function AdminDashboard({
           );
           return;
         }
-        setManualAttDrafts({});
+        handleClearManualAttDrafts();
         setFeedbackBanner({
           type: 'success',
-          text: `${apiRes.data.count ?? entries.length} absensi manual tanggal ${attendanceDate} berhasil disimpan ke Log Kehadiran dan disinkronkan ke akun siswa & admin.`,
+          text: `${apiRes.data.count ?? entries.length} absensi & nilai perilaku tanggal ${attendanceDate} berhasil disimpan ke Log Kehadiran dan disinkronkan ke akun siswa & admin.`,
           waUrl: apiRes.data.alerts?.[0]?.whatsappUrl,
         });
         announceAttendanceBatch(announcedEntries, voiceNotifEnabledRef.current);
@@ -4034,15 +4121,16 @@ export function AdminDashboard({
       const localRes = applyManualAttendanceBatchCloudLocal(payload, {
         date: attendanceDate,
         time: timeStr,
+        ...(cleanMaterialTopic ? { materialTopic: cleanMaterialTopic } : {}),
         entries,
       });
       if (onCommitCloudPayload) {
         await onCommitCloudPayload(localRes.nextPayload, 'attendance');
       }
-      setManualAttDrafts({});
+      handleClearManualAttDrafts();
       setFeedbackBanner({
         type: 'success',
-        text: `${localRes.count} absensi manual tanggal ${attendanceDate} berhasil disimpan ke Log Kehadiran dan disinkronkan ke Cloud Firestore.`,
+        text: `${localRes.count} absensi & nilai perilaku tanggal ${attendanceDate} berhasil disimpan ke Log Kehadiran dan disinkronkan ke Cloud Firestore.`,
         waUrl: localRes.alerts[0]?.whatsappUrl,
       });
       announceAttendanceBatch(announcedEntries, voiceNotifEnabledRef.current);
@@ -4076,10 +4164,11 @@ export function AdminDashboard({
         className: manualAttClassFilter,
         date: blankAttPdfDate ? '' : attendanceDate,
         students: manualAttStudents,
+        materialTopic: manualAttMaterialTopic.trim(),
       });
       setFeedbackBanner({
         type: 'success',
-        text: `PDF Absen Manual berhasil diunduh (${fileName}). Setelah diisi manual, foto/scan lembaran untuk rekap otomatis.`,
+        text: `PDF Absen Manual & Nilai Prilaku berhasil diunduh (${fileName}). Setelah diisi manual, foto/scan lembaran untuk rekap otomatis.`,
       });
     } catch {
       setFeedbackBanner({
@@ -4088,6 +4177,35 @@ export function AdminDashboard({
       });
     } finally {
       setExportingManualAttPdf(false);
+    }
+  }
+
+  async function handleExportStudentReportCard(
+    targetStudent: StudentRecord,
+    targetSemester?: string
+  ) {
+    setExportingReportCardStudentId(targetStudent.id);
+    try {
+      await exportStudentReportCardPdf({
+        student: targetStudent,
+        settings,
+        semester: targetSemester || semesterFilter,
+        grades,
+        attendance,
+        availableMaterials,
+        semesterMaterials: payload.semesterMaterials,
+        semesterKkm: payload.semesterKkm,
+        classKkm: payload.classKkm,
+        tkjRecords,
+        tkjConfig,
+      });
+    } catch {
+      setFeedbackBanner({
+        type: 'error',
+        text: `Gagal membuat PDF Rapor untuk ${targetStudent.name}. Silakan coba lagi.`,
+      });
+    } finally {
+      setExportingReportCardStudentId(null);
     }
   }
 
@@ -8711,7 +8829,7 @@ export function AdminDashboard({
         aria-label="Menu Utama Dashboard Admin"
         className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 items-end gap-1 border-t border-slate-200/90 bg-white/95 px-2 pt-1.5 pb-[calc(0.45rem+env(safe-area-inset-bottom))] shadow-[0_-6px_24px_-6px_rgba(15,23,42,0.12)] backdrop-blur-md md:static md:z-auto md:mt-6 md:flex md:flex-wrap md:items-center md:gap-1 md:rounded-xl md:border md:border-slate-200 md:bg-white md:p-1.5 md:shadow-none md:backdrop-blur-none"
       >
-        {/* Mobile Order: Analitik | Nilai | [ABSENSI CENTER] | Pengunjung | Hamburger */}
+        {/* Mobile Order: Analitik | Nilai | [ABSENSI CENTER] | Jadwal | Hamburger */}
         {(
           [
             {
@@ -8721,6 +8839,7 @@ export function AdminDashboard({
               icon: BarChart3,
               mobilePrimary: true,
               mobileCenter: false,
+              mobileOrderClass: 'order-1 md:order-none',
             },
             {
               id: 'grades',
@@ -8729,6 +8848,7 @@ export function AdminDashboard({
               icon: FileSpreadsheet,
               mobilePrimary: true,
               mobileCenter: false,
+              mobileOrderClass: 'order-2 md:order-none',
             },
             {
               id: 'tkj',
@@ -8737,14 +8857,16 @@ export function AdminDashboard({
               icon: HeartPulse,
               mobilePrimary: false,
               mobileCenter: false,
+              mobileOrderClass: '',
             },
             {
               id: 'schedule',
               label: 'Jadwal Pelajaran PJOK',
               mobileLabel: 'Jadwal',
               icon: CalendarDays,
-              mobilePrimary: false,
+              mobilePrimary: true,
               mobileCenter: false,
+              mobileOrderClass: 'order-4 md:order-none',
             },
             {
               id: 'resources',
@@ -8753,6 +8875,7 @@ export function AdminDashboard({
               icon: Library,
               mobilePrimary: false,
               mobileCenter: false,
+              mobileOrderClass: '',
             },
             {
               id: 'curriculum',
@@ -8761,6 +8884,7 @@ export function AdminDashboard({
               icon: BookOpen,
               mobilePrimary: false,
               mobileCenter: false,
+              mobileOrderClass: '',
             },
             {
               id: 'attendance',
@@ -8769,6 +8893,7 @@ export function AdminDashboard({
               icon: QrCode,
               mobilePrimary: true,
               mobileCenter: true,
+              mobileOrderClass: 'order-3 md:order-none',
             },
             {
               id: 'students',
@@ -8777,14 +8902,16 @@ export function AdminDashboard({
               icon: Users,
               mobilePrimary: false,
               mobileCenter: false,
+              mobileOrderClass: '',
             },
             {
               id: 'visitors',
               label: 'Pengunjung & Online',
               mobileLabel: 'Pengunjung',
               icon: Activity,
-              mobilePrimary: true,
+              mobilePrimary: false,
               mobileCenter: false,
+              mobileOrderClass: '',
             },
             {
               id: 'exam',
@@ -8793,6 +8920,7 @@ export function AdminDashboard({
               icon: ClipboardList,
               mobilePrimary: false,
               mobileCenter: false,
+              mobileOrderClass: '',
             },
             {
               id: 'lms',
@@ -8801,6 +8929,7 @@ export function AdminDashboard({
               icon: GraduationCap,
               mobilePrimary: false,
               mobileCenter: false,
+              mobileOrderClass: '',
             },
             {
               id: 'futsal',
@@ -8809,6 +8938,7 @@ export function AdminDashboard({
               icon: Trophy,
               mobilePrimary: false,
               mobileCenter: false,
+              mobileOrderClass: '',
             },
             {
               id: 'history',
@@ -8817,6 +8947,7 @@ export function AdminDashboard({
               icon: History,
               mobilePrimary: false,
               mobileCenter: false,
+              mobileOrderClass: '',
             },
             {
               id: 'settings',
@@ -8825,6 +8956,7 @@ export function AdminDashboard({
               icon: Settings,
               mobilePrimary: false,
               mobileCenter: false,
+              mobileOrderClass: '',
             },
           ] as const
         ).map((item) => {
@@ -8843,7 +8975,7 @@ export function AdminDashboard({
                 title={item.label}
                 aria-label={item.label}
                 aria-current={active ? 'page' : undefined}
-                className={`group flex flex-col items-center justify-end whitespace-nowrap shrink-0 md:inline-flex md:h-auto md:w-auto md:flex-row md:gap-2 md:rounded-lg md:px-4 md:py-2 md:text-xs md:font-semibold ${
+                className={`group flex flex-col items-center justify-end whitespace-nowrap shrink-0 md:inline-flex md:h-auto md:w-auto md:flex-row md:gap-2 md:rounded-lg md:px-4 md:py-2 md:text-xs md:font-semibold ${item.mobileOrderClass} ${
                   active
                     ? 'md:bg-slate-900 md:text-white'
                     : 'md:text-slate-600 md:hover:bg-slate-100 md:hover:text-slate-900'
@@ -8883,7 +9015,7 @@ export function AdminDashboard({
               aria-current={active ? 'page' : undefined}
               className={`${
                 item.mobilePrimary ? 'flex' : 'hidden'
-              } h-12 w-full flex-col items-center justify-center gap-1 rounded-xl transition-colors whitespace-nowrap shrink-0 md:inline-flex md:h-auto md:w-auto md:flex-row md:gap-2 md:rounded-lg md:px-4 md:py-2 md:text-xs md:font-semibold ${
+              } h-12 w-full flex-col items-center justify-center gap-1 rounded-xl transition-colors whitespace-nowrap shrink-0 md:inline-flex md:h-auto md:w-auto md:flex-row md:gap-2 md:rounded-lg md:px-4 md:py-2 md:text-xs md:font-semibold ${item.mobileOrderClass} ${
                 active
                   ? 'bg-slate-900 text-white shadow-xs md:shadow-none'
                   : 'text-slate-500 hover:bg-slate-100 hover:text-slate-900 md:text-slate-600'
@@ -8902,7 +9034,7 @@ export function AdminDashboard({
         {(() => {
           const isMoreTabActive =
             activeTab === 'tkj' ||
-            activeTab === 'schedule' ||
+            activeTab === 'visitors' ||
             activeTab === 'resources' ||
             activeTab === 'curriculum' ||
             activeTab === 'students' ||
@@ -8917,7 +9049,7 @@ export function AdminDashboard({
               onClick={() => setMobileMoreMenuOpen((prev) => !prev)}
               aria-label="Menu Lainnya"
               aria-expanded={mobileMoreMenuOpen}
-              className={`relative flex h-12 w-full flex-col items-center justify-center gap-1 rounded-xl transition-colors whitespace-nowrap shrink-0 md:hidden ${
+              className={`order-5 relative flex h-12 w-full flex-col items-center justify-center gap-1 rounded-xl transition-colors whitespace-nowrap shrink-0 md:hidden ${
                 mobileMoreMenuOpen || isMoreTabActive
                   ? 'bg-slate-900 text-white shadow-xs'
                   : 'text-slate-500 hover:bg-slate-100 hover:text-slate-900'
@@ -8968,7 +9100,7 @@ export function AdminDashboard({
               {(
                 [
                   { id: 'tkj', label: '(TKJ) - Tes Kebugaran Jasmani', icon: HeartPulse },
-                  { id: 'schedule', label: 'Jadwal Pelajaran PJOK', icon: CalendarDays },
+                  { id: 'visitors', label: 'Pengunjung & Online', icon: Activity },
                   { id: 'resources', label: 'Sumber Ajar & RPP', icon: Library },
                   { id: 'curriculum', label: 'Materi & Semester', icon: BookOpen },
                   { id: 'students', label: 'Data Siswa & Foto', icon: Users },
@@ -10045,7 +10177,7 @@ export function AdminDashboard({
                           </div>
                         </div>
 
-                        <div className="mt-3 grid grid-cols-2 gap-2">
+                        <div className="mt-3 grid grid-cols-3 gap-2">
                           <button
                             type="button"
                             onClick={() => {
@@ -10053,9 +10185,29 @@ export function AdminDashboard({
                               setDetailSemester(semesterFilter);
                               setInlineMatEditor(null);
                             }}
-                            className="rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+                            className="rounded-lg bg-slate-900 px-2.5 py-2 text-xs font-semibold text-white hover:bg-slate-800"
                           >
-                            Detail Nilai
+                            Detail
+                          </button>
+                          <button
+                            type="button"
+                            disabled={
+                              exportingReportCardStudentId === row.student.id
+                            }
+                            onClick={() =>
+                              void handleExportStudentReportCard(
+                                row.student,
+                                semesterFilter
+                              )
+                            }
+                            className="inline-flex items-center justify-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-55"
+                          >
+                            <Download className="h-3.5 w-3.5 shrink-0" />
+                            <span>
+                              {exportingReportCardStudentId === row.student.id
+                                ? 'PDF...'
+                                : 'Rapot'}
+                            </span>
                           </button>
                           <button
                             type="button"
@@ -10063,9 +10215,9 @@ export function AdminDashboard({
                               setPreviewStudent(row.student);
                               setPreviewSemester(semesterFilter);
                             }}
-                            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-100"
+                            className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-100"
                           >
-                            Kartu FUT
+                            FUT
                           </button>
                         </div>
                       </div>
@@ -10469,6 +10621,29 @@ export function AdminDashboard({
                                 </button>
                                 <button
                                   type="button"
+                                  disabled={
+                                    exportingReportCardStudentId ===
+                                    row.student.id
+                                  }
+                                  onClick={() =>
+                                    void handleExportStudentReportCard(
+                                      row.student,
+                                      semesterFilter
+                                    )
+                                  }
+                                  title={`Unduh Rapot PDF ${row.name}`}
+                                  className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-55"
+                                >
+                                  <Download className="h-3 w-3 shrink-0" />
+                                  <span>
+                                    {exportingReportCardStudentId ===
+                                    row.student.id
+                                      ? '...'
+                                      : 'Rapot'}
+                                  </span>
+                                </button>
+                                <button
+                                  type="button"
                                   onClick={() => {
                                     setPreviewStudent(row.student);
                                     setPreviewSemester(semesterFilter);
@@ -10614,6 +10789,88 @@ export function AdminDashboard({
                   )}
                 </div>
               )}
+
+              {/* Input Nilai Prilaku (A-D) — Terpisah dari Log Kehadiran */}
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-xs font-bold text-slate-800">
+                    Nilai Prilaku (A–D)
+                  </label>
+                  <span className="text-[10px] font-medium text-slate-500">
+                    Terpisah dari Log Kehadiran
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-4 gap-1.5">
+                  {BEHAVIOR_GRADES.map((g) => {
+                    const active = gradeBehavior === g;
+                    return (
+                      <button
+                        key={g}
+                        type="button"
+                        onClick={() => setGradeBehavior(g)}
+                        className={`rounded-lg border px-2 py-1.5 text-center transition ${
+                          active
+                            ? `${BEHAVIOR_GRADE_META[g].badgeCls} ring-2 ring-offset-1 ring-slate-300 font-extrabold`
+                            : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100 font-semibold'
+                        }`}
+                      >
+                        <div className="text-sm leading-none">{g}</div>
+                        <div className="mt-0.5 text-[9px] leading-tight truncate">
+                          {BEHAVIOR_GRADE_META[g].predicate}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <p className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] leading-snug text-slate-700">
+                  <span className="font-semibold text-slate-900">
+                    Auto catatan:
+                  </span>{' '}
+                  {liveGradeBehaviorDesc}
+                </p>
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600">
+                    Catatan Tambahan Prilaku (Opsional)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={400}
+                    value={gradeBehaviorNote}
+                    onChange={(e) => setGradeBehaviorNote(e.target.value)}
+                    placeholder="Isi manual catatan tambahan perilaku siswa..."
+                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-emerald-500 focus:outline-none"
+                  />
+                </div>
+
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-2">
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-bold text-slate-800">
+                      Nilai Rata-rata Prilaku
+                    </p>
+                    <p className="text-[10px] text-slate-500">
+                      {gradeStudentBehaviorAvg.totalMeetings > 0
+                        ? `Akumulasi ${gradeStudentBehaviorAvg.totalMeetings} materi semester ini (${Math.round(gradeStudentBehaviorAvg.averagePoints)} / 4)`
+                        : 'Belum ada nilai materi (default B)'}
+                    </p>
+                  </div>
+                  <div
+                    className={`shrink-0 rounded-lg border px-2.5 py-1 text-center ${
+                      BEHAVIOR_GRADE_META[gradeStudentBehaviorAvg.averageGrade]
+                        .badgeCls
+                    }`}
+                  >
+                    <span className="font-mono text-sm font-extrabold leading-none">
+                      {gradeStudentBehaviorAvg.averageGrade}
+                    </span>
+                    <span className="ml-1.5 text-[10px] font-semibold">
+                      {gradeStudentBehaviorAvg.predicate}
+                    </span>
+                  </div>
+                </div>
+              </div>
 
               <div>
                 <div className="flex items-center justify-between gap-2">
@@ -12680,55 +12937,64 @@ export function AdminDashboard({
                   <CheckCircle2 className="h-4 w-4 shrink-0 sm:h-3.5 sm:w-3.5" />
                   <span className="hidden sm:inline">Centang Semua Hadir</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={handleSaveManualAttendance}
-                  disabled={
-                    savingManualAtt || Object.keys(manualAttDrafts).length === 0
-                  }
-                  title={
-                    savingManualAtt
-                      ? 'Menyimpan...'
-                      : Object.keys(manualAttDrafts).length > 0
-                        ? `Simpan Absensi (${Object.keys(manualAttDrafts).length})`
-                        : 'Simpan Absensi'
-                  }
-                  aria-label={
-                    savingManualAtt
-                      ? 'Menyimpan...'
-                      : Object.keys(manualAttDrafts).length > 0
-                        ? `Simpan Absensi (${Object.keys(manualAttDrafts).length})`
-                        : 'Simpan Absensi'
-                  }
-                  className="relative inline-flex h-9 w-9 items-center justify-center gap-1.5 rounded-lg bg-slate-900 p-0 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0 sm:w-auto sm:px-4"
-                >
-                  <Save className="h-4 w-4 shrink-0 sm:h-3.5 sm:w-3.5" />
-                  {Object.keys(manualAttDrafts).length > 0 && (
-                    <span className="absolute -right-1.5 -top-1.5 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-emerald-600 px-1 text-[9px] font-bold text-white sm:hidden">
-                      {Object.keys(manualAttDrafts).length}
-                    </span>
-                  )}
-                  <span className="hidden sm:inline">
-                    {savingManualAtt
-                      ? 'Menyimpan...'
-                      : Object.keys(manualAttDrafts).length > 0
-                        ? `Simpan Absensi (${Object.keys(manualAttDrafts).length})`
-                        : 'Simpan Absensi'}
-                  </span>
-                </button>
-                {Object.keys(manualAttDrafts).length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setManualAttDrafts({})}
-                    disabled={savingManualAtt}
-                    title="Batal Pilihan"
-                    aria-label="Batal Pilihan"
-                    className="inline-flex h-9 w-9 items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white p-0 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50 whitespace-nowrap shrink-0 sm:w-auto sm:px-3"
-                  >
-                    <RotateCcw className="h-4 w-4 shrink-0 sm:h-3.5 sm:w-3.5" />
-                    <span className="hidden sm:inline">Batal Pilihan</span>
-                  </button>
-                )}
+                {(() => {
+                  const manualDraftCount = new Set([
+                    ...Object.keys(manualAttDrafts),
+                    ...Object.keys(manualAttBehaviorDrafts),
+                    ...Object.keys(manualAttNoteDrafts),
+                  ]).size;
+                  return (
+                    <>
+                      <button
+                        type="button"
+                        onClick={handleSaveManualAttendance}
+                        disabled={savingManualAtt || manualDraftCount === 0}
+                        title={
+                          savingManualAtt
+                            ? 'Menyimpan...'
+                            : manualDraftCount > 0
+                              ? `Simpan Absensi (${manualDraftCount})`
+                              : 'Simpan Absensi'
+                        }
+                        aria-label={
+                          savingManualAtt
+                            ? 'Menyimpan...'
+                            : manualDraftCount > 0
+                              ? `Simpan Absensi (${manualDraftCount})`
+                              : 'Simpan Absensi'
+                        }
+                        className="relative inline-flex h-9 w-9 items-center justify-center gap-1.5 rounded-lg bg-slate-900 p-0 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0 sm:w-auto sm:px-4"
+                      >
+                        <Save className="h-4 w-4 shrink-0 sm:h-3.5 sm:w-3.5" />
+                        {manualDraftCount > 0 && (
+                          <span className="absolute -right-1.5 -top-1.5 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-emerald-600 px-1 text-[9px] font-bold text-white sm:hidden">
+                            {manualDraftCount}
+                          </span>
+                        )}
+                        <span className="hidden sm:inline">
+                          {savingManualAtt
+                            ? 'Menyimpan...'
+                            : manualDraftCount > 0
+                              ? `Simpan Absensi (${manualDraftCount})`
+                              : 'Simpan Absensi'}
+                        </span>
+                      </button>
+                      {manualDraftCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={handleClearManualAttDrafts}
+                          disabled={savingManualAtt}
+                          title="Batal Pilihan"
+                          aria-label="Batal Pilihan"
+                          className="inline-flex h-9 w-9 items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white p-0 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50 whitespace-nowrap shrink-0 sm:w-auto sm:px-3"
+                        >
+                          <RotateCcw className="h-4 w-4 shrink-0 sm:h-3.5 sm:w-3.5" />
+                          <span className="hidden sm:inline">Batal Pilihan</span>
+                        </button>
+                      )}
+                    </>
+                  );
+                })()}
               </div>
             </div>
 
@@ -12800,6 +13066,54 @@ export function AdminDashboard({
               </div>
             </div>
 
+            {/* Materi Pembelajaran Pertemuan & Bulk Nilai Prilaku */}
+            <div className="mt-3 flex flex-col gap-3 rounded-xl border border-slate-200 bg-slate-50/80 p-2.5 sm:p-3 lg:flex-row lg:items-end lg:justify-between">
+              <div className="hidden min-w-0 flex-1 sm:block">
+                <label className="block text-[11px] font-semibold text-slate-700">
+                  Materi Pembelajaran Pertemuan (Otomatis untuk Deskripsi Nilai Prilaku &amp; PDF)
+                </label>
+                <input
+                  type="text"
+                  list="manual-att-material-presets"
+                  value={manualAttMaterialTopic}
+                  onChange={(e) => setManualAttMaterialTopic(e.target.value)}
+                  placeholder="Contoh: Atletik, Kebugaran Jasmani (TKJ), Bola Voli..."
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-emerald-600 focus:outline-none"
+                />
+                <datalist id="manual-att-material-presets">
+                  {availableMaterials.map((m) => (
+                    <option key={m.code} value={m.name} />
+                  ))}
+                </datalist>
+                <p className="mt-1 text-[10px] text-slate-500">
+                  Auto catatan:{' '}
+                  <span className="font-semibold text-emerald-700">A</span> Sangat Baik ·{' '}
+                  <span className="font-semibold text-sky-700">B</span> Baik (Default) ·{' '}
+                  <span className="font-semibold text-amber-700">C</span> Cukup ·{' '}
+                  <span className="font-semibold text-red-700">D</span> Kurang Baik
+                </p>
+              </div>
+              <div className="w-full shrink-0 sm:w-auto">
+                <span className="hidden text-[10px] font-semibold uppercase tracking-wide text-slate-500 sm:block">
+                  Set Semua Prilaku
+                </span>
+                <div className="grid grid-cols-4 gap-2 sm:mt-1 sm:flex sm:items-center sm:gap-1">
+                  {BEHAVIOR_GRADES.map((g) => (
+                    <button
+                      key={g}
+                      type="button"
+                      disabled={manualAttStudents.length === 0 || savingManualAtt}
+                      onClick={() => handleSetAllManualBehavior(g)}
+                      title={`Terapkan nilai prilaku ${g} (${BEHAVIOR_GRADE_META[g].predicate}) ke semua siswa di filter`}
+                      className={`h-9 w-full rounded-lg border px-2 text-xs font-bold transition hover:opacity-90 disabled:opacity-45 sm:h-8 sm:w-auto sm:min-w-[34px] ${BEHAVIOR_GRADE_META[g].badgeCls}`}
+                    >
+                      {g}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
             {/* Student Checklist Table (Desktop) & Cards (Mobile) */}
             <div className="mt-4 max-h-[420px] overflow-y-auto rounded-xl border border-slate-200">
               {manualAttStudents.length === 0 ? (
@@ -12819,6 +13133,21 @@ export function AdminDashboard({
                       const savedRecord = attendanceByStudentOnDate.get(stu.id);
                       const draftStatus = manualAttDrafts[stu.id];
                       const activeStatus = draftStatus ?? savedRecord?.status;
+                      const draftBehavior = manualAttBehaviorDrafts[stu.id];
+                      const activeBehavior = resolveBehaviorGrade(
+                        draftBehavior ?? savedRecord?.behaviorGrade
+                      );
+                      const hasExplicitBehavior = Boolean(
+                        draftBehavior || savedRecord?.behaviorGrade
+                      );
+                      const activeMaterial =
+                        manualAttMaterialTopic.trim() ||
+                        savedRecord?.materialTopic ||
+                        '';
+                      const activeNote =
+                        manualAttNoteDrafts[stu.id] !== undefined
+                          ? manualAttNoteDrafts[stu.id]
+                          : (savedRecord?.behaviorNote ?? '');
                       const options: Array<{
                         value: AttendanceStatus;
                         label: string;
@@ -12865,14 +13194,18 @@ export function AdminDashboard({
                             </div>
                             <span
                               className={`rounded-md px-2 py-0.5 text-[10px] font-semibold ${
-                                draftStatus
+                                draftStatus ||
+                                draftBehavior ||
+                                manualAttNoteDrafts[stu.id] !== undefined
                                   ? 'bg-emerald-100 text-emerald-800'
                                   : savedRecord
                                     ? 'bg-slate-100 text-slate-700'
                                     : 'bg-slate-50 text-slate-400'
                               }`}
                             >
-                              {draftStatus
+                              {draftStatus ||
+                              draftBehavior ||
+                              manualAttNoteDrafts[stu.id] !== undefined
                                 ? 'Siap Simpan'
                                 : savedRecord
                                   ? `Tercatat: ${savedRecord.status === 'Izin' ? 'Ijin/Dispen' : savedRecord.status}`
@@ -12911,6 +13244,55 @@ export function AdminDashboard({
                               );
                             })}
                           </div>
+                          <div className="rounded-lg border border-slate-200 bg-slate-50/80 p-2 space-y-1.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[10px] font-bold uppercase tracking-wide text-slate-600">
+                                Nilai Prilaku{' '}
+                                {!hasExplicitBehavior && (
+                                  <span className="font-normal normal-case text-sky-700">
+                                    (Default B)
+                                  </span>
+                                )}
+                              </span>
+                              <div className="flex items-center gap-1">
+                                {BEHAVIOR_GRADES.map((g) => (
+                                  <button
+                                    key={g}
+                                    type="button"
+                                    onClick={() =>
+                                      handleSetManualBehavior(stu.id, g)
+                                    }
+                                    className={`h-7 min-w-[30px] rounded-md border text-[11px] font-bold transition ${
+                                      activeBehavior === g
+                                        ? BEHAVIOR_GRADE_META[g].activeBtnCls
+                                        : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-100'
+                                    }`}
+                                  >
+                                    {g}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                            <p className="text-[10px] leading-snug text-slate-600">
+                              {getAutoBehaviorDescription(
+                                activeBehavior,
+                                activeMaterial
+                              )}
+                            </p>
+                            <input
+                              type="text"
+                              value={activeNote}
+                              maxLength={400}
+                              onChange={(e) =>
+                                handleSetManualBehaviorNote(
+                                  stu.id,
+                                  e.target.value
+                                )
+                              }
+                              placeholder="Catatan tambahan manual (opsional)..."
+                              className="w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-[11px] text-slate-800 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
+                            />
+                          </div>
                         </div>
                       );
                     })
@@ -12933,8 +13315,11 @@ export function AdminDashboard({
                             <th className="py-2.5 px-2">Siswa</th>
                             <th className="py-2.5 px-2">Kelas</th>
                             <th className="py-2.5 px-2">Status Tanggal Ini</th>
-                            <th className="py-2.5 px-4 text-center">
+                            <th className="py-2.5 px-3 text-center">
                               Centang Keterangan Kehadiran
+                            </th>
+                            <th className="py-2.5 px-3 min-w-[260px]">
+                              Nilai Prilaku (A–D) &amp; Catatan
                             </th>
                           </tr>
                           <tr className="border-b border-slate-200 bg-slate-100/80">
@@ -13046,13 +13431,16 @@ export function AdminDashboard({
                                 )}
                               </div>
                             </th>
+                            <th className="py-1.5 px-3 text-[10px] font-medium text-slate-500">
+                              Default B bila kosong · catatan otomatis sesuai materi
+                            </th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100 bg-white">
                           {filteredManualAttStudents.length === 0 ? (
                             <tr>
                               <td
-                                colSpan={5}
+                                colSpan={6}
                                 className="py-8 text-center text-xs text-slate-500"
                               >
                                 Tidak ada siswa yang sesuai dengan filter kolom saat ini.
@@ -13063,6 +13451,26 @@ export function AdminDashboard({
                         const savedRecord = attendanceByStudentOnDate.get(stu.id);
                         const draftStatus = manualAttDrafts[stu.id];
                         const activeStatus = draftStatus ?? savedRecord?.status;
+                        const draftBehavior = manualAttBehaviorDrafts[stu.id];
+                        const activeBehavior = resolveBehaviorGrade(
+                          draftBehavior ?? savedRecord?.behaviorGrade
+                        );
+                        const hasExplicitBehavior = Boolean(
+                          draftBehavior || savedRecord?.behaviorGrade
+                        );
+                        const activeMaterial =
+                          manualAttMaterialTopic.trim() ||
+                          savedRecord?.materialTopic ||
+                          '';
+                        const activeNote =
+                          manualAttNoteDrafts[stu.id] !== undefined
+                            ? manualAttNoteDrafts[stu.id]
+                            : (savedRecord?.behaviorNote ?? '');
+                        const isRowChanged = Boolean(
+                          draftStatus ||
+                            draftBehavior ||
+                            manualAttNoteDrafts[stu.id] !== undefined
+                        );
                         const options: Array<{
                           value: AttendanceStatus;
                           label: string;
@@ -13101,7 +13509,7 @@ export function AdminDashboard({
                           <tr
                             key={stu.id}
                             className={
-                              draftStatus
+                              isRowChanged
                                 ? 'bg-emerald-50/35'
                                 : 'hover:bg-slate-50'
                             }
@@ -13128,6 +13536,10 @@ export function AdminDashboard({
                                     ? 'Ijin/Dispen'
                                     : draftStatus}
                                 </span>
+                              ) : isRowChanged && savedRecord ? (
+                                <span className="inline-flex rounded-md bg-sky-100 px-2 py-0.5 text-[11px] font-semibold text-sky-800">
+                                  Update Prilaku
+                                </span>
                               ) : savedRecord ? (
                                 <span
                                   className={`inline-flex rounded-md px-2 py-0.5 text-[11px] font-semibold ${
@@ -13149,8 +13561,8 @@ export function AdminDashboard({
                                 </span>
                               )}
                             </td>
-                            <td className="py-2.5 px-4">
-                              <div className="flex flex-wrap items-center justify-center gap-2">
+                            <td className="py-2.5 px-3">
+                              <div className="flex flex-wrap items-center justify-center gap-1.5">
                                 {options.map((opt) => {
                                   const checked = activeStatus === opt.value;
                                   return (
@@ -13165,25 +13577,74 @@ export function AdminDashboard({
                                           opt.value
                                         )
                                       }
-                                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                                      className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition-colors ${
                                         checked
                                           ? opt.activeCls
                                           : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
                                       }`}
                                     >
                                       <span
-                                        className={`flex h-4 w-4 items-center justify-center rounded border ${
+                                        className={`flex h-3.5 w-3.5 items-center justify-center rounded border ${
                                           checked
                                             ? opt.boxCls
                                             : 'border-slate-300 bg-white text-transparent'
                                         }`}
                                       >
-                                        <Check className="h-3 w-3 stroke-[3]" />
+                                        <Check className="h-2.5 w-2.5 stroke-[3]" />
                                       </span>
                                       <span>{opt.label}</span>
                                     </button>
                                   );
                                 })}
+                              </div>
+                            </td>
+                            <td className="py-2 px-3 align-top">
+                              <div className="space-y-1">
+                                <div className="flex items-center gap-1.5">
+                                  <div className="flex items-center gap-1">
+                                    {BEHAVIOR_GRADES.map((g) => (
+                                      <button
+                                        key={g}
+                                        type="button"
+                                        title={`${g}: ${BEHAVIOR_GRADE_META[g].predicate}`}
+                                        onClick={() =>
+                                          handleSetManualBehavior(stu.id, g)
+                                        }
+                                        className={`h-6 min-w-[26px] rounded border text-[11px] font-bold transition ${
+                                          activeBehavior === g
+                                            ? BEHAVIOR_GRADE_META[g].activeBtnCls
+                                            : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-100'
+                                        }`}
+                                      >
+                                        {g}
+                                      </button>
+                                    ))}
+                                  </div>
+                                  {!hasExplicitBehavior && (
+                                    <span className="text-[10px] font-medium text-sky-700">
+                                      Default B
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="text-[10px] leading-snug text-slate-600">
+                                  {getAutoBehaviorDescription(
+                                    activeBehavior,
+                                    activeMaterial
+                                  )}
+                                </p>
+                                <input
+                                  type="text"
+                                  value={activeNote}
+                                  maxLength={400}
+                                  onChange={(e) =>
+                                    handleSetManualBehaviorNote(
+                                      stu.id,
+                                      e.target.value
+                                    )
+                                  }
+                                  placeholder="Catatan tambahan manual (opsional)..."
+                                  className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-[11px] text-slate-800 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
+                                />
                               </div>
                             </td>
                           </tr>
@@ -13927,21 +14388,52 @@ export function AdminDashboard({
                                   : 'Manual'}
                             </td>
                             <td className="py-2.5 px-2 font-semibold">
-                              <span
-                                className={
-                                  att.status === 'Hadir'
-                                    ? 'text-emerald-700'
-                                    : att.status === 'Alpa'
-                                      ? 'text-red-600'
-                                      : att.status === 'Izin'
-                                        ? 'text-sky-700'
-                                        : 'text-amber-700'
-                                }
-                              >
-                                {att.status === 'Izin'
-                                  ? 'Ijin/Dispen'
-                                  : att.status}
-                              </span>
+                              {(() => {
+                                const bhv = resolveBehaviorGrade(
+                                  att.behaviorGrade
+                                );
+                                return (
+                                  <div className="space-y-0.5">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <span
+                                        className={
+                                          att.status === 'Hadir'
+                                            ? 'text-emerald-700'
+                                            : att.status === 'Alpa'
+                                              ? 'text-red-600'
+                                              : att.status === 'Izin'
+                                                ? 'text-sky-700'
+                                                : 'text-amber-700'
+                                        }
+                                      >
+                                        {att.status === 'Izin'
+                                          ? 'Ijin/Dispen'
+                                          : att.status}
+                                      </span>
+                                      <span
+                                        title={getAutoBehaviorDescription(
+                                          bhv,
+                                          att.materialTopic
+                                        )}
+                                        className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[9px] font-bold leading-none ${BEHAVIOR_GRADE_META[bhv].badgeCls}`}
+                                      >
+                                        Prilaku {bhv}
+                                      </span>
+                                    </div>
+                                    {(att.materialTopic || att.behaviorNote) && (
+                                      <p className="max-w-[190px] truncate text-[10px] font-normal text-slate-500">
+                                        {att.materialTopic
+                                          ? `${att.materialTopic}`
+                                          : ''}
+                                        {att.materialTopic && att.behaviorNote
+                                          ? ' · '
+                                          : ''}
+                                        {att.behaviorNote || ''}
+                                      </p>
+                                    )}
+                                  </div>
+                                );
+                              })()}
                             </td>
                             <td className="py-2.5 pl-2 text-right">
                               <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
@@ -14708,6 +15200,25 @@ export function AdminDashboard({
                         >
                           <CreditCard className="h-3 w-3" />
                           <span>ID Card</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={exportingReportCardStudentId === stu.id}
+                          onClick={() =>
+                            void handleExportStudentReportCard(
+                              stu,
+                              semesterFilter
+                            )
+                          }
+                          title={`Unduh Rapot PDF ${stu.name}`}
+                          className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-55"
+                        >
+                          <Download className="h-3 w-3 shrink-0" />
+                          <span>
+                            {exportingReportCardStudentId === stu.id
+                              ? 'Membuat...'
+                              : 'Rapot PDF'}
+                          </span>
                         </button>
                       </div>
 
@@ -18610,6 +19121,24 @@ export function AdminDashboard({
                     </option>
                   ))}
                 </select>
+                <button
+                  type="button"
+                  disabled={exportingReportCardStudentId === detailStudent.id}
+                  onClick={() =>
+                    void handleExportStudentReportCard(
+                      detailStudent,
+                      detailSemester
+                    )
+                  }
+                  className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-55 sm:min-h-0 sm:py-1.5"
+                >
+                  <Download className="h-3.5 w-3.5 shrink-0" />
+                  <span className="whitespace-nowrap">
+                    {exportingReportCardStudentId === detailStudent.id
+                      ? 'PDF...'
+                      : 'Rapot PDF'}
+                  </span>
+                </button>
                 <button
                   type="button"
                   onClick={() => {

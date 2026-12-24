@@ -486,7 +486,7 @@ export function AdminExamAnalyticsPanel({
     return Array.from(map.entries())
       .map(([className, val]) => ({
         className,
-        avg: val.count > 0 ? Math.round((val.sum / val.count) * 10) / 10 : 0,
+        avg: val.count > 0 ? Math.round(val.sum / val.count) : 0,
         submitted: val.count,
         total: val.total,
       }))

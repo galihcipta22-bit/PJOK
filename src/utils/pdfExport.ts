@@ -1,6 +1,10 @@
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { resolveCloudMediaUrl } from '../components/CloudImage.tsx';
+import {
+  drawTeacherDigitalSignatureCard,
+  generateTeacherDigitalSignatureQrDataUrl,
+} from './pdfDigitalSignature.ts';
 import type {
   AdminStudentSummary,
   AiReferenceRecord,
@@ -398,7 +402,7 @@ function drawExecutiveFirstPageHeader(params: {
   return kpiY + kpiH + 4;
 }
 
-function drawFooterAndSignature(params: {
+async function drawFooterAndSignature(params: {
   doc: jsPDF;
   settings: SchoolSettings;
   reportTitle: string;
@@ -415,7 +419,7 @@ function drawFooterAndSignature(params: {
       ?.finalY ?? 140;
 
   let sigY = finalY + 9;
-  const neededSigSpace = 36;
+  const neededSigSpace = 41;
   if (sigY + neededSigSpace > pageHeight - 16) {
     doc.addPage();
     drawContinuationHeader({
@@ -432,13 +436,16 @@ function drawFooterAndSignature(params: {
   const hasPrincipal = Boolean(principalNameRaw || principalNipRaw);
 
   // Left legend/notes box (placed above signatures if principal signature is active so nothing overlaps)
+  const isLandscapePage = pageWidth > doc.internal.pageSize.getHeight();
+  const digBoxW = isLandscapePage ? 90 : 86;
+  const digBoxH = 24.5;
   if (legendLines.length > 0) {
     const boxW = hasPrincipal
       ? pageWidth - marginX * 2
-      : Math.min(108, pageWidth - marginX * 2 - 72);
+      : Math.min(isLandscapePage ? 140 : 94, pageWidth - marginX * 2 - digBoxW - 6);
     const boxH = hasPrincipal
       ? Math.max(14, 7 + legendLines.length * 3.8)
-      : Math.max(22, 8 + legendLines.length * 4.2);
+      : Math.max(26, 9 + legendLines.length * 4.2);
     doc.setFillColor(248, 250, 252);
     doc.setDrawColor(226, 232, 240);
     doc.setLineWidth(0.3);
@@ -485,52 +492,63 @@ function drawFooterAndSignature(params: {
   });
 
   if (hasPrincipal) {
-    const pSigX = marginX + 8;
+    const pSigX = marginX + 4;
+    const pCardBottomY = sigY + 9.8 + digBoxH;
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8.5);
+    doc.setFontSize(8.2);
     doc.setTextColor(51, 65, 85);
-    doc.text('Mengetahui,', pSigX, sigY + 3);
-    doc.text('Kepala Sekolah,', pSigX, sigY + 7.5);
+    doc.text('Mengetahui,', pSigX, sigY + 3.2);
+    doc.text('Kepala Sekolah,', pSigX, sigY + 7.2);
 
     const pDisplayName = principalNameRaw || '( ........................................ )';
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(9);
+    doc.setFontSize(8.8);
     doc.setTextColor(15, 23, 42);
-    doc.text(pDisplayName, pSigX, sigY + 24.5);
+    doc.text(pDisplayName, pSigX, pCardBottomY - 5.2);
 
     const pNameW = Math.min(72, Math.max(40, doc.getTextWidth(pDisplayName) + 2));
     doc.setDrawColor(15, 23, 42);
     doc.setLineWidth(0.25);
-    doc.line(pSigX, sigY + 25.5, pSigX + pNameW, sigY + 25.5);
+    doc.line(pSigX, pCardBottomY - 4.1, pSigX + pNameW, pCardBottomY - 4.1);
 
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8);
+    doc.setFontSize(7.8);
     doc.setTextColor(71, 85, 105);
-    doc.text(`NIP. ${principalNipRaw || '..................................'}`, pSigX, sigY + 29.5);
+    doc.text(`NIP. ${principalNipRaw || '..................................'}`, pSigX, pCardBottomY - 0.6);
   }
 
-  // Right-aligned signature block: Guru PJOK
-  const sigX = pageWidth - marginX - 64;
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.5);
-  doc.setTextColor(51, 65, 85);
-  doc.text(`Ciamis, ${dateStr}`, sigX, sigY + 3);
-  doc.text('Guru Mata Pelajaran PJOK,', sigX, sigY + 7.5);
-
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(9);
-  doc.setTextColor(15, 23, 42);
-  doc.text(teacherName, sigX, sigY + 24.5);
-
-  const nameW = Math.min(62, doc.getTextWidth(teacherName) + 2);
-  doc.setDrawColor(15, 23, 42);
-  doc.setLineWidth(0.25);
-  doc.line(sigX, sigY + 25.5, sigX + nameW, sigY + 25.5);
+  // Right-aligned digital signature block: Guru PJOK
+  const digBoxX = pageWidth - marginX - digBoxW;
+  const digBoxY = sigY + 9.8;
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8);
+  doc.setFontSize(7.4);
   doc.setTextColor(71, 85, 105);
-  doc.text(`NIP. ${teacherNip}`, sigX, sigY + 29.5);
+  doc.text(`Ciamis, ${dateStr}`, digBoxX + digBoxW, sigY + 3.2, { align: 'right' });
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.8);
+  doc.setTextColor(30, 41, 59);
+  doc.text('Guru Mata Pelajaran PJOK', digBoxX + digBoxW, sigY + 7.2, { align: 'right' });
+
+  const teacherQrDataUrl = await generateTeacherDigitalSignatureQrDataUrl({
+    documentTitle: reportTitle,
+    schoolName: settings.schoolName || 'SMP Negeri 2 Ciamis',
+    teacherName,
+    teacherNip,
+    extraLines: [continuationMeta],
+  });
+
+  drawTeacherDigitalSignatureCard({
+    doc,
+    x: digBoxX,
+    y: digBoxY,
+    width: digBoxW,
+    height: digBoxH,
+    teacherName,
+    teacherNip,
+    schoolName: settings.schoolName || 'SMP Negeri 2 Ciamis',
+    qrDataUrl: teacherQrDataUrl,
+  });
 
   // Page numbers & footer on every page
   const totalPages = doc.getNumberOfPages();
@@ -652,13 +670,13 @@ export async function exportStudentRecapToPdf(params: {
     .filter((v): v is number => v !== null);
 
   const avgP = pVals.length
-    ? (pVals.reduce((s, v) => s + v, 0) / pVals.length).toFixed(1)
+    ? String(Math.round(pVals.reduce((s, v) => s + v, 0) / pVals.length))
     : '-';
   const avgK = kVals.length
-    ? (kVals.reduce((s, v) => s + v, 0) / kVals.length).toFixed(1)
+    ? String(Math.round(kVals.reduce((s, v) => s + v, 0) / kVals.length))
     : '-';
   const avgF = fVals.length
-    ? (fVals.reduce((s, v) => s + v, 0) / fVals.length).toFixed(1)
+    ? String(Math.round(fVals.reduce((s, v) => s + v, 0) / fVals.length))
     : '-';
 
   const tuntasCount = rows.filter((r) => r.status === 'TUNTAS').length;
@@ -792,7 +810,7 @@ export async function exportStudentRecapToPdf(params: {
         .filter((v): v is number => typeof v === 'number');
       footRow.push(
         mVals.length
-          ? (mVals.reduce((s, v) => s + v, 0) / mVals.length).toFixed(1)
+          ? String(Math.round(mVals.reduce((s, v) => s + v, 0) / mVals.length))
           : '-'
       );
     });
@@ -955,7 +973,7 @@ export async function exportStudentRecapToPdf(params: {
     },
   });
 
-  drawFooterAndSignature({
+  await drawFooterAndSignature({
     doc,
     settings,
     reportTitle,
@@ -1241,7 +1259,7 @@ export async function exportLmsResultsToPdf(params: {
     },
   });
 
-  drawFooterAndSignature({
+  await drawFooterAndSignature({
     doc,
     settings,
     reportTitle,
@@ -1258,7 +1276,7 @@ export async function exportLmsResultsToPdf(params: {
   doc.save(`Rekap_Poin_LMS_A4_${safeClass}_${today}.pdf`);
 }
 
-export function generateMonthlyPdfReport(params: {
+export async function generateMonthlyPdfReport(params: {
   settings: SchoolSettings;
   students: AdminStudentSummary[];
   grades: GradeRecord[];
@@ -1337,7 +1355,7 @@ export function generateMonthlyPdfReport(params: {
   const highest = scores.length ? Math.max(...scores) : 0;
   const lowest = scores.length ? Math.min(...scores) : 0;
   const avgAll = scores.length
-    ? (scores.reduce((a, b) => a + b, 0) / scores.length).toFixed(1)
+    ? String(Math.round(scores.reduce((a, b) => a + b, 0) / scores.length))
     : '0';
 
   doc.setFillColor(241, 245, 249);
@@ -1450,32 +1468,76 @@ export function generateMonthlyPdfReport(params: {
     (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable
       ?.finalY ?? 150;
   let drawSigY = finalY + 12;
-  if (drawSigY > 170) {
+  if (drawSigY > 158) {
     doc.addPage();
     drawSigY = 24;
   }
 
   const mPrincipalName = sanitizePdfText((settings.principalName || '').trim());
   const mPrincipalNip = sanitizePdfText((settings.principalNip || '').trim());
+  const mDigW = 90;
+  const mDigH = 24.5;
+  const mDigX = doc.internal.pageSize.getWidth() - 14 - mDigW;
+  const mDigY = drawSigY + 8.5;
+  const mBottomY = mDigY + mDigH;
+
   if (mPrincipalName || mPrincipalNip) {
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(9.5);
-    doc.text('Mengetahui,', 24, drawSigY);
-    doc.text('Kepala Sekolah,', 24, drawSigY + 5);
+    doc.setFontSize(8.8);
+    doc.setTextColor(51, 65, 85);
+    doc.text('Mengetahui,', 18, drawSigY + 1.5);
+    doc.text('Kepala Sekolah,', 18, drawSigY + 5.8);
     doc.setFont('helvetica', 'bold');
-    doc.text(mPrincipalName || '( ........................................ )', 24, drawSigY + 23);
+    doc.setFontSize(9.2);
+    doc.setTextColor(15, 23, 42);
+    const pText = mPrincipalName || '( ........................................ )';
+    doc.text(pText, 18, mBottomY - 5.2);
+    const pW = Math.min(72, Math.max(40, doc.getTextWidth(pText) + 2));
+    doc.setDrawColor(15, 23, 42);
+    doc.setLineWidth(0.25);
+    doc.line(18, mBottomY - 4.1, 18 + pW, mBottomY - 4.1);
     doc.setFont('helvetica', 'normal');
-    doc.text(`NIP. ${mPrincipalNip || '..................................'}`, 24, drawSigY + 28);
+    doc.setFontSize(8.2);
+    doc.setTextColor(71, 85, 105);
+    doc.text(`NIP. ${mPrincipalNip || '..................................'}`, 18, mBottomY - 0.6);
   }
 
+  const mTeacherName = sanitizePdfText(settings.teacherName || 'Guru PJOK');
+  const mTeacherNip = sanitizePdfText(settings.teacherNip || '-');
+
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9.5);
-  doc.text(`Ciamis, ${new Date().toLocaleDateString('id-ID', { dateStyle: 'long' })}`, 205, drawSigY);
-  doc.text('Guru Mata Pelajaran PJOK,', 205, drawSigY + 5);
+  doc.setFontSize(8.2);
+  doc.setTextColor(71, 85, 105);
+  doc.text(
+    `Ciamis, ${new Date().toLocaleDateString('id-ID', { dateStyle: 'long' })}`,
+    mDigX + mDigW,
+    drawSigY + 1.5,
+    { align: 'right' }
+  );
   doc.setFont('helvetica', 'bold');
-  doc.text(settings.teacherName, 205, drawSigY + 23);
-  doc.setFont('helvetica', 'normal');
-  doc.text(`NIP. ${settings.teacherNip}`, 205, drawSigY + 28);
+  doc.setFontSize(8.6);
+  doc.setTextColor(30, 41, 59);
+  doc.text('Guru Mata Pelajaran PJOK', mDigX + mDigW, drawSigY + 5.8, { align: 'right' });
+
+  const mQrDataUrl = await generateTeacherDigitalSignatureQrDataUrl({
+    documentTitle: 'Laporan Bulanan PJOK',
+    schoolName: settings.schoolName || 'SMP Negeri 2 Ciamis',
+    teacherName: mTeacherName,
+    teacherNip: mTeacherNip,
+    extraLines: [`Bulan: ${monthLabel}`, `Kelas: ${classFilter}`],
+  });
+
+  drawTeacherDigitalSignatureCard({
+    doc,
+    x: mDigX,
+    y: mDigY,
+    width: mDigW,
+    height: mDigH,
+    teacherName: mTeacherName,
+    teacherNip: mTeacherNip,
+    schoolName: settings.schoolName || 'SMP Negeri 2 Ciamis',
+    qrDataUrl: mQrDataUrl,
+  });
 
   const safeClass = classFilter.replace(/\s+/g, '_');
   doc.save(`Laporan_Bulanan_PJOK_SMPN2Ciamis_${monthLabel}_${safeClass}.pdf`);
@@ -1508,7 +1570,7 @@ export async function exportPjokAgendaToPdf(params: {
   const uniqueClasses = new Set(sortedEntries.map((e) => e.className));
   const totalPresent = sortedEntries.reduce((sum, e) => sum + e.presentCount, 0);
   const avgPresent = sortedEntries.length
-    ? (totalPresent / sortedEntries.length).toFixed(1)
+    ? String(Math.round(totalPresent / sortedEntries.length))
     : '0';
 
   const entriesWithTotals = sortedEntries.filter(
@@ -1676,7 +1738,7 @@ export async function exportPjokAgendaToPdf(params: {
     },
   });
 
-  drawFooterAndSignature({
+  await drawFooterAndSignature({
     doc,
     settings,
     reportTitle: 'AGENDA PEMBELAJARAN PJOK',
@@ -1809,7 +1871,7 @@ export async function exportTeachingResourcesToPdf(params: {
     },
   });
 
-  drawFooterAndSignature({
+  await drawFooterAndSignature({
     doc,
     settings,
     reportTitle: 'DAFTAR BUKU & SUMBER BELAJAR PJOK',
@@ -2022,7 +2084,7 @@ export async function exportAiTeachingReferenceToPdf(params: {
     finalY: Math.min(cursorY, pageHeight - 52),
   };
 
-  drawFooterAndSignature({
+  await drawFooterAndSignature({
     doc,
     settings,
     reportTitle,

@@ -159,6 +159,12 @@
         "pengetahuanScore": { "type": "number" },
         "teacherNote": { "type": "string", "maxLength": 500 },
         "remedialDetail": { "type": "string", "maxLength": 500 },
+        "behaviorGrade": {
+          "type": "string",
+          "enum": ["A", "B", "C", "D"],
+          "maxLength": 2
+        },
+        "behaviorNote": { "type": "string", "maxLength": 400 },
         "updatedAt": { "type": "string", "maxLength": 64 },
         "ownerUid": {
           "type": "string",
