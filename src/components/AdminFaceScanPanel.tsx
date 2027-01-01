@@ -1,4 +1,5 @@
 import {
+  AlertCircle,
   Camera,
   CheckCircle2,
   Loader2,
@@ -29,6 +30,10 @@ import {
   loadFaceModels,
   mapBoxToCoverCanvas,
 } from '../utils/faceRecognition.ts';
+import {
+  announceAttendanceAlreadyAttended,
+  unlockAttendanceAudio,
+} from '../utils/attendanceVoice.ts';
 import { FaceEnrollModal } from './StudentFaceEnrollCard.tsx';
 
 const CONFIRM_STREAK_REQUIRED = 2;
@@ -104,6 +109,31 @@ export function AdminFaceScanPanel({
     tone: 'success' | 'info' | 'error';
     text: string;
   } | null>(null);
+  const [cameraToast, setCameraToast] = useState<{
+    id: number;
+    tone: 'success' | 'warning' | 'error';
+    title: string;
+    subtitle: string;
+  } | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const showCameraToast = useCallback(
+    (
+      tone: 'success' | 'warning' | 'error',
+      title: string,
+      subtitle: string
+    ) => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      setCameraToast({ id: Date.now(), tone, title, subtitle });
+      toastTimerRef.current = window.setTimeout(() => {
+        setCameraToast(null);
+        toastTimerRef.current = null;
+      }, 3600);
+    },
+    []
+  );
 
   const [showRoster, setShowRoster] = useState<boolean>(false);
   const [enrollTarget, setEnrollTarget] = useState<StudentRecord | null>(null);
@@ -195,6 +225,16 @@ export function AdminFaceScanPanel({
     return set;
   }, [attendanceDate, existingAttendance]);
 
+  const attendedRecordByStudent = useMemo(() => {
+    const map = new Map<string, AttendanceRecord>();
+    existingAttendance.forEach((att) => {
+      if (att.date === attendanceDate) {
+        map.set(att.studentId, att);
+      }
+    });
+    return map;
+  }, [attendanceDate, existingAttendance]);
+
   const activeCandidates = useMemo(() => {
     const list: StudentFaceProfileRecord[] = [];
     const seen = new Set<string>();
@@ -212,6 +252,10 @@ export function AdminFaceScanPanel({
   const studentByIdRef = useRef<Map<string, StudentRecord>>(studentById);
   const studentByReportIdRef = useRef<Map<string, StudentRecord>>(studentByReportId);
   const attendedTodayRef = useRef<Set<string>>(attendedTodaySet);
+  const attendedRecordRef = useRef<Map<string, AttendanceRecord>>(
+    attendedRecordByStudent
+  );
+  const voiceNotifEnabledRef = useRef<boolean>(voiceNotifEnabled);
   const onMatchStudentRef = useRef(onMatchStudent);
 
   useEffect(() => {
@@ -226,6 +270,12 @@ export function AdminFaceScanPanel({
   useEffect(() => {
     attendedTodayRef.current = attendedTodaySet;
   }, [attendedTodaySet]);
+  useEffect(() => {
+    attendedRecordRef.current = attendedRecordByStudent;
+  }, [attendedRecordByStudent]);
+  useEffect(() => {
+    voiceNotifEnabledRef.current = voiceNotifEnabled;
+  }, [voiceNotifEnabled]);
   useEffect(() => {
     onMatchStudentRef.current = onMatchStudent;
   }, [onMatchStudent]);
@@ -282,8 +332,10 @@ export function AdminFaceScanPanel({
       mode: 'user' | 'environment' = facingMode,
       explicitDeviceId = ''
     ) => {
+      unlockAttendanceAudio();
       setErrorMessage('');
       setLastMatchBanner(null);
+      setCameraToast(null);
       streakMapRef.current.clear();
 
       if (!navigator.mediaDevices?.getUserMedia) {
@@ -387,6 +439,10 @@ export function AdminFaceScanPanel({
   // Stop camera cleanly on unmount
   useEffect(() => {
     return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
       stopCamera();
     };
   }, [stopCamera]);
@@ -516,12 +572,25 @@ export function AdminFaceScanPanel({
                 if (now - lastTriggeredAt >= STUDENT_COOLDOWN_MS) {
                   cooldownMapRef.current.set(stu.id, now);
                   if (alreadyAttended) {
+                    const existingRec = attendedRecordRef.current.get(stu.id);
+                    const detailText = existingRec
+                      ? `${existingRec.status} pukul ${existingRec.time} · Kelas ${stu.className}`
+                      : `Kelas ${stu.className} · ${attendanceDate}`;
+                    announceAttendanceAlreadyAttended(
+                      stu.name,
+                      voiceNotifEnabledRef.current
+                    );
+                    showCameraToast(
+                      'warning',
+                      `${stu.name} Sudah Absen`,
+                      detailText
+                    );
                     setLastMatchBanner({
                       name: stu.name,
                       className: stu.className,
                       similarityPct: match.similarityPct,
                       tone: 'info',
-                      text: 'Sudah tercatat absen pada tanggal ini',
+                      text: `${stu.name} Sudah Absen`,
                     });
                   } else {
                     setLastMatchBanner({
@@ -535,6 +604,11 @@ export function AdminFaceScanPanel({
                       .then((res) => {
                         if (!active) return;
                         if (!res) {
+                          showCameraToast(
+                            'success',
+                            `${stu.name} Tercatat Hadir`,
+                            `Kelas ${stu.className} · ${match.similarityPct}% cocok`
+                          );
                           setLastMatchBanner({
                             name: stu.name,
                             className: stu.className,
@@ -543,23 +617,39 @@ export function AdminFaceScanPanel({
                             text: 'Tercatat di log kehadiran',
                           });
                         } else if (res.ok) {
+                          const recordedLabel = res.status ?? attendanceStatus;
+                          showCameraToast(
+                            'success',
+                            `${stu.name} Tercatat ${recordedLabel}`,
+                            `Kelas ${stu.className} · ${match.similarityPct}% cocok`
+                          );
                           setLastMatchBanner({
                             name: stu.name,
                             className: stu.className,
                             similarityPct: match.similarityPct,
                             tone: 'success',
-                            text: `Tercatat langsung di log (${res.status ?? attendanceStatus})`,
+                            text: `Tercatat langsung di log (${recordedLabel})`,
                           });
                         } else if (res.alreadyAttended) {
+                          showCameraToast(
+                            'warning',
+                            `${stu.name} Sudah Absen`,
+                            `Kelas ${stu.className} · ${attendanceDate}`
+                          );
                           setLastMatchBanner({
                             name: stu.name,
                             className: stu.className,
                             similarityPct: match.similarityPct,
                             tone: 'info',
-                            text: 'Sudah tercatat absen pada tanggal ini',
+                            text: `${stu.name} Sudah Absen`,
                           });
                         } else {
                           cooldownMapRef.current.delete(stu.id);
+                          showCameraToast(
+                            'error',
+                            `Gagal Mencatat ${stu.name}`,
+                            res.message || 'Coba ulangi pemindaian.'
+                          );
                           setLastMatchBanner({
                             name: stu.name,
                             className: stu.className,
@@ -601,7 +691,7 @@ export function AdminFaceScanPanel({
       busyScanRef.current = false;
       if (timerId !== null) window.clearTimeout(timerId);
     };
-  }, [activeStream, attendanceStatus, cameraActive, facingMode]);
+  }, [activeStream, attendanceDate, attendanceStatus, cameraActive, facingMode, showCameraToast]);
 
   const handleFlipCamera = () => {
     const next = facingMode === 'user' ? 'environment' : 'user';
@@ -800,6 +890,41 @@ export function AdminFaceScanPanel({
             ref={canvasRef}
             className="pointer-events-none absolute inset-0 h-full w-full"
           />
+
+          {cameraToast && (
+            <div
+              key={cameraToast.id}
+              role="status"
+              aria-live="assertive"
+              className={`pointer-events-none absolute inset-x-3 bottom-3 flex items-center gap-2.5 rounded-xl border px-3.5 py-2.5 shadow-lg backdrop-blur-sm ${
+                cameraToast.tone === 'warning'
+                  ? 'border-sky-300 bg-sky-900/90 text-white'
+                  : cameraToast.tone === 'error'
+                    ? 'border-red-300 bg-red-900/90 text-white'
+                    : 'border-emerald-300 bg-emerald-900/90 text-white'
+              }`}
+            >
+              {cameraToast.tone === 'success' ? (
+                <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-300" />
+              ) : (
+                <AlertCircle
+                  className={`h-5 w-5 shrink-0 ${
+                    cameraToast.tone === 'warning'
+                      ? 'text-sky-300'
+                      : 'text-red-300'
+                  }`}
+                />
+              )}
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-xs font-bold sm:text-sm">
+                  {cameraToast.title}
+                </p>
+                <p className="truncate text-[10px] opacity-90 sm:text-[11px]">
+                  {cameraToast.subtitle}
+                </p>
+              </div>
+            </div>
+          )}
         </div>
 
         {lastMatchBanner && (
