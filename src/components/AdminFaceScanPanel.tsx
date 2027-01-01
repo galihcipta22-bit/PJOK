@@ -1,7 +1,9 @@
 import {
   AlertCircle,
   Camera,
+  CameraOff,
   CheckCircle2,
+  Download,
   Loader2,
   ScanFace,
   SwitchCamera,
@@ -136,6 +138,9 @@ export function AdminFaceScanPanel({
   );
 
   const [showRoster, setShowRoster] = useState<boolean>(false);
+  const [faceFilter, setFaceFilter] = useState<'ALL' | 'ENROLLED' | 'UNENROLLED'>(
+    'ALL'
+  );
   const [enrollTarget, setEnrollTarget] = useState<StudentRecord | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -247,6 +252,22 @@ export function AdminFaceScanPanel({
     });
     return list;
   }, [resolveProfileForStudent, scopedStudents]);
+
+  const enrolledStudents = useMemo(
+    () => scopedStudents.filter((stu) => Boolean(resolveProfileForStudent(stu))),
+    [resolveProfileForStudent, scopedStudents]
+  );
+
+  const unenrolledStudents = useMemo(
+    () => scopedStudents.filter((stu) => !resolveProfileForStudent(stu)),
+    [resolveProfileForStudent, scopedStudents]
+  );
+
+  const filteredRosterStudents = useMemo(() => {
+    if (faceFilter === 'ENROLLED') return enrolledStudents;
+    if (faceFilter === 'UNENROLLED') return unenrolledStudents;
+    return scopedStudents;
+  }, [enrolledStudents, faceFilter, scopedStudents, unenrolledStudents]);
 
   const candidatesRef = useRef<StudentFaceProfileRecord[]>(activeCandidates);
   const studentByIdRef = useRef<Map<string, StudentRecord>>(studentById);
@@ -739,6 +760,294 @@ export function AdminFaceScanPanel({
     }
   };
 
+  const [exportingJpg, setExportingJpg] = useState<boolean>(false);
+
+  const handleDownloadRosterJpg = () => {
+    if (filteredRosterStudents.length === 0 || exportingJpg) return;
+    setExportingJpg(true);
+    setErrorMessage('');
+
+    try {
+      const width = 1080;
+      const padX = 48;
+      const headerHeight = 196;
+      const tableHeaderHeight = 46;
+      const rowHeight = 42;
+      const footerHeight = 64;
+      const totalRows = filteredRosterStudents.length;
+      const height =
+        headerHeight + tableHeaderHeight + totalRows * rowHeight + footerHeight;
+
+      const dpr = height > 6000 ? 1 : 2;
+      const canvas = document.createElement('canvas');
+      canvas.width = width * dpr;
+      canvas.height = height * dpr;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        throw new Error('Browser tidak mendukung pembuatan gambar canvas.');
+      }
+
+      ctx.scale(dpr, dpr);
+
+      // Background
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, width, height);
+
+      // Top emerald accent bar
+      ctx.fillStyle = '#059669';
+      ctx.fillRect(0, 0, width, 10);
+
+      // Header title & metadata
+      const classLabel =
+        scanClassFilter === 'ALL' ? 'Semua Kelas' : `Kelas ${scanClassFilter}`;
+      const filterLabel =
+        faceFilter === 'ENROLLED'
+          ? 'Sudah Terdaftar'
+          : faceFilter === 'UNENROLLED'
+            ? 'Belum Terdaftar'
+            : 'Semua Status';
+      const printedAt = new Date().toLocaleString('id-ID', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+
+      ctx.fillStyle = '#0f172a';
+      ctx.font = 'bold 26px system-ui, -apple-system, sans-serif';
+      ctx.textBaseline = 'top';
+      ctx.fillText('Daftar Status Wajah Siswa — Face Scan', padX, 34);
+
+      ctx.fillStyle = '#475569';
+      ctx.font = '500 14px system-ui, -apple-system, sans-serif';
+      ctx.fillText(
+        `${classLabel}  ·  Filter: ${filterLabel}  ·  Dicetak: ${printedAt}`,
+        padX,
+        72
+      );
+
+      // Summary cards
+      const summaryY = 108;
+      const cardGap = 14;
+      const cardW = (width - padX * 2 - cardGap * 3) / 4;
+      const cardH = 62;
+      const summaryItems = [
+        {
+          label: 'Total Siswa',
+          value: String(scopedStudents.length),
+          bg: '#f8fafc',
+          border: '#e2e8f0',
+          color: '#0f172a',
+        },
+        {
+          label: 'Sudah Terdaftar',
+          value: String(enrolledStudents.length),
+          bg: '#ecfdf5',
+          border: '#a7f3d0',
+          color: '#065f46',
+        },
+        {
+          label: 'Belum Terdaftar',
+          value: String(unenrolledStudents.length),
+          bg: '#fffbeb',
+          border: '#fde68a',
+          color: '#92400e',
+        },
+        {
+          label: 'Ditampilkan',
+          value: String(filteredRosterStudents.length),
+          bg: '#f1f5f9',
+          border: '#cbd5e1',
+          color: '#1e293b',
+        },
+      ];
+
+      summaryItems.forEach((item, idx) => {
+        const x = padX + idx * (cardW + cardGap);
+        ctx.fillStyle = item.bg;
+        ctx.strokeStyle = item.border;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.roundRect(x, summaryY, cardW, cardH, 10);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = '#64748b';
+        ctx.font = '600 11px system-ui, -apple-system, sans-serif';
+        ctx.fillText(item.label.toUpperCase(), x + 14, summaryY + 12);
+
+        ctx.fillStyle = item.color;
+        ctx.font = 'bold 22px system-ui, -apple-system, sans-serif';
+        ctx.fillText(item.value, x + 14, summaryY + 30);
+      });
+
+      // Column layout
+      const tableX = padX;
+      const tableW = width - padX * 2;
+      const cols = {
+        no: tableX + 14,
+        name: tableX + 60,
+        cls: tableX + 410,
+        nis: tableX + 510,
+        status: tableX + 668,
+        time: tableX + 802,
+      };
+
+      const headerY = headerHeight;
+      ctx.fillStyle = '#0f172a';
+      ctx.beginPath();
+      ctx.roundRect(tableX, headerY, tableW, tableHeaderHeight, [10, 10, 0, 0]);
+      ctx.fill();
+
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = 'bold 13px system-ui, -apple-system, sans-serif';
+      ctx.textBaseline = 'middle';
+      const headMidY = headerY + tableHeaderHeight / 2;
+      ctx.fillText('No', cols.no, headMidY);
+      ctx.fillText('Nama Siswa', cols.name, headMidY);
+      ctx.fillText('Kelas', cols.cls, headMidY);
+      ctx.fillText('NISN', cols.nis, headMidY);
+      ctx.fillText('Status Wajah', cols.status, headMidY);
+      ctx.fillText('Waktu Rekam', cols.time, headMidY);
+
+      const truncateText = (text: string, maxWidth: number): string => {
+        if (ctx.measureText(text).width <= maxWidth) return text;
+        let out = text;
+        while (out.length > 3 && ctx.measureText(`${out}…`).width > maxWidth) {
+          out = out.slice(0, -1);
+        }
+        return `${out}…`;
+      };
+
+      filteredRosterStudents.forEach((stu, idx) => {
+        const rowY = headerHeight + tableHeaderHeight + idx * rowHeight;
+        const midY = rowY + rowHeight / 2;
+        const profile = resolveProfileForStudent(stu);
+
+        ctx.fillStyle = idx % 2 === 0 ? '#ffffff' : '#f8fafc';
+        ctx.fillRect(tableX, rowY, tableW, rowHeight);
+
+        ctx.strokeStyle = '#e2e8f0';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(tableX, rowY + rowHeight);
+        ctx.lineTo(tableX + tableW, rowY + rowHeight);
+        ctx.stroke();
+
+        ctx.fillStyle = '#64748b';
+        ctx.font = '500 13px system-ui, -apple-system, sans-serif';
+        ctx.fillText(String(idx + 1), cols.no, midY);
+
+        ctx.fillStyle = '#0f172a';
+        ctx.font = '600 13px system-ui, -apple-system, sans-serif';
+        ctx.fillText(truncateText(stu.name, 336), cols.name, midY);
+
+        ctx.fillStyle = '#334155';
+        ctx.font = '500 13px system-ui, -apple-system, sans-serif';
+        ctx.fillText(truncateText(stu.className, 90), cols.cls, midY);
+
+        ctx.fillStyle = '#475569';
+        ctx.font = '500 12px monospace';
+        ctx.fillText(truncateText(stu.nis || '-', 148), cols.nis, midY);
+
+        // Status badge
+        const badgeText = profile ? 'Terdaftar' : 'Belum';
+        const badgeW = profile ? 96 : 74;
+        const badgeH = 24;
+        ctx.fillStyle = profile ? '#d1fae5' : '#fef3c7';
+        ctx.strokeStyle = profile ? '#6ee7b7' : '#fcd34d';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.roundRect(cols.status, midY - badgeH / 2, badgeW, badgeH, 6);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = profile ? '#065f46' : '#92400e';
+        ctx.font = 'bold 11px system-ui, -apple-system, sans-serif';
+        ctx.fillText(badgeText, cols.status + 12, midY + 0.5);
+
+        ctx.fillStyle = profile ? '#475569' : '#94a3b8';
+        ctx.font = '500 12px system-ui, -apple-system, sans-serif';
+        const timeText = profile
+          ? `${formatFaceEnrolledAt(profile.enrolledAt)} (${
+              profile.enrolledBy === 'admin' ? 'Guru' : 'Siswa'
+            })`
+          : '-';
+        ctx.fillText(truncateText(timeText, width - padX - cols.time - 8), cols.time, midY);
+      });
+
+      // Outer border around table
+      ctx.strokeStyle = '#cbd5e1';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(
+        tableX,
+        headerHeight + tableHeaderHeight,
+        tableW,
+        totalRows * rowHeight
+      );
+
+      // Footer
+      ctx.fillStyle = '#64748b';
+      ctx.font = '500 12px system-ui, -apple-system, sans-serif';
+      ctx.fillText(
+        `Diekspor otomatis dari Panel Face Scan · Total ${totalRows} siswa ditampilkan`,
+        padX,
+        height - footerHeight / 2
+      );
+
+      const safeClass = scanClassFilter
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '');
+      const filterSlug =
+        faceFilter === 'ENROLLED'
+          ? 'terdaftar'
+          : faceFilter === 'UNENROLLED'
+            ? 'belum'
+            : 'semua';
+      const dateSlug = new Date().toISOString().slice(0, 10);
+      const fileName = `daftar-wajah-${safeClass || 'semua'}-${filterSlug}-${dateSlug}.jpg`;
+
+      const triggerDownload = (href: string, revoke?: boolean) => {
+        const a = document.createElement('a');
+        a.href = href;
+        a.download = fileName;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        if (revoke) {
+          window.setTimeout(() => URL.revokeObjectURL(href), 2000);
+        }
+      };
+
+      if (typeof canvas.toBlob === 'function') {
+        canvas.toBlob(
+          (blob) => {
+            if (blob) {
+              triggerDownload(URL.createObjectURL(blob), true);
+            } else {
+              triggerDownload(canvas.toDataURL('image/jpeg', 0.92));
+            }
+            setExportingJpg(false);
+          },
+          'image/jpeg',
+          0.92
+        );
+      } else {
+        triggerDownload(canvas.toDataURL('image/jpeg', 0.92));
+        setExportingJpg(false);
+      }
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error
+          ? `Gagal mengunduh daftar wajah JPG: ${err.message}`
+          : 'Gagal mengunduh daftar wajah JPG.'
+      );
+      setExportingJpg(false);
+    }
+  };
+
   return (
     <div className="rounded-2xl border border-slate-200 bg-white p-6">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -789,47 +1098,89 @@ export function AdminFaceScanPanel({
           ))}
         </select>
 
-        <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 font-mono text-[11px] font-bold text-emerald-800 tabular-nums">
+        <button
+          type="button"
+          onClick={() => {
+            setFaceFilter('ENROLLED');
+            setShowRoster(true);
+          }}
+          className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-mono text-[11px] font-bold tabular-nums transition-colors ${
+            showRoster && faceFilter === 'ENROLLED'
+              ? 'border-emerald-600 bg-emerald-600 text-white'
+              : 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+          }`}
+          title="Lihat daftar siswa yang wajahnya sudah terdaftar"
+        >
           <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-          <span>
-            {activeCandidates.length} / {scopedStudents.length} wajah terdaftar
-          </span>
-        </span>
+          <span>{enrolledStudents.length} terdaftar</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setFaceFilter('UNENROLLED');
+            setShowRoster(true);
+          }}
+          className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-mono text-[11px] font-bold tabular-nums transition-colors ${
+            showRoster && faceFilter === 'UNENROLLED'
+              ? 'border-amber-600 bg-amber-600 text-white'
+              : 'border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100'
+          }`}
+          title="Lihat daftar siswa yang wajahnya belum terdaftar"
+        >
+          <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+          <span>{unenrolledStudents.length} belum</span>
+        </button>
       </div>
 
       {/* Controls */}
-      <div className="mt-3 flex flex-wrap gap-2">
+      <div className="mt-3 flex flex-wrap items-center gap-2">
         {!cameraActive ? (
           <button
             type="button"
             disabled={loadingModel}
             onClick={() => void startCamera(facingMode, selectedDeviceId)}
-            className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60 whitespace-nowrap shrink-0"
+            title={loadingModel ? 'Memuat Model...' : 'Mulai Face Scan'}
+            aria-label={loadingModel ? 'Memuat Model' : 'Mulai Face Scan'}
+            className="inline-flex h-10 w-10 items-center justify-center gap-2 rounded-lg bg-emerald-600 p-0 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60 whitespace-nowrap shrink-0 sm:h-auto sm:w-auto sm:px-4 sm:py-2"
           >
             {loadingModel ? (
               <Loader2 className="h-4 w-4 animate-spin" />
             ) : (
               <Camera className="h-4 w-4" />
             )}
-            <span>{loadingModel ? 'Memuat Model...' : 'Mulai Face Scan'}</span>
+            <span className="hidden sm:inline">
+              {loadingModel ? 'Memuat Model...' : 'Mulai Face Scan'}
+            </span>
           </button>
         ) : (
           <button
             type="button"
             onClick={stopCamera}
-            className="inline-flex items-center gap-2 rounded-lg bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700 whitespace-nowrap shrink-0"
+            title="Matikan Kamera"
+            aria-label="Matikan Kamera"
+            className="inline-flex h-10 w-10 items-center justify-center gap-2 rounded-lg bg-red-600 p-0 text-xs font-semibold text-white hover:bg-red-700 whitespace-nowrap shrink-0 sm:h-auto sm:w-auto sm:px-4 sm:py-2"
           >
-            <span>Matikan Kamera</span>
+            <CameraOff className="h-4 w-4" />
+            <span className="hidden sm:inline">Matikan Kamera</span>
           </button>
         )}
 
         <button
           type="button"
           onClick={handleFlipCamera}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 whitespace-nowrap shrink-0"
+          title={
+            facingMode === 'user'
+              ? 'Kamera Depan (Ketuk untuk ganti)'
+              : 'Kamera Belakang (Ketuk untuk ganti)'
+          }
+          aria-label={
+            facingMode === 'user' ? 'Kamera Depan' : 'Kamera Belakang'
+          }
+          className="inline-flex h-10 w-10 items-center justify-center gap-1.5 rounded-lg border border-slate-300 p-0 text-xs font-semibold text-slate-700 hover:bg-slate-100 whitespace-nowrap shrink-0 sm:h-auto sm:w-auto sm:px-3 sm:py-2"
         >
-          <SwitchCamera className="h-3.5 w-3.5" />
-          <span>
+          <SwitchCamera className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+          <span className="hidden sm:inline">
             {facingMode === 'user' ? 'Kamera Depan' : 'Kamera Belakang'}
           </span>
         </button>
@@ -853,10 +1204,18 @@ export function AdminFaceScanPanel({
         <button
           type="button"
           onClick={() => setShowRoster((prev) => !prev)}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 whitespace-nowrap shrink-0"
+          title={showRoster ? 'Tutup Daftar Wajah' : 'Kelola Wajah Siswa'}
+          aria-label={showRoster ? 'Tutup Daftar Wajah' : 'Kelola Wajah Siswa'}
+          className={`inline-flex h-10 w-10 items-center justify-center gap-1.5 rounded-lg border p-0 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors sm:h-auto sm:w-auto sm:px-3 sm:py-2 ${
+            showRoster
+              ? 'border-slate-900 bg-slate-900 text-white hover:bg-slate-800'
+              : 'border-slate-300 text-slate-700 hover:bg-slate-100'
+          }`}
         >
-          <Users className="h-3.5 w-3.5" />
-          <span>{showRoster ? 'Tutup Daftar Wajah' : 'Kelola Wajah Siswa'}</span>
+          <Users className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+          <span className="hidden sm:inline">
+            {showRoster ? 'Tutup Daftar Wajah' : 'Kelola Wajah Siswa'}
+          </span>
         </button>
       </div>
 
@@ -960,83 +1319,142 @@ export function AdminFaceScanPanel({
 
       {/* Expandable Student Face Enrollment Status & Admin Actions */}
       {showRoster && (
-        <div className="mt-4 max-h-72 overflow-y-auto rounded-xl border border-slate-200 bg-slate-50/60 divide-y divide-slate-200/80">
-          {scopedStudents.length === 0 ? (
-            <p className="p-4 text-center text-xs text-slate-500">
-              Tidak ada siswa pada kelas yang dipilih.
-            </p>
-          ) : (
-            scopedStudents.map((stu) => {
-              const profile = resolveProfileForStudent(stu);
-              const isConfirming = confirmDeleteId === stu.id;
-              return (
-                <div
-                  key={stu.id}
-                  className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-xs bg-white/80"
-                >
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate font-semibold text-slate-900">
-                      {stu.name}
-                    </p>
-                    <p className="text-[10px] text-slate-500">
-                      {stu.className} · NISN {stu.nis}
-                      {profile
-                        ? ` · ${formatFaceEnrolledAt(profile.enrolledAt)} (${
-                            profile.enrolledBy === 'admin' ? 'Guru' : 'Siswa'
-                          })`
-                        : ''}
-                    </p>
-                  </div>
+        <div className="mt-4 overflow-hidden rounded-xl border border-slate-200 bg-slate-50/60">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setFaceFilter('ALL')}
+                className={`rounded-md border px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap tabular-nums ${
+                  faceFilter === 'ALL'
+                    ? 'border-slate-900 bg-slate-900 text-white'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                Semua ({scopedStudents.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setFaceFilter('ENROLLED')}
+                className={`rounded-md border px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap tabular-nums ${
+                  faceFilter === 'ENROLLED'
+                    ? 'border-emerald-600 bg-emerald-600 text-white'
+                    : 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                }`}
+              >
+                Sudah Terdaftar ({enrolledStudents.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setFaceFilter('UNENROLLED')}
+                className={`rounded-md border px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap tabular-nums ${
+                  faceFilter === 'UNENROLLED'
+                    ? 'border-amber-600 bg-amber-600 text-white'
+                    : 'border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                }`}
+              >
+                Belum Terdaftar ({unenrolledStudents.length})
+              </button>
+            </div>
 
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    {profile ? (
-                      <span className="rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700">
-                        Terdaftar
-                      </span>
-                    ) : (
-                      <span className="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold text-amber-700">
-                        Belum
-                      </span>
-                    )}
+            <button
+              type="button"
+              disabled={filteredRosterStudents.length === 0 || exportingJpg}
+              onClick={handleDownloadRosterJpg}
+              title="Unduh daftar wajah yang tampil dalam format JPG"
+              className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50 whitespace-nowrap shrink-0"
+            >
+              {exportingJpg ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Download className="h-3.5 w-3.5" />
+              )}
+              <span>{exportingJpg ? 'Membuat...' : 'Unduh JPG'}</span>
+            </button>
+          </div>
 
-                    <button
-                      type="button"
-                      onClick={() => {
-                        stopCamera();
-                        setEnrollTarget(stu);
-                      }}
-                      className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[10px] font-semibold text-slate-700 hover:bg-slate-100"
-                    >
-                      <Camera className="h-3 w-3" />
-                      <span>{profile ? 'Ulang' : 'Rekam'}</span>
-                    </button>
+          <div className="max-h-72 overflow-y-auto divide-y divide-slate-200/80">
+            {filteredRosterStudents.length === 0 ? (
+              <p className="p-4 text-center text-xs text-slate-500">
+                {faceFilter === 'ENROLLED'
+                  ? 'Belum ada siswa yang wajahnya terdaftar pada kelas ini.'
+                  : faceFilter === 'UNENROLLED'
+                    ? 'Semua siswa pada kelas ini sudah mendaftarkan wajah.'
+                    : 'Tidak ada siswa pada kelas yang dipilih.'}
+              </p>
+            ) : (
+              filteredRosterStudents.map((stu) => {
+                const profile = resolveProfileForStudent(stu);
+                const isConfirming = confirmDeleteId === stu.id;
+                return (
+                  <div
+                    key={stu.id}
+                    className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-xs bg-white/80"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate font-semibold text-slate-900">
+                        {stu.name}
+                      </p>
+                      <p className="text-[10px] text-slate-500">
+                        {stu.className} · NISN {stu.nis}
+                        {profile
+                          ? ` · ${formatFaceEnrolledAt(profile.enrolledAt)} (${
+                              profile.enrolledBy === 'admin' ? 'Guru' : 'Siswa'
+                            })`
+                          : ''}
+                      </p>
+                    </div>
 
-                    {profile &&
-                      (isConfirming ? (
-                        <button
-                          type="button"
-                          disabled={deletingId === stu.id}
-                          onClick={() => void handleDeleteFace(stu)}
-                          className="rounded bg-red-600 px-2 py-1 text-[10px] font-bold text-white hover:bg-red-700 disabled:opacity-60"
-                        >
-                          {deletingId === stu.id ? '...' : 'Yakin Hapus'}
-                        </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {profile ? (
+                        <span className="rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700">
+                          Terdaftar
+                        </span>
                       ) : (
-                        <button
-                          type="button"
-                          title={`Hapus data wajah ${stu.name}`}
-                          aria-label={`Hapus data wajah ${stu.name}`}
-                          onClick={() => setConfirmDeleteId(stu.id)}
-                          className="rounded border border-red-200 bg-red-50 p-1 text-red-600 hover:bg-red-100"
-                        >
-                          <Trash2 className="h-3 w-3" />
-                        </button>
-                      ))}
+                        <span className="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold text-amber-700">
+                          Belum
+                        </span>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          stopCamera();
+                          setEnrollTarget(stu);
+                        }}
+                        className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[10px] font-semibold text-slate-700 hover:bg-slate-100"
+                      >
+                        <Camera className="h-3 w-3" />
+                        <span>{profile ? 'Ulang' : 'Rekam'}</span>
+                      </button>
+
+                      {profile &&
+                        (isConfirming ? (
+                          <button
+                            type="button"
+                            disabled={deletingId === stu.id}
+                            onClick={() => void handleDeleteFace(stu)}
+                            className="rounded bg-red-600 px-2 py-1 text-[10px] font-bold text-white hover:bg-red-700 disabled:opacity-60"
+                          >
+                            {deletingId === stu.id ? '...' : 'Yakin Hapus'}
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            title={`Hapus data wajah ${stu.name}`}
+                            aria-label={`Hapus data wajah ${stu.name}`}
+                            onClick={() => setConfirmDeleteId(stu.id)}
+                            className="rounded border border-red-200 bg-red-50 p-1 text-red-600 hover:bg-red-100"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        ))}
+                    </div>
                   </div>
-                </div>
-              );
-            })
-          )}
+                );
+              })
+            )}
+          </div>
         </div>
       )}
 

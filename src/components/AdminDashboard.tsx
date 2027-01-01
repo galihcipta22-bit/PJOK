@@ -13749,6 +13749,28 @@ export function AdminDashboard({
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
             {/* Scanner & USB RFID Panel */}
             <div className="space-y-6 lg:col-span-5">
+              {/* Face Scan Camera Attendance Panel */}
+              <AdminFaceScanPanel
+                students={students}
+                classes={activeClasses}
+                defaultClassFilter={
+                  classFilter && classFilter !== 'Semua Kelas'
+                    ? classFilter
+                    : 'ALL'
+                }
+                attendanceDate={attendanceDate}
+                attendanceStatus={attendanceStatus}
+                existingAttendance={attendance}
+                voiceNotifEnabled={voiceNotifEnabled}
+                onToggleVoice={() => {
+                  unlockAttendanceAudio();
+                  setVoiceNotifEnabled((prev) => !prev);
+                }}
+                onMatchStudent={async (stu) => {
+                  return await submitAttendanceScan(stu.nis, 'FACE_SCAN');
+                }}
+              />
+
               {/* USB RFID / NFC Reader Panel */}
               <div className="rounded-2xl border border-slate-200 bg-white p-6">
                 <div className="flex items-center justify-between">
@@ -14025,28 +14047,6 @@ export function AdminDashboard({
                   </div>
                 </div>
               </div>
-
-              {/* Face Scan Camera Attendance Panel */}
-              <AdminFaceScanPanel
-                students={students}
-                classes={activeClasses}
-                defaultClassFilter={
-                  classFilter && classFilter !== 'Semua Kelas'
-                    ? classFilter
-                    : 'ALL'
-                }
-                attendanceDate={attendanceDate}
-                attendanceStatus={attendanceStatus}
-                existingAttendance={attendance}
-                voiceNotifEnabled={voiceNotifEnabled}
-                onToggleVoice={() => {
-                  unlockAttendanceAudio();
-                  setVoiceNotifEnabled((prev) => !prev);
-                }}
-                onMatchStudent={async (stu) => {
-                  return await submitAttendanceScan(stu.nis, 'FACE_SCAN');
-                }}
-              />
             </div>
 
             {/* Live Attendance Log & Parent WhatsApp Dispatch Log */}
