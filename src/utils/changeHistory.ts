@@ -35,6 +35,7 @@ export const CHANGE_HISTORY_SCOPE_LABELS: Record<ChangeHistoryScope, string> = {
   lms: 'LMS & LK',
   exam: 'Bank Soal',
   futsal: 'Ekskul Futsal',
+  achievements: 'Prestasi',
   full: 'Impor / Sinkron',
   restore: 'Pemulihan Data',
 };

@@ -786,6 +786,32 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "entries", "createdAt", "updatedAt"]
+    },
+    "AchievementMedia": {
+      "title": "AchievementMedia",
+      "description": "Compressed proof image (certificate/medal/trophy or event photo) for student achievement submissions",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reportId": { "type": "string", "maxLength": 128 },
+        "kind": { "type": "string", "enum": ["cert", "photo"] },
+        "dataUrl": { "type": "string", "maxLength": 240000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "reportId", "kind", "dataUrl", "createdAt", "updatedAt"]
+    },
+    "AchievementShard": {
+      "title": "AchievementShard",
+      "description": "10-shard achievement submission metadata and admin confirmation status keyed by opaque reportId+semesterSlug",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 32, "pattern": "^shard_[0-9]$" },
+        "entries": { "type": "object", "description": "Map of opaque achievement entry ID -> AchievementRecord" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "entries", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -892,6 +918,14 @@
     "/face_profile_shards/{shardId}": {
       "schema": { "$ref": "#/entities/FaceProfileShard" },
       "description": "Sharded non-PII 128-D face recognition descriptors (no raw selfie images) keyed by opaque SHA-256 reportId hash"
+    },
+    "/achievement_media/{assetId}": {
+      "schema": { "$ref": "#/entities/AchievementMedia" },
+      "description": "Compressed proof images (certificate/medal/trophy and competition photo) for student achievement submissions"
+    },
+    "/achievement_shards/{shardId}": {
+      "schema": { "$ref": "#/entities/AchievementShard" },
+      "description": "Sharded student championship/achievement metadata, tier points, approval status, and applied bonus tracking"
     }
   }
 }

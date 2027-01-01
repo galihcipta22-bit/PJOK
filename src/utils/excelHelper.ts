@@ -545,8 +545,8 @@ export interface StudentExportRow {
   Kode_QR: string;
   Nama_Orang_Tua: string;
   No_WA_Orang_Tua: string;
-  Minat_Olahraga: string;
-  Aktivitas_Non_Akademik: string;
+  Nama_Wali_Kelas: string;
+  No_WA_Wali_Kelas: string;
 }
 
 export function exportStudentsToFile(
@@ -568,8 +568,8 @@ export function exportStudentsToFile(
     Kode_QR: s.qrCodeValue || `SMPN2PJOK:${s.nis}`,
     Nama_Orang_Tua: s.parentName,
     No_WA_Orang_Tua: s.parentWhatsapp,
-    Minat_Olahraga: s.primarySportInterest,
-    Aktivitas_Non_Akademik: s.nonAcademicActivity,
+    Nama_Wali_Kelas: s.primarySportInterest,
+    No_WA_Wali_Kelas: s.nonAcademicActivity,
   }));
 
   const worksheet = XLSX.utils.json_to_sheet(rows);
@@ -597,8 +597,8 @@ export function downloadStudentImportTemplate() {
       Kode_QR: 'SMPN2PJOK:262707001',
       Nama_Orang_Tua: 'Bpk. Hendra Nugroho',
       No_WA_Orang_Tua: '6281234567801',
-      Minat_Olahraga: 'Sepak Bola',
-      Aktivitas_Non_Akademik: 'OSIS Sekbid Olahraga',
+      Nama_Wali_Kelas: 'Ibu Siti Aminah, S.Pd.',
+      No_WA_Wali_Kelas: '6281234567901',
     },
     {
       NISN: '262707002',
@@ -609,8 +609,8 @@ export function downloadStudentImportTemplate() {
       Kode_QR: 'SMPN2PJOK:262707002',
       Nama_Orang_Tua: 'Ibu Ratna Dewi',
       No_WA_Orang_Tua: '6281234567802',
-      Minat_Olahraga: 'Bulutangkis',
-      Aktivitas_Non_Akademik: 'PMR & UKS',
+      Nama_Wali_Kelas: 'Bpk. Dedi Kurniawan, S.Pd.',
+      No_WA_Wali_Kelas: '6281234567902',
     },
   ];
   const worksheet = XLSX.utils.json_to_sheet(sampleRows);
@@ -670,13 +670,20 @@ export async function parseStudentSpreadsheetFile(file: File) {
             ''
         ).trim(),
         primarySportInterest: String(
-          row.Minat_Olahraga ?? row.Olahraga ?? row.primarySportInterest ?? 'Atletik'
+          row.Nama_Wali_Kelas ??
+            row.Wali_Kelas ??
+            row.Minat_Olahraga ??
+            row.Olahraga ??
+            row.primarySportInterest ??
+            ''
         ).trim(),
         nonAcademicActivity: String(
-          row.Aktivitas_Non_Akademik ??
+          row.No_WA_Wali_Kelas ??
+            row.WA_Wali_Kelas ??
+            row.Aktivitas_Non_Akademik ??
             row.Ekstrakurikuler ??
             row.nonAcademicActivity ??
-            'Pramuka Inti'
+            ''
         ).trim(),
       };
     })

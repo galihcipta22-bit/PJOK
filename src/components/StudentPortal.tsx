@@ -81,6 +81,7 @@ import { resolveCloudMediaUrl } from './CloudImage.tsx';
 import { ExamPracticeView } from './ExamPracticeView.tsx';
 import { FutAthleteCard } from './FutAthleteCard.tsx';
 import { FutsalRegistrationView } from './FutsalRegistrationView.tsx';
+import { StudentAchievementView } from './StudentAchievementView.tsx';
 import { StudentAttendanceLogView } from './StudentAttendanceLogView.tsx';
 import { StudentLmsWorkspace } from './StudentLmsWorkspace.tsx';
 import { StudentScheduleView } from './StudentScheduleView.tsx';
@@ -122,7 +123,7 @@ export function StudentPortal({
   );
 
   const [activePortalTab, setActivePortalTab] = useState<
-    'rapor' | 'schedule' | 'attendance' | 'lms' | 'exam' | 'futsal'
+    'rapor' | 'schedule' | 'attendance' | 'lms' | 'exam' | 'futsal' | 'achievements'
   >(() => (initialTab === 'exam' ? 'exam' : 'rapor'));
   const [selectedSemester, setSelectedSemester] = useState<string>(
     settings.activeSemester
@@ -688,6 +689,16 @@ export function StudentPortal({
     [payload.availableMaterials, payload.semesterMaterials, selectedSemester]
   );
 
+  const activeSemesterMaterials = useMemo(
+    () =>
+      resolveActiveMaterialsForSemester(
+        payload.availableMaterials ?? [],
+        payload.semesterMaterials,
+        settings.activeSemester
+      ),
+    [payload.availableMaterials, payload.semesterMaterials, settings.activeSemester]
+  );
+
   const semesterActiveCanonicalSet = useMemo(
     () =>
       new Set(
@@ -1029,7 +1040,7 @@ export function StudentPortal({
         {/* Detail Identitas & Ringkasan Akun Peserta + Poin LMS */}
         <div
           className={`mt-5 grid grid-cols-2 gap-4 border-t border-slate-100 pt-4 text-xs sm:grid-cols-3 ${
-            isLmsMenuVisible ? 'lg:grid-cols-6' : 'lg:grid-cols-5'
+            isLmsMenuVisible ? 'lg:grid-cols-7' : 'lg:grid-cols-6'
           }`}
         >
           <div>
@@ -1044,7 +1055,16 @@ export function StudentPortal({
               {student.parentName}
             </p>
             <p className="font-mono text-[11px] text-slate-500 tabular-nums">
-              {student.parentWhatsapp}
+              {student.parentWhatsapp || '-'}
+            </p>
+          </div>
+          <div>
+            <p className="text-[11px] text-slate-500">Wali Kelas</p>
+            <p className="mt-0.5 font-semibold text-slate-900 truncate">
+              {student.primarySportInterest || '-'}
+            </p>
+            <p className="font-mono text-[11px] text-slate-500 tabular-nums">
+              WA: {student.nonAcademicActivity || '-'}
             </p>
           </div>
           <div>
@@ -1122,28 +1142,30 @@ export function StudentPortal({
       {/* Menu Switcher: Rapor & Analitik vs Jadwal vs LMS Pembelajaran */}
       {(() => {
         const visibleTabCount =
-          2 +
+          3 +
           (isScheduleMenuVisible ? 1 : 0) +
           (isLmsMenuVisible ? 1 : 0) +
           (isExamMenuVisible ? 1 : 0) +
           (isFutsalMenuVisible ? 1 : 0);
         const mobileGridColsClass =
-          visibleTabCount >= 6
-            ? 'grid-cols-6'
-            : visibleTabCount === 5
-              ? 'grid-cols-5'
-              : visibleTabCount === 4
-                ? 'grid-cols-4'
-                : visibleTabCount === 3
-                  ? 'grid-cols-3'
-                  : visibleTabCount === 2
-                    ? 'grid-cols-2'
-                    : 'grid-cols-1';
+          visibleTabCount >= 7
+            ? 'grid-cols-7'
+            : visibleTabCount === 6
+              ? 'grid-cols-6'
+              : visibleTabCount === 5
+                ? 'grid-cols-5'
+                : visibleTabCount === 4
+                  ? 'grid-cols-4'
+                  : visibleTabCount === 3
+                    ? 'grid-cols-3'
+                    : visibleTabCount === 2
+                      ? 'grid-cols-2'
+                      : 'grid-cols-1';
         return (
           <div
             role="navigation"
             aria-label="Menu Utama Portal Siswa"
-            className={`fixed inset-x-0 bottom-0 z-40 grid ${mobileGridColsClass} items-end gap-1 border-t border-slate-200/90 bg-white/95 px-2 pt-1.5 pb-[calc(0.45rem+env(safe-area-inset-bottom))] shadow-[0_-6px_24px_-6px_rgba(15,23,42,0.12)] backdrop-blur-md md:static md:z-auto md:mt-6 md:flex md:flex-wrap md:items-center md:justify-between md:gap-3 md:rounded-2xl md:border md:border-slate-200 md:bg-white md:p-2 md:shadow-none md:backdrop-blur-none`}
+            className={`fixed inset-x-0 bottom-0 z-40 grid ${mobileGridColsClass} items-end gap-0.5 border-t border-slate-200/90 bg-white/95 px-1 pt-1.5 pb-[calc(0.45rem+env(safe-area-inset-bottom))] shadow-[0_-6px_24px_-6px_rgba(15,23,42,0.12)] backdrop-blur-md md:static md:z-auto md:mt-6 md:flex md:flex-wrap md:items-center md:justify-between md:gap-3 md:rounded-2xl md:border md:border-slate-200 md:bg-white md:p-2 md:shadow-none md:backdrop-blur-none`}
           >
             <div className="contents md:flex md:flex-wrap md:items-center md:gap-1.5">
               <button
@@ -1308,6 +1330,33 @@ export function StudentPortal({
                   <span className="hidden md:inline">Daftar Ekskul Futsal</span>
                 </button>
               )}
+
+              <button
+                type="button"
+                onClick={() => setActivePortalTab('achievements')}
+                title="Upload Prestasi & Kejuaraan"
+                aria-label="Upload Prestasi & Kejuaraan"
+                aria-current={
+                  activePortalTab === 'achievements' ? 'page' : undefined
+                }
+                className={`flex h-12 w-full flex-col items-center justify-center gap-1 rounded-xl transition-colors whitespace-nowrap shrink-0 md:inline-flex md:h-auto md:w-auto md:flex-row md:gap-2 md:px-4 md:py-2 md:text-xs md:font-semibold ${
+                  activePortalTab === 'achievements'
+                    ? 'bg-amber-600 text-white shadow-xs md:shadow-none'
+                    : 'text-slate-500 hover:bg-amber-50 hover:text-amber-900 md:text-slate-700'
+                }`}
+              >
+                <Award
+                  className={`h-4 w-4 ${
+                    activePortalTab === 'achievements'
+                      ? 'text-white'
+                      : 'text-amber-600'
+                  }`}
+                />
+                <span className="text-[9px] font-semibold leading-none md:hidden">
+                  Prestasi
+                </span>
+                <span className="hidden md:inline">Prestasi</span>
+              </button>
             </div>
 
             {activePortalTab === 'rapor' && isLmsMenuVisible && (
@@ -1377,6 +1426,13 @@ export function StudentPortal({
             }}
           />
         </div>
+      ) : activePortalTab === 'achievements' ? (
+        <StudentAchievementView
+          student={student}
+          schoolName={settings.schoolName}
+          activeSemester={settings.activeSemester}
+          activeMaterials={activeSemesterMaterials}
+        />
       ) : activePortalTab === 'lms' && isLmsMenuVisible ? (
         <StudentLmsWorkspace
           token={token}

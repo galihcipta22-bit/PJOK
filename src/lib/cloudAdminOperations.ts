@@ -1005,9 +1005,13 @@ export function applySaveStudentCloudLocal(
             qrImageUrl:
               body.qrImageUrl !== undefined ? body.qrImageUrl : s.qrImageUrl,
             primarySportInterest:
-              body.primarySportInterest || s.primarySportInterest,
+              body.primarySportInterest !== undefined
+                ? body.primarySportInterest
+                : s.primarySportInterest,
             nonAcademicActivity:
-              body.nonAcademicActivity || s.nonAcademicActivity,
+              body.nonAcademicActivity !== undefined
+                ? body.nonAcademicActivity
+                : s.nonAcademicActivity,
           }
     );
   } else {
@@ -1024,8 +1028,8 @@ export function applySaveStudentCloudLocal(
       photoUrl: body.photoUrl || '',
       qrCodeValue: body.qrCodeValue?.trim() || `SMPN2PJOK:${body.nis.trim()}`,
       qrImageUrl: body.qrImageUrl || '',
-      primarySportInterest: body.primarySportInterest || 'Atletik',
-      nonAcademicActivity: body.nonAcademicActivity || 'Pramuka Inti',
+      primarySportInterest: body.primarySportInterest || '',
+      nonAcademicActivity: body.nonAcademicActivity || '',
     };
     nextRawStudents = [...payload.students, created];
   }
@@ -1171,9 +1175,8 @@ export function applyImportStudentsCloudLocal(
           parentName: row.parentName?.trim() || `Wali ${name}`,
           parentWhatsapp: normalizePhone(row.parentWhatsapp || '6281200000000'),
           photoUrl: '',
-          primarySportInterest: row.primarySportInterest?.trim() || 'Atletik',
-          nonAcademicActivity:
-            row.nonAcademicActivity?.trim() || 'Pramuka Inti',
+          primarySportInterest: row.primarySportInterest?.trim() || '',
+          nonAcademicActivity: row.nonAcademicActivity?.trim() || '',
         });
         createdCount += 1;
       }
@@ -1226,9 +1229,8 @@ export function applyImportStudentsCloudLocal(
           parentName: row.parentName?.trim() || `Wali ${name}`,
           parentWhatsapp: normalizePhone(row.parentWhatsapp || '6281200000000'),
           photoUrl: '',
-          primarySportInterest: row.primarySportInterest?.trim() || 'Atletik',
-          nonAcademicActivity:
-            row.nonAcademicActivity?.trim() || 'Pramuka Inti',
+          primarySportInterest: row.primarySportInterest?.trim() || '',
+          nonAcademicActivity: row.nonAcademicActivity?.trim() || '',
         });
         createdCount += 1;
       }
@@ -1413,7 +1415,7 @@ export function applyAttendanceScanCloudLocal(
       targetRole: 'parent',
       type: 'ATTENDANCE_ALERT',
       title: `Peringatan Kehadiran (${resolvedStatus})`,
-      message: `Ananda ${student.name} tercatat ${resolvedStatus} pada ${targetDate}. Notifikasi WhatsApp orang tua disiapkan.`,
+      message: `Ananda ${student.name} tercatat ${resolvedStatus} pada ${targetDate}. Notifikasi WhatsApp orang tua/wali disiapkan.`,
       isRead: false,
       whatsappSent: false,
       whatsappUrl: waUrl,
@@ -1483,7 +1485,7 @@ export function applyMarkAbsentCloudLocal(
       (a) => a.studentId === student.id && a.date === targetDate
     );
     if (!hasToday) {
-      const waMsg = `[NOTIFIKASI ABSENSI SMPN 2 CIAMIS] Yth. ${student.parentName}, ananda ${student.name} (${student.className}) belum melakukan tap kehadiran PJOK tanggal ${targetDate} dan tercatat ALPA. Mohon konfirmasi kepada Bapak ${payload.settings.teacherName}.`;
+      const waMsg = `[NOTIFIKASI ABSENSI SMPN 2 CIAMIS] Yth. ${student.parentName}, ananda ${student.name} (${student.className}) belum melakukan presensi PJOK tanggal ${targetDate} dan tercatat ALPA. Mohon konfirmasi kepada Bapak ${payload.settings.teacherName}.`;
       const waUrl = buildWhatsappUrl(student.parentWhatsapp, waMsg);
       addedAttendance.push({
         id: `att-abs-${Date.now()}-${student.id}`,

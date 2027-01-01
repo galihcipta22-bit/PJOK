@@ -1,9 +1,14 @@
 import {
+  BookOpen,
+  Check,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Eye,
   FileDown,
   FileSpreadsheet,
   FileText,
+  Lightbulb,
   Loader2,
   Pencil,
   Plus,
@@ -11,6 +16,7 @@ import {
   Search,
   Sparkles,
   Trash2,
+  X,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import type {
@@ -26,7 +32,10 @@ import {
   LESSON_PLAN_MAX_MEDIUM,
   LESSON_PLAN_MAX_SHORT,
   LESSON_PLAN_MODELS,
+  LESSON_PLAN_MODEL_DETAILS,
   createEmptyLessonPlanDraft,
+  getLearningModelDetail,
+  recommendLearningModelForMaterial,
 } from '../utils/lessonPlans.ts';
 import { TEACHING_RESOURCE_GRADE_LABELS } from '../utils/teachingResources.ts';
 
@@ -169,6 +178,9 @@ export function LessonPlanBuilder({
   );
   const [genCustomNotes, setGenCustomNotes] = useState<string>('');
   const [generating, setGenerating] = useState<boolean>(false);
+  const [modelGuideTarget, setModelGuideTarget] = useState<'generator' | 'editor' | null>(null);
+  const [showModelDetail, setShowModelDetail] = useState<boolean>(true);
+  const [showModelSyntax, setShowModelSyntax] = useState<boolean>(false);
 
   // Saved List State
   const [listSearch, setListSearch] = useState<string>('');
@@ -192,6 +204,35 @@ export function LessonPlanBuilder({
   const selectedMaterialObj = useMemo(
     () => availableMaterials.find((m) => m.code === genMaterialCode),
     [availableMaterials, genMaterialCode]
+  );
+
+  const activeGenMaterialName = useMemo(
+    () =>
+      genMaterialCode === '__CUSTOM__'
+        ? customMaterialName.trim()
+        : selectedMaterialObj?.name ?? customMaterialName.trim(),
+    [customMaterialName, genMaterialCode, selectedMaterialObj]
+  );
+
+  const genModelRecommendation = useMemo(
+    () =>
+      recommendLearningModelForMaterial(
+        activeGenMaterialName,
+        genMaterialCode === '__CUSTOM__' ? undefined : selectedMaterialObj?.description
+      ),
+    [activeGenMaterialName, genMaterialCode, selectedMaterialObj]
+  );
+
+  const genModelDetail = useMemo(() => getLearningModelDetail(genModel), [genModel]);
+
+  const editorModelRecommendation = useMemo(
+    () => recommendLearningModelForMaterial(activeDraft.materialName),
+    [activeDraft.materialName]
+  );
+
+  const editorModelDetail = useMemo(
+    () => getLearningModelDetail(activeDraft.learningModel),
+    [activeDraft.learningModel]
   );
 
   // Keep KKTP synchronized when selecting another core material
@@ -557,7 +598,17 @@ export function LessonPlanBuilder({
             </div>
 
             <div>
-              <label className="mb-1 block font-semibold text-slate-700">Model Pembelajaran</label>
+              <div className="mb-1 flex items-center justify-between gap-2">
+                <label className="block font-semibold text-slate-700">Model Pembelajaran</label>
+                <button
+                  type="button"
+                  onClick={() => setModelGuideTarget('generator')}
+                  className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-700 transition-colors hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-800"
+                >
+                  <BookOpen className="h-3 w-3" />
+                  <span>Panduan 6 Model</span>
+                </button>
+              </div>
               <select
                 value={genModel}
                 onChange={(e) => setGenModel(e.target.value)}
@@ -566,9 +617,121 @@ export function LessonPlanBuilder({
                 {LESSON_PLAN_MODELS.map((model) => (
                   <option key={model} value={model}>
                     {model}
+                    {model === genModelRecommendation.primary ? ' ★ Rekomendasi' : ''}
                   </option>
                 ))}
               </select>
+
+              {/* Material-based recommendation box */}
+              <div className="mt-2 rounded-xl border border-amber-200/90 bg-amber-50/75 p-2.5 text-[11px]">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex min-w-0 items-start gap-1.5">
+                    <Lightbulb className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
+                    <div className="min-w-0">
+                      <p className="font-bold text-amber-950">
+                        Rekomendasi{activeGenMaterialName ? ` (${activeGenMaterialName})` : ''}:
+                      </p>
+                      <p className="font-semibold text-emerald-800">
+                        {genModelRecommendation.primary}
+                      </p>
+                    </div>
+                  </div>
+                  {genModel === genModelRecommendation.primary ? (
+                    <span className="inline-flex shrink-0 items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700">
+                      <Check className="h-3 w-3" />
+                      Cocok
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setGenModel(genModelRecommendation.primary)}
+                      className="shrink-0 rounded-md bg-emerald-600 px-2 py-1 text-[10px] font-bold text-white transition-colors hover:bg-emerald-700"
+                    >
+                      Gunakan
+                    </button>
+                  )}
+                </div>
+                <p className="mt-1 leading-relaxed text-amber-900/90">
+                  {genModelRecommendation.reason}
+                </p>
+                {genModelRecommendation.alternatives.length > 0 && (
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                    <span className="text-[10px] font-semibold text-amber-800">Alternatif:</span>
+                    {genModelRecommendation.alternatives.map((alt) => (
+                      <button
+                        key={alt}
+                        type="button"
+                        onClick={() => setGenModel(alt)}
+                        className={`rounded-md border px-1.5 py-0.5 text-[10px] font-semibold transition-colors ${
+                          genModel === alt
+                            ? 'border-slate-900 bg-slate-900 text-white'
+                            : 'border-amber-300/80 bg-white text-slate-700 hover:border-emerald-400 hover:text-emerald-800'
+                        }`}
+                      >
+                        {alt.replace(/\s*\(.*?\)/, '')}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Selected Model Detail Card */}
+              {genModelDetail && (
+                <div className="mt-2 overflow-hidden rounded-xl border border-slate-200 bg-slate-50/90">
+                  <button
+                    type="button"
+                    onClick={() => setShowModelDetail((prev) => !prev)}
+                    className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-[11px] font-semibold text-slate-800 hover:bg-slate-100/80"
+                  >
+                    <span className="truncate">
+                      Detail: {genModelDetail.shortTag}
+                    </span>
+                    {showModelDetail ? (
+                      <ChevronUp className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                    ) : (
+                      <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                    )}
+                  </button>
+                  {showModelDetail && (
+                    <div className="space-y-1.5 border-t border-slate-200/80 bg-white px-3 py-2.5 text-[11px] leading-relaxed text-slate-700">
+                      <p>{genModelDetail.summary}</p>
+                      <p>
+                        <strong className="text-slate-900">Cocok untuk:</strong>{' '}
+                        {genModelDetail.bestFor}
+                      </p>
+                      <p>
+                        <strong className="text-slate-900">Keunggulan:</strong>{' '}
+                        {genModelDetail.strengths}
+                      </p>
+                      <div className="pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setShowModelSyntax((prev) => !prev)}
+                          className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 hover:text-emerald-800"
+                        >
+                          <span>
+                            {showModelSyntax
+                              ? 'Sembunyikan Sintaks Pembelajaran'
+                              : `Lihat ${genModelDetail.syntax.length} Langkah Sintaks Utama`}
+                          </span>
+                          {showModelSyntax ? (
+                            <ChevronUp className="h-3 w-3" />
+                          ) : (
+                            <ChevronDown className="h-3 w-3" />
+                          )}
+                        </button>
+                        {showModelSyntax && (
+                          <ol className="mt-1.5 list-decimal space-y-0.5 pl-4 text-[10px] text-slate-600">
+                            {genModelDetail.syntax.map((step, i) => (
+                              <li key={i}>{step}</li>
+                            ))}
+                          </ol>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             {createMode === 'ai' && (
@@ -1013,16 +1176,56 @@ export function LessonPlanBuilder({
                   </div>
 
                   <div>
-                    <label className="mb-1 block font-semibold text-slate-700">
-                      Model Pembelajaran
-                    </label>
+                    <div className="mb-1 flex items-center justify-between gap-2">
+                      <label className="block font-semibold text-slate-700">
+                        Model Pembelajaran
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setModelGuideTarget('editor')}
+                        className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-700 hover:text-emerald-800"
+                      >
+                        <BookOpen className="h-3 w-3" />
+                        <span>Lihat Detail</span>
+                      </button>
+                    </div>
                     <input
                       type="text"
+                      list="rpp-editor-model-list"
                       value={activeDraft.learningModel}
                       onChange={(e) => updateDraftField('learningModel', e.target.value)}
                       maxLength={120}
                       className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-slate-900 focus:border-emerald-500 focus:outline-none"
                     />
+                    <datalist id="rpp-editor-model-list">
+                      {LESSON_PLAN_MODELS.map((model) => (
+                        <option key={model} value={model} />
+                      ))}
+                    </datalist>
+                    {activeDraft.materialName.trim() && (
+                      <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1.5 rounded-lg border border-amber-200/80 bg-amber-50/70 px-2.5 py-1.5 text-[10px] text-amber-900">
+                        <span className="truncate">
+                          <strong className="font-semibold">Rekomendasi:</strong>{' '}
+                          {editorModelRecommendation.primary}
+                        </span>
+                        {activeDraft.learningModel !== editorModelRecommendation.primary && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateDraftField('learningModel', editorModelRecommendation.primary)
+                            }
+                            className="shrink-0 font-bold text-emerald-700 underline hover:text-emerald-800"
+                          >
+                            Terapkan
+                          </button>
+                        )}
+                      </div>
+                    )}
+                    {editorModelDetail && (
+                      <p className="mt-1 text-[10px] leading-relaxed text-slate-500">
+                        {editorModelDetail.summary}
+                      </p>
+                    )}
                   </div>
 
                   <div>
@@ -1230,6 +1433,199 @@ export function LessonPlanBuilder({
           )}
         </div>
       </div>
+
+      {/* Full Learning Model Guide & Comparison Modal */}
+      {modelGuideTarget && (() => {
+        const isGen = modelGuideTarget === 'generator';
+        const currentMaterialName = isGen ? activeGenMaterialName : activeDraft.materialName.trim();
+        const rec = isGen ? genModelRecommendation : editorModelRecommendation;
+        const currentSelected = isGen ? genModel : activeDraft.learningModel;
+
+        const handlePickModel = (modelName: string) => {
+          if (isGen) {
+            setGenModel(modelName);
+          } else {
+            updateDraftField('learningModel', modelName);
+          }
+          setModelGuideTarget(null);
+        };
+
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Panduan Macam-Macam Model Pembelajaran PJOK"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-3 backdrop-blur-xs sm:p-5"
+            onClick={() => setModelGuideTarget(null)}
+          >
+            <div
+              className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Modal Header */}
+              <div className="flex items-start justify-between gap-3 border-b border-slate-200 bg-slate-50 px-4 py-3.5 sm:px-6">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <BookOpen className="h-4 w-4 shrink-0 text-emerald-600" />
+                    <h3 className="font-display text-sm font-bold text-slate-900 sm:text-base">
+                      Panduan Model Pembelajaran PJOK
+                    </h3>
+                  </div>
+                  <p className="mt-0.5 text-xs text-slate-600">
+                    {currentMaterialName ? (
+                      <>
+                        Rekomendasi utama untuk materi{' '}
+                        <strong className="text-slate-900">{currentMaterialName}</strong>:{' '}
+                        <strong className="text-emerald-700">{rec.primary}</strong>
+                      </>
+                    ) : (
+                      'Pilih model pembelajaran yang paling sesuai dengan tujuan, keamanan, dan karakter materi inti.'
+                    )}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setModelGuideTarget(null)}
+                  aria-label="Tutup panduan model pembelajaran"
+                  className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-200 hover:text-slate-900"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              {/* Modal Body */}
+              <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+                <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50/80 px-3.5 py-2.5 text-xs text-amber-950">
+                  <div className="flex items-start gap-2">
+                    <Lightbulb className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                    <div>
+                      <p className="font-bold">
+                        Saran untuk {currentMaterialName || 'Materi Pilihan Anda'}:{' '}
+                        <span className="text-emerald-800">{rec.primary}</span>
+                      </p>
+                      <p className="mt-0.5 leading-relaxed text-amber-900/90">{rec.reason}</p>
+                      {rec.alternatives.length > 0 && (
+                        <p className="mt-1 text-[11px] text-amber-900">
+                          <strong>Alternatif yang cocok:</strong> {rec.alternatives.join(' · ')}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                  {LESSON_PLAN_MODEL_DETAILS.map((model) => {
+                    const isRecommended = model.name === rec.primary;
+                    const isAlt = rec.alternatives.includes(model.name);
+                    const isSelected = currentSelected === model.name;
+
+                    return (
+                      <div
+                        key={model.name}
+                        className={`flex flex-col rounded-xl border p-4 transition-colors ${
+                          isRecommended
+                            ? 'border-emerald-400 bg-emerald-50/40 ring-1 ring-emerald-200'
+                            : isSelected
+                              ? 'border-slate-900 bg-slate-50/70'
+                              : 'border-slate-200 bg-white'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div>
+                            <h4 className="font-display text-xs font-bold text-slate-900 sm:text-sm">
+                              {model.name}
+                            </h4>
+                            <span className="mt-0.5 inline-block text-[10px] font-semibold text-slate-500 uppercase tracking-wide">
+                              {model.shortTag}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap gap-1">
+                            {isRecommended && (
+                              <span className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2 py-0.5 text-[10px] font-bold text-white">
+                                <Lightbulb className="h-3 w-3" />
+                                Rekomendasi
+                              </span>
+                            )}
+                            {!isRecommended && isAlt && (
+                              <span className="rounded-md border border-amber-300 bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+                                Alternatif
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <p className="mt-2 text-xs leading-relaxed text-slate-700">
+                          {model.summary}
+                        </p>
+
+                        <div className="mt-2.5 space-y-1.5 text-[11px] leading-relaxed text-slate-600">
+                          <p>
+                            <strong className="text-slate-900">Cocok untuk:</strong>{' '}
+                            {model.bestFor}
+                          </p>
+                          <p>
+                            <strong className="text-slate-900">Keunggulan:</strong>{' '}
+                            {model.strengths}
+                          </p>
+                          <p>
+                            <strong className="text-slate-900">Contoh materi:</strong>{' '}
+                            {model.suitableTopics}
+                          </p>
+                        </div>
+
+                        <div className="mt-3 rounded-lg border border-slate-200/80 bg-white/90 p-2.5">
+                          <p className="mb-1 text-[10px] font-bold tracking-wide text-slate-700 uppercase">
+                            Sintaks / Tahapan Utama
+                          </p>
+                          <ol className="list-decimal space-y-0.5 pl-4 text-[11px] leading-snug text-slate-600">
+                            {model.syntax.map((step, i) => (
+                              <li key={i}>{step}</li>
+                            ))}
+                          </ol>
+                        </div>
+
+                        <div className="mt-3 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => handlePickModel(model.name)}
+                            className={`inline-flex w-full items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-bold transition-colors ${
+                              isSelected
+                                ? 'bg-slate-900 text-white'
+                                : isRecommended
+                                  ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                                  : 'border border-slate-300 bg-white text-slate-800 hover:bg-slate-100'
+                            }`}
+                          >
+                            {isSelected ? (
+                              <>
+                                <Check className="h-3.5 w-3.5" />
+                                <span>Sedang Dipilih</span>
+                              </>
+                            ) : (
+                              <span>Pilih Model Ini</span>
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Modal Footer */}
+              <div className="flex justify-end border-t border-slate-200 bg-slate-50 px-4 py-3 sm:px-6">
+                <button
+                  type="button"
+                  onClick={() => setModelGuideTarget(null)}
+                  className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                >
+                  Tutup
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

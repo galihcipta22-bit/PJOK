@@ -668,6 +668,7 @@ export type ChangeHistoryScope =
   | 'lms'
   | 'exam'
   | 'futsal'
+  | 'achievements'
   | 'full'
   | 'restore';
 
@@ -726,3 +727,42 @@ export interface StudentFaceProfileRecord {
   enrolledBy: 'student' | 'admin';
   enrolledAt: string;
 }
+
+export type AchievementTierId = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10;
+
+export type AchievementStatus = 'pending' | 'approved' | 'rejected';
+
+export interface AchievementRecord {
+  /** Composite key within shard: `${reportId}_${semesterSlug}` */
+  id: string;
+  reportId: string;
+  studentId: string;
+  studentName: string;
+  studentNis: string;
+  className: string;
+  semester: string;
+  semesterSlug: string;
+  title: string;
+  organizer: string;
+  eventDate: string;
+  /** Free-text sport/category label, e.g., "Atletik - Lari 100m" or "Silat" */
+  categoryLabel: string;
+  /** Core PJOK material code that matches this achievement, or '' when outside core materials */
+  matchedMaterialCode: string;
+  matchedMaterialName: string;
+  tierId: AchievementTierId;
+  tierLabel: string;
+  points: number;
+  /** Opaque doc ID in /achievement_media */
+  certificateAssetId: string;
+  /** Opaque doc ID in /achievement_media */
+  photoAssetId: string;
+  status: AchievementStatus;
+  adminNote: string;
+  submittedAt: string;
+  reviewedAt?: string;
+  reviewedBy?: string;
+  /** Exact bonus points currently applied to each materialCode's praktikScore for safe rollback/upgrade */
+  appliedBonuses?: Record<string, number>;
+}
+

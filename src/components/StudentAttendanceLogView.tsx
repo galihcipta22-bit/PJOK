@@ -180,7 +180,7 @@ export function StudentAttendanceLogView({
               <span className="truncate">RFID: {rfidUid || '-'}</span>
             </p>
             <p className="truncate text-[11px] text-slate-500">
-              WA Wali: {parentWhatsapp || '-'}
+              WA Orang Tua/Wali: {parentWhatsapp || '-'}
             </p>
           </div>
         </div>

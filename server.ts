@@ -2637,8 +2637,8 @@ async function startServer() {
           parentName: `Orang Tua ${rawName}`,
           parentWhatsapp: '6281200000000',
           photoUrl: '',
-          primarySportInterest: 'Atletik',
-          nonAcademicActivity: 'Pramuka Inti',
+          primarySportInterest: '',
+          nonAcademicActivity: '',
           pinHash: hashSecret('123456'),
         };
         db.students.push(student);
@@ -2899,9 +2899,13 @@ async function startServer() {
         existing.qrImageUrl = body.qrImageUrl;
       }
       existing.primarySportInterest =
-        body.primarySportInterest || existing.primarySportInterest;
+        body.primarySportInterest !== undefined
+          ? body.primarySportInterest
+          : existing.primarySportInterest;
       existing.nonAcademicActivity =
-        body.nonAcademicActivity || existing.nonAcademicActivity;
+        body.nonAcademicActivity !== undefined
+          ? body.nonAcademicActivity
+          : existing.nonAcademicActivity;
       if (body.pin && body.pin.trim().length >= 4) {
         existing.pinHash = hashSecret(body.pin.trim());
       }
@@ -2922,8 +2926,8 @@ async function startServer() {
       photoUrl: body.photoUrl || '',
       qrCodeValue: body.qrCodeValue?.trim() || `SMPN2PJOK:${body.nis.trim()}`,
       qrImageUrl: body.qrImageUrl || '',
-      primarySportInterest: body.primarySportInterest || 'Atletik',
-      nonAcademicActivity: body.nonAcademicActivity || 'Pramuka Inti',
+      primarySportInterest: body.primarySportInterest || '',
+      nonAcademicActivity: body.nonAcademicActivity || '',
       pinHash: hashSecret(body.pin?.trim() || '123456'),
     };
     db.students.push(created);
@@ -3019,10 +3023,8 @@ async function startServer() {
               row.parentWhatsapp || '6281200000000'
             ),
             photoUrl: '',
-            primarySportInterest:
-              row.primarySportInterest?.trim() || 'Atletik',
-            nonAcademicActivity:
-              row.nonAcademicActivity?.trim() || 'Pramuka Inti',
+            primarySportInterest: row.primarySportInterest?.trim() || '',
+            nonAcademicActivity: row.nonAcademicActivity?.trim() || '',
             pinHash: hashSecret('123456'),
           });
           createdCount += 1;
@@ -3079,10 +3081,8 @@ async function startServer() {
               row.parentWhatsapp || '6281200000000'
             ),
             photoUrl: '',
-            primarySportInterest:
-              row.primarySportInterest?.trim() || 'Atletik',
-            nonAcademicActivity:
-              row.nonAcademicActivity?.trim() || 'Pramuka Inti',
+            primarySportInterest: row.primarySportInterest?.trim() || '',
+            nonAcademicActivity: row.nonAcademicActivity?.trim() || '',
             pinHash: hashSecret('123456'),
           });
           createdCount += 1;
@@ -3260,7 +3260,7 @@ async function startServer() {
           targetRole: 'parent',
           type: 'ATTENDANCE_ALERT',
           title: `Peringatan Kehadiran (${resolvedStatus})`,
-          message: `Ananda ${student.name} tercatat ${resolvedStatus} pada ${targetDate}. Notifikasi WhatsApp orang tua disiapkan.`,
+          message: `Ananda ${student.name} tercatat ${resolvedStatus} pada ${targetDate}. Notifikasi WhatsApp orang tua/wali disiapkan.`,
           isRead: false,
           whatsappSent: gatewaySent,
           whatsappUrl: waUrl,
@@ -3314,7 +3314,7 @@ async function startServer() {
           (a) => a.studentId === student.id && a.date === targetDate
         );
         if (!hasToday) {
-          const waMsg = `[NOTIFIKASI ABSENSI SMPN 2 CIAMIS] Yth. ${student.parentName}, ananda ${student.name} (${student.className}) belum melakukan tap kehadiran PJOK tanggal ${targetDate} dan tercatat ALPA. Mohon konfirmasi kepada Bapak ${db.settings.teacherName}.`;
+          const waMsg = `[NOTIFIKASI ABSENSI SMPN 2 CIAMIS] Yth. ${student.parentName}, ananda ${student.name} (${student.className}) belum melakukan presensi PJOK tanggal ${targetDate} dan tercatat ALPA. Mohon konfirmasi kepada Bapak ${db.settings.teacherName}.`;
           const waUrl = buildWhatsappUrl(student.parentWhatsapp, waMsg);
           const sent = await dispatchWhatsappGateway(
             db.settings,
@@ -7570,8 +7570,8 @@ async function startServer() {
           photoUrl: String(s.photoUrl ?? ''),
           qrCodeValue: String(s.qrCodeValue ?? ''),
           qrImageUrl: String(s.qrImageUrl ?? ''),
-          primarySportInterest: String(s.primarySportInterest ?? 'Atletik'),
-          nonAcademicActivity: String(s.nonAcademicActivity ?? 'Pramuka Inti'),
+          primarySportInterest: String(s.primarySportInterest ?? ''),
+          nonAcademicActivity: String(s.nonAcademicActivity ?? ''),
           pinHash: existingPinMap.get(id) || hashSecret('123456'),
         };
       });

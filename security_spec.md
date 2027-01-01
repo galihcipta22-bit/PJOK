@@ -26,3 +26,6 @@
 16. Unauthenticated or non-admin read/write on `/pjok_agendas/{agendaId}` or malformed date/negative attendance count: rejected by `isAdmin()` and `isValidPjokAgendaDoc`.
 17. Unauthenticated bulk `list` or `delete` on `/face_profile_shards`: rejected because `list` and `delete` require `isAdmin()`.
 18. Non-admin update modifying more than 1 entry or shrinking `entries` map on `/face_profile_shards/{shardId}`: rejected by `affectedKeys().size() <= 1 && size() >= existing().entries.size()`.
+19. Oversized (>240KB), non-image, or bulk `list`/`delete` on `/achievement_media/{assetId}`: rejected by `isValidAchievementMediaDoc` and admin-only `list`/`delete`.
+20. Unauthenticated bulk `list`/`delete`, >1 entry mutation, or shrinking `entries` map on `/achievement_shards/{shardId}`: rejected by `isAdmin()` and single-entry update guard.
+

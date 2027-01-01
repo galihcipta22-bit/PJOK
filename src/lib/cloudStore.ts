@@ -3212,13 +3212,11 @@ export async function syncGradeDeltaToCloud(params: {
               200
             ),
             qrImageUrl: (stu.qrImageUrl || '').slice(0, 500),
-            primarySportInterest: (stu.primarySportInterest || 'Atletik').slice(
+            primarySportInterest: (stu.primarySportInterest || '').slice(
               0,
               80
             ),
-            nonAcademicActivity: (
-              stu.nonAcademicActivity || 'Pramuka Inti'
-            ).slice(0, 120),
+            nonAcademicActivity: (stu.nonAcademicActivity || '').slice(0, 120),
           };
           if (existingStuMap.get(sId)) {
             stuBatch.update(ref, { ...stuFields, updatedAt: serverTimestamp() });
@@ -4897,13 +4895,8 @@ export async function syncStudentsDeltaToCloud(
         photoUrl: (stu.photoUrl || '').slice(0, 500),
         qrCodeValue: (stu.qrCodeValue || `SMPN2PJOK:${safeNis}`).slice(0, 200),
         qrImageUrl: (stu.qrImageUrl || '').slice(0, 500),
-        primarySportInterest: (stu.primarySportInterest || 'Atletik').slice(
-          0,
-          80
-        ),
-        nonAcademicActivity: (
-          stu.nonAcademicActivity || 'Pramuka Inti'
-        ).slice(0, 120),
+        primarySportInterest: (stu.primarySportInterest || '').slice(0, 80),
+        nonAcademicActivity: (stu.nonAcademicActivity || '').slice(0, 120),
       };
       const existing = existingStudentMap.get(stu.id);
       if (existing) {
@@ -5421,14 +5414,8 @@ async function syncFullDatabaseToCloudInternal(
       photoUrl: (stu.photoUrl || '').slice(0, 500),
       qrCodeValue: (stu.qrCodeValue || `SMPN2PJOK:${safeNis}`).slice(0, 200),
       qrImageUrl: (stu.qrImageUrl || '').slice(0, 500),
-      primarySportInterest: (stu.primarySportInterest || 'Atletik').slice(
-        0,
-        80
-      ),
-      nonAcademicActivity: (stu.nonAcademicActivity || 'Pramuka Inti').slice(
-        0,
-        120
-      ),
+      primarySportInterest: (stu.primarySportInterest || '').slice(0, 80),
+      nonAcademicActivity: (stu.nonAcademicActivity || '').slice(0, 120),
     };
     const existing = existingStudentMap.get(stu.id);
     if (existing) {
@@ -6100,8 +6087,8 @@ export async function loadAdminDashboardFromCloud(
       photoUrl: String(data.photoUrl ?? ''),
       qrCodeValue: String(data.qrCodeValue ?? ''),
       qrImageUrl: String(data.qrImageUrl ?? ''),
-      primarySportInterest: String(data.primarySportInterest ?? 'Atletik'),
-      nonAcademicActivity: String(data.nonAcademicActivity ?? 'Pramuka Inti'),
+      primarySportInterest: String(data.primarySportInterest ?? ''),
+      nonAcademicActivity: String(data.nonAcademicActivity ?? ''),
     };
   });
 

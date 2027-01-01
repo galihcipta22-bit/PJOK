@@ -3,6 +3,7 @@ import QRCode from 'qrcode';
 import {
   Activity,
   AlertTriangle,
+  Award,
   BarChart3,
   BookOpen,
   Calendar,
@@ -137,6 +138,7 @@ import { auth } from '../lib/firebase.ts';
 import type {
   AdminDashboardPayload,
   AdminStudentSummary,
+  AchievementRecord,
   AiReferenceRecord,
   AttendanceMethod,
   AttendanceRecord,
@@ -284,6 +286,13 @@ import {
   matchesNumericColumnFilter,
   matchesTextColumnFilter,
 } from '../utils/tableFilter.ts';
+import {
+  deleteAchievementCloud,
+  reviewAchievementCloud,
+  subscribeAllAchievementsCloud,
+} from '../lib/achievementStore.ts';
+import { computeAchievementBonusMap } from '../utils/achievements.ts';
+import { AdminAchievementsPanel } from './AdminAchievementsPanel.tsx';
 import { AdminExamAnalyticsPanel } from './AdminExamAnalyticsPanel.tsx';
 import { AdminFaceScanPanel } from './AdminFaceScanPanel.tsx';
 import { AdminFutsalTab } from './AdminFutsalTab.tsx';
@@ -384,6 +393,7 @@ type AdminTab =
   | 'exam'
   | 'lms'
   | 'futsal'
+  | 'achievements'
   | 'history'
   | 'settings';
 
@@ -981,8 +991,8 @@ export function AdminDashboard({
     photoUrl: '',
     qrCodeValue: '',
     qrImageUrl: '',
-    primarySportInterest: 'Sepak Bola',
-    nonAcademicActivity: 'OSIS Sekbid Olahraga',
+    primarySportInterest: '',
+    nonAcademicActivity: '',
     pin: '123456',
   });
   const [savingStudent, setSavingStudent] = useState(false);
@@ -1185,6 +1195,19 @@ export function AdminDashboard({
   const futsalRegistrations = useMemo(
     () => payload.futsalRegistrations ?? [],
     [payload.futsalRegistrations]
+  );
+
+  // Student Achievements (Prestasi) State & Live Listener
+  const [achievements, setAchievements] = useState<AchievementRecord[]>([]);
+  useEffect(() => {
+    const unsub = subscribeAllAchievementsCloud((list) => {
+      setAchievements(list);
+    });
+    return () => unsub();
+  }, []);
+  const pendingAchievementsCount = useMemo(
+    () => achievements.filter((a) => a.status === 'pending').length,
+    [achievements]
   );
 
   // TKJ State
@@ -4010,7 +4033,7 @@ export function AdminDashboard({
         }
         setFeedbackBanner({
           type: 'success',
-          text: `${apiRes.data.count ?? 0} siswa yang belum tap dicatat ALPA dan notifikasi WhatsApp orang tua telah dibuat.`,
+          text: `${apiRes.data.count ?? 0} siswa yang belum tap dicatat ALPA dan notifikasi WhatsApp orang tua/wali telah dibuat.`,
           waUrl: apiRes.data.alerts?.[0]?.whatsappUrl,
         });
         await onRefresh('attendance');
@@ -4909,8 +4932,8 @@ export function AdminDashboard({
         photoUrl: '',
         qrCodeValue: '',
         qrImageUrl: '',
-        primarySportInterest: 'Sepak Bola',
-        nonAcademicActivity: 'OSIS Sekbid Olahraga',
+        primarySportInterest: '',
+        nonAcademicActivity: '',
         pin: '123456',
       });
       if (apiRes.reachable) {
@@ -4972,8 +4995,8 @@ export function AdminDashboard({
           photoUrl: '',
           qrCodeValue: '',
           qrImageUrl: '',
-          primarySportInterest: 'Sepak Bola',
-          nonAcademicActivity: 'OSIS Sekbid Olahraga',
+          primarySportInterest: '',
+          nonAcademicActivity: '',
           pin: '123456',
         });
       }
@@ -8089,6 +8112,244 @@ export function AdminDashboard({
     }
   }
 
+  async function applyAchievementGradeBonusItems(
+    items: Array<{
+      studentId: string;
+      semester: string;
+      materialCode: string;
+      praktikScore: number | null;
+      pengetahuanScore: number | null;
+    }>
+  ): Promise<{ ok: boolean; error?: string }> {
+    if (items.length === 0) return { ok: true };
+    const apiRes = await tryJsonApiFetchWithRetry<{
+      ok?: boolean;
+      error?: string;
+      savedGrades?: GradeRecord[];
+      createdNotifications?: NotificationRecord[];
+    }>(
+      '/api/admin/grades/batch',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ items }),
+      },
+      isCloudAdminToken(token)
+    );
+
+    let savedGrades: GradeRecord[] = [];
+    let createdNotifications: NotificationRecord[] = [];
+    if (apiRes.reachable) {
+      if (!apiRes.ok) {
+        return {
+          ok: false,
+          error: apiRes.data?.error || 'Gagal menyimpan tambahan poin prestasi ke nilai.',
+        };
+      }
+      savedGrades = apiRes.data?.savedGrades ?? [];
+      createdNotifications = apiRes.data?.createdNotifications ?? [];
+    } else {
+      const localRes = applyBatchGradesCloudLocal(payload, items);
+      if (!localRes.ok) {
+        return { ok: false, error: localRes.error };
+      }
+      savedGrades = localRes.savedGrades;
+      createdNotifications = localRes.createdNotifications;
+    }
+
+    if (savedGrades.length > 0 && onApplyGradeMutations) {
+      await onApplyGradeMutations({ savedGrades, createdNotifications });
+    }
+    return { ok: true };
+  }
+
+  async function handleApproveAchievement(params: {
+    record: AchievementRecord;
+    overrideMaterialCode: string;
+    adminNote: string;
+  }): Promise<{ ok: boolean; error?: string }> {
+    try {
+      const { record, overrideMaterialCode, adminNote } = params;
+      const targetMaterials = resolveActiveMaterialsForSemester(
+        availableMaterials,
+        semesterMaterials,
+        record.semester
+      );
+      if (targetMaterials.length === 0) {
+        return {
+          ok: false,
+          error: 'Belum ada materi inti PJOK untuk semester tersebut.',
+        };
+      }
+      const matchedMat =
+        targetMaterials.find(
+          (m) => m.code.toUpperCase() === overrideMaterialCode.trim().toUpperCase()
+        ) ?? null;
+
+      const nextBonuses = computeAchievementBonusMap({
+        points: record.points,
+        matchedMaterialCode: matchedMat?.code ?? '',
+        materialCodes: targetMaterials.map((m) => m.code),
+      });
+      const prevBonuses = record.appliedBonuses ?? {};
+      const affectedCodes = Array.from(
+        new Set([...targetMaterials.map((m) => m.code), ...Object.keys(prevBonuses)])
+      );
+
+      const actualAppliedBonuses: Record<string, number> = {};
+      const items = affectedCodes.map((code) => {
+        const existingGrade = payload.grades.find(
+          (g) =>
+            g.studentId === record.studentId &&
+            g.semester === record.semester &&
+            g.materialCode.toUpperCase() === code.toUpperCase()
+        );
+        const currentScore =
+          typeof existingGrade?.praktikScore === 'number'
+            ? existingGrade.praktikScore
+            : 0;
+        const oldBonus = Number(prevBonuses[code] ?? 0);
+        const newBonus = Number(nextBonuses[code] ?? 0);
+        const baseScore = Math.max(0, Math.min(100, currentScore - oldBonus));
+        const finalScore = Math.min(100, Math.round((baseScore + newBonus) * 10) / 10);
+        const actualDelta = Math.max(0, Math.round((finalScore - baseScore) * 10) / 10);
+        if (actualDelta > 0) {
+          actualAppliedBonuses[code] = actualDelta;
+        }
+        return {
+          studentId: record.studentId,
+          semester: record.semester,
+          materialCode: code,
+          praktikScore: finalScore,
+          pengetahuanScore: existingGrade?.pengetahuanScore ?? null,
+        };
+      });
+
+      const gradeRes = await applyAchievementGradeBonusItems(items);
+      if (!gradeRes.ok) return gradeRes;
+
+      await reviewAchievementCloud({
+        record,
+        status: 'approved',
+        matchedMaterialCode: matchedMat?.code ?? '',
+        matchedMaterialName: matchedMat?.name ?? 'Di Luar Materi Inti',
+        adminNote,
+        reviewedBy: settings.teacherName || 'Admin PJOK',
+        appliedBonuses: actualAppliedBonuses,
+      });
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Gagal mengonfirmasi prestasi & menerapkan poin.',
+      };
+    }
+  }
+
+  async function handleRejectAchievement(params: {
+    record: AchievementRecord;
+    adminNote: string;
+  }): Promise<{ ok: boolean; error?: string }> {
+    try {
+      const { record, adminNote } = params;
+      const prevBonuses = record.appliedBonuses ?? {};
+      const rollbackEntries = Object.entries(prevBonuses).filter(([, v]) => Number(v) > 0);
+      if (rollbackEntries.length > 0) {
+        const items = rollbackEntries.map(([code, oldBonus]) => {
+          const existingGrade = payload.grades.find(
+            (g) =>
+              g.studentId === record.studentId &&
+              g.semester === record.semester &&
+              g.materialCode.toUpperCase() === code.toUpperCase()
+          );
+          const currentScore =
+            typeof existingGrade?.praktikScore === 'number'
+              ? existingGrade.praktikScore
+              : 0;
+          const rolledBack = Math.max(
+            0,
+            Math.min(100, Math.round((currentScore - Number(oldBonus)) * 10) / 10)
+          );
+          return {
+            studentId: record.studentId,
+            semester: record.semester,
+            materialCode: code,
+            praktikScore: rolledBack,
+            pengetahuanScore: existingGrade?.pengetahuanScore ?? null,
+          };
+        });
+        const gradeRes = await applyAchievementGradeBonusItems(items);
+        if (!gradeRes.ok) return gradeRes;
+      }
+
+      await reviewAchievementCloud({
+        record,
+        status: 'rejected',
+        matchedMaterialCode: record.matchedMaterialCode,
+        matchedMaterialName: record.matchedMaterialName,
+        adminNote,
+        reviewedBy: settings.teacherName || 'Admin PJOK',
+        appliedBonuses: {},
+      });
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Gagal menolak pengajuan prestasi.',
+      };
+    }
+  }
+
+  async function handleDeleteAchievement(
+    record: AchievementRecord
+  ): Promise<{ ok: boolean; error?: string }> {
+    try {
+      const prevBonuses = record.appliedBonuses ?? {};
+      const rollbackEntries = Object.entries(prevBonuses).filter(([, v]) => Number(v) > 0);
+      if (rollbackEntries.length > 0) {
+        const items = rollbackEntries.map(([code, oldBonus]) => {
+          const existingGrade = payload.grades.find(
+            (g) =>
+              g.studentId === record.studentId &&
+              g.semester === record.semester &&
+              g.materialCode.toUpperCase() === code.toUpperCase()
+          );
+          const currentScore =
+            typeof existingGrade?.praktikScore === 'number'
+              ? existingGrade.praktikScore
+              : 0;
+          const rolledBack = Math.max(
+            0,
+            Math.min(100, Math.round((currentScore - Number(oldBonus)) * 10) / 10)
+          );
+          return {
+            studentId: record.studentId,
+            semester: record.semester,
+            materialCode: code,
+            praktikScore: rolledBack,
+            pengetahuanScore: existingGrade?.pengetahuanScore ?? null,
+          };
+        });
+        const gradeRes = await applyAchievementGradeBonusItems(items);
+        if (!gradeRes.ok) return gradeRes;
+      }
+
+      await deleteAchievementCloud(record);
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Gagal menghapus data prestasi.',
+      };
+    }
+  }
+
   async function handleImportExamSpreadsheet(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -8956,7 +9217,7 @@ export function AdminDashboard({
             },
             {
               id: 'resources',
-              label: 'Sumber Ajar & RPP',
+              label: 'Sumber & Modul Ajar',
               mobileLabel: 'Sumber',
               icon: Library,
               mobilePrimary: false,
@@ -9022,6 +9283,15 @@ export function AdminDashboard({
               label: 'Ekskul Futsal',
               mobileLabel: 'Futsal',
               icon: Trophy,
+              mobilePrimary: false,
+              mobileCenter: false,
+              mobileOrderClass: '',
+            },
+            {
+              id: 'achievements',
+              label: pendingAchievementsCount > 0 ? `Prestasi (${pendingAchievementsCount})` : 'Prestasi',
+              mobileLabel: 'Prestasi',
+              icon: Award,
               mobilePrimary: false,
               mobileCenter: false,
               mobileOrderClass: '',
@@ -9127,6 +9397,7 @@ export function AdminDashboard({
             activeTab === 'exam' ||
             activeTab === 'lms' ||
             activeTab === 'futsal' ||
+            activeTab === 'achievements' ||
             activeTab === 'history' ||
             activeTab === 'settings';
           return (
@@ -9187,12 +9458,20 @@ export function AdminDashboard({
                 [
                   { id: 'tkj', label: '(TKJ) - Tes Kebugaran Jasmani', icon: HeartPulse },
                   { id: 'visitors', label: 'Pengunjung & Online', icon: Activity },
-                  { id: 'resources', label: 'Sumber Ajar & RPP', icon: Library },
+                  { id: 'resources', label: 'Sumber & Modul Ajar', icon: Library },
                   { id: 'curriculum', label: 'Materi & Semester', icon: BookOpen },
                   { id: 'students', label: 'Data Siswa & Foto', icon: Users },
                   { id: 'exam', label: 'Bank Soal Ujian', icon: ClipboardList },
                   { id: 'lms', label: 'LMS & LK Materi', icon: GraduationCap },
                   { id: 'futsal', label: 'Ekskul Futsal', icon: Trophy },
+                  {
+                    id: 'achievements',
+                    label:
+                      pendingAchievementsCount > 0
+                        ? `Prestasi (${pendingAchievementsCount})`
+                        : 'Prestasi',
+                    icon: Award,
+                  },
                   { id: 'history', label: 'Riwayat Perubahan', icon: History },
                   { id: 'settings', label: 'Pengaturan & Logo', icon: Settings },
                 ] as const
@@ -9271,7 +9550,7 @@ export function AdminDashboard({
                 className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
               >
                 <MessageCircle className="h-3.5 w-3.5" />
-                <span>Buka WhatsApp Orang Tua</span>
+                <span>Buka WhatsApp Orang Tua/Wali</span>
               </a>
             )}
             <button
@@ -10764,7 +11043,7 @@ export function AdminDashboard({
               Input Nilai Siswa
             </h2>
             <p className="mt-1 text-xs text-slate-500">
-              Otomatis mengirim notifikasi pembaruan nilai ke akun siswa & pesan progres ke WhatsApp orang tua.
+              Otomatis mengirim notifikasi pembaruan nilai ke akun siswa & pesan progres ke WhatsApp orang tua/wali.
             </p>
 
             <form onSubmit={handleSaveGrade} className="mt-4 space-y-3.5">
@@ -14057,7 +14336,7 @@ export function AdminDashboard({
                     Log Kehadiran Real-Time & Notifikasi WhatsApp
                   </h2>
                   <p className="mt-1 text-xs leading-relaxed text-slate-500">
-                    Simpan rekap kehadiran terakhir sebagai default agar tersimpan permanen. Siswa Alpa/Ijin-Dispen/Sakit otomatis memicu notifikasi WhatsApp orang tua.
+                    Simpan rekap kehadiran terakhir sebagai default agar tersimpan permanen. Siswa Alpa/Ijin-Dispen/Sakit otomatis memicu notifikasi WhatsApp orang tua/wali.
                   </p>
                   {attendanceDefaultSavedInfo && (
                     <div className="mt-2.5 flex items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/80 px-3 py-1.5 text-[11px] font-semibold text-emerald-800 sm:inline-flex sm:justify-start">
@@ -14834,7 +15113,7 @@ export function AdminDashboard({
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700">
-                    No. WhatsApp Orang Tua
+                    No. WhatsApp Orang Tua/Wali
                   </label>
                   <input
                     type="text"
@@ -14845,7 +15124,7 @@ export function AdminDashboard({
                         parentWhatsapp: e.target.value,
                       }))
                     }
-                    placeholder="62812..."
+                    placeholder="62812... (WA Orang Tua/Wali)"
                     className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs"
                   />
                 </div>
@@ -14854,9 +15133,10 @@ export function AdminDashboard({
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700">
-                    Minat Cabang Olahraga
+                    Nama Wali Kelas
                   </label>
-                  <select
+                  <input
+                    type="text"
                     value={editingStudent.primarySportInterest}
                     onChange={(e) =>
                       setEditingStudent((p) => ({
@@ -14864,21 +15144,14 @@ export function AdminDashboard({
                         primarySportInterest: e.target.value,
                       }))
                     }
-                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
-                  >
-                    <option value="Sepak Bola">Sepak Bola</option>
-                    <option value="Atletik">Atletik</option>
-                    <option value="Bulutangkis">Bulutangkis</option>
-                    <option value="Bola Basket">Bola Basket</option>
-                    <option value="Bola Voli">Bola Voli</option>
-                    <option value="Pencak Silat">Pencak Silat</option>
-                    <option value="Aktifitas Aquatik">Aktifitas Aquatik</option>
-                    <option value="Renang">Renang</option>
-                  </select>
+                    maxLength={80}
+                    placeholder="Contoh: Ibu Siti Aminah, S.Pd."
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                  />
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700">
-                    Aktivitas Non-Akademik
+                    No. WhatsApp Wali Kelas
                   </label>
                   <input
                     type="text"
@@ -14889,7 +15162,9 @@ export function AdminDashboard({
                         nonAcademicActivity: e.target.value,
                       }))
                     }
-                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                    maxLength={120}
+                    placeholder="62812... (WA Wali Kelas)"
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs"
                   />
                 </div>
               </div>
@@ -14920,8 +15195,8 @@ export function AdminDashboard({
                         photoUrl: '',
                         qrCodeValue: '',
                         qrImageUrl: '',
-                        primarySportInterest: 'Sepak Bola',
-                        nonAcademicActivity: 'OSIS Sekbid Olahraga',
+                        primarySportInterest: '',
+                        nonAcademicActivity: '',
                         pin: '123456',
                       })
                     }
@@ -15825,7 +16100,7 @@ export function AdminDashboard({
                 Riwayat Notifikasi Terkirim ({notifications.length})
               </h2>
               <p className="text-xs text-slate-500">
-                Log otomatis pembaruan nilai & peringatan ketidakhadiran orang tua.
+                Log otomatis pembaruan nilai & peringatan ketidakhadiran orang tua/wali.
               </p>
               <div className="mt-4 max-h-[360px] overflow-y-auto divide-y divide-slate-100">
                 {notifications.slice(0, 15).map((n) => (
@@ -18952,6 +19227,28 @@ export function AdminDashboard({
         />
       )}
 
+      {/* Tab: Prestasi & Kejuaraan Siswa */}
+      {activeTab === 'achievements' && (
+        <AdminAchievementsPanel
+          achievements={achievements}
+          grades={payload.grades}
+          availableClasses={activeClasses}
+          availableSemesters={availableSemesters}
+          activeSemester={settings.activeSemester}
+          schoolName={settings.schoolName}
+          getMaterialsForSemester={(sem) =>
+            resolveActiveMaterialsForSemester(
+              availableMaterials,
+              semesterMaterials,
+              sem
+            )
+          }
+          onApprove={handleApproveAchievement}
+          onReject={handleRejectAchievement}
+          onDelete={handleDeleteAchievement}
+        />
+      )}
+
       {/* Tab: (TKJ) - Tes Kebugaran Jasmani */}
       {activeTab === 'tkj' && (
         <AdminTkjTab
@@ -19273,16 +19570,16 @@ export function AdminDashboard({
                   {detailStudent.parentName}
                 </p>
                 <p className="truncate font-mono text-[11px] text-slate-500">
-                  {detailStudent.parentWhatsapp}
+                  {detailStudent.parentWhatsapp || '-'}
                 </p>
               </div>
               <div className="min-w-0">
-                <p className="text-[11px] text-slate-500">Minat &amp; Bakat</p>
+                <p className="text-[11px] text-slate-500">Wali Kelas</p>
                 <p className="mt-0.5 truncate font-semibold text-slate-900">
-                  {detailStudent.primarySportInterest}
+                  {detailStudent.primarySportInterest || '-'}
                 </p>
-                <p className="truncate text-[11px] text-slate-500">
-                  {detailStudent.nonAcademicActivity}
+                <p className="truncate font-mono text-[11px] text-slate-500">
+                  WA: {detailStudent.nonAcademicActivity || '-'}
                 </p>
               </div>
               <div className="min-w-0">
@@ -20425,7 +20722,7 @@ export function AdminDashboard({
                           <th className="px-3 py-2">Nama Siswa</th>
                           <th className="px-3 py-2">Kelas</th>
                           <th className="px-3 py-2">JK</th>
-                          <th className="px-3 py-2">Minat</th>
+                          <th className="px-3 py-2">Wali Kelas</th>
                         </tr>
                       )}
                     </thead>

@@ -967,8 +967,8 @@ export function computeFutStats(
   };
 
   const mappedPos = sportMap[student.primarySportInterest] ?? {
-    code: 'ATL',
-    label: student.primarySportInterest || 'Multisport',
+    code: 'PJOK',
+    label: 'Multisport',
   };
 
   const seenCanonicalCodes = new Set<string>(
@@ -1242,15 +1242,29 @@ export function analyzeTalent(
     (a, b) => (b.praktikScore ?? 0) - (a.praktikScore ?? 0)
   )[0];
 
+  const knownSportLabel =
+    [
+      'Sepak Bola',
+      'Atletik',
+      'Bulutangkis',
+      'Bola Basket',
+      'Bola Voli',
+      'Pencak Silat',
+      'Aktifitas Aquatik',
+      'Renang',
+    ].includes(student.primarySportInterest)
+      ? student.primarySportInterest
+      : topPractice?.materialName || 'Olahraga Prestasi';
+
   let primaryTrack: TalentRecommendation['primaryTrack'] = 'Bidang Olahraga';
-  let recommendedBranch = `Tim ${student.primarySportInterest || 'Olahraga Prestasi'} SMPN 2 Ciamis`;
+  let recommendedBranch = `Tim ${knownSportLabel} SMPN 2 Ciamis`;
   let summary = '';
   const actionPlan: string[] = [];
 
   if (sportScore >= academicScore && sportScore >= nonAcademicScore) {
     primaryTrack = 'Bidang Olahraga';
-    const bestMat = topPractice?.materialName ?? student.primarySportInterest;
-    recommendedBranch = `Pembinaan Prestasi ${student.primarySportInterest} & POPDA Kab. Ciamis`;
+    const bestMat = topPractice?.materialName ?? knownSportLabel;
+    recommendedBranch = `Pembinaan Prestasi ${knownSportLabel} & POPDA Kab. Ciamis`;
     summary = `Menunjukkan dominasi keterampilan motorik dan teknik praktik (${futStats.tek}) terutama pada ${bestMat} dengan daya tahan fisik ${futStats.ket}.`;
   } else if (academicScore >= sportScore && academicScore >= nonAcademicScore) {
     primaryTrack = 'Bidang Akademik Olahraga';
@@ -1258,7 +1272,7 @@ export function analyzeTalent(
     summary = `Memiliki penguasaan teori PJOK, anatomi kebugaran, dan regulasi permainan yang sangat kuat (${futStats.tak}) serta konsistensi belajar tinggi.`;
   } else {
     primaryTrack = 'Bidang Non-Akademik & Kepemimpinan';
-    recommendedBranch = `Kepemimpinan ${student.nonAcademicActivity || 'OSIS / Paskibra'} & Kapten Regu`;
+    recommendedBranch = 'Kepemimpinan OSIS / Paskibra & Kapten Regu';
     summary = `Kedisiplinan (${futStats.dis}%) dan sportivitas tim (${futStats.spo}) sangat menonjol. Berbakat kuat memimpin kelompok dan organisasi siswa.`;
   }
 
@@ -1320,7 +1334,7 @@ export function analyzeTalent(
   if (actionPlan.length === 0) {
     if (primaryTrack === 'Bidang Olahraga') {
       actionPlan.push(
-        `Kembangkan potensi pada bidang ${student.primarySportInterest || 'olahraga pilihan'} melalui latihan teknik dan kelincahan 2x seminggu agar menembus nilai di atas 89 untuk rekomendasi seleksi tim.`,
+        `Kembangkan potensi pada bidang ${knownSportLabel} melalui latihan teknik dan kelincahan 2x seminggu agar menembus nilai di atas 89 untuk rekomendasi seleksi tim.`,
         'Jaga konsistensi kehadiran dan kebugaran fisik di setiap pertemuan praktik PJOK.'
       );
     } else if (primaryTrack === 'Bidang Akademik Olahraga') {
@@ -1330,7 +1344,7 @@ export function analyzeTalent(
       );
     } else {
       actionPlan.push(
-        `Salurkan kedisiplinan dan sportivitas melalui kegiatan ${student.nonAcademicActivity || 'OSIS / Paskibra'} serta peran koordinator lapangan di kelas ${student.className}.`,
+        `Salurkan kedisiplinan dan sportivitas melalui kegiatan organisasi sekolah serta peran koordinator lapangan di kelas ${student.className}.`,
         'Tingkatkan latihan teknik cabang olahraga pilihan agar nilai keterampilan mencapai kategori Sangat Baik (> 90).'
       );
     }

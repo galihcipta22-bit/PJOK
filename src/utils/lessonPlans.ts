@@ -19,6 +19,348 @@ export const LESSON_PLAN_MODELS = [
   'Teaching Games for Understanding (TGfU)',
 ] as const;
 
+export interface LearningModelInfo {
+  name: (typeof LESSON_PLAN_MODELS)[number];
+  shortTag: string;
+  summary: string;
+  syntax: string[];
+  bestFor: string;
+  strengths: string;
+  suitableTopics: string;
+}
+
+export const LESSON_PLAN_MODEL_DETAILS: readonly LearningModelInfo[] = [
+  {
+    name: 'Problem Based Learning (PBL)',
+    shortTag: 'Berbasis Masalah',
+    summary:
+      'Pembelajaran yang diawali dengan permasalahan nyata seputar gerak, kebugaran, atau kesehatan. Siswa menganalisis penyebab masalah, mencoba solusi gerak, lalu mengevaluasi hasilnya bersama.',
+    syntax: [
+      'Orientasi peserta didik pada masalah nyata/kasus gerak',
+      'Mengorganisasi siswa untuk belajar & berdiskusi dalam kelompok',
+      'Membimbing penyelidikan & percobaan solusi secara individu/kelompok',
+      'Mengembangkan dan menyajikan hasil pemecahan masalah/demonstrasi',
+      'Menganalisis dan mengevaluasi proses pemecahan masalah bersama guru',
+    ],
+    bestFor:
+      'Materi kesehatan remaja (gizi, NAPZA, P3K, pergaulan sehat), kebugaran jasmani, serta pemecahan kendala teknik dasar (mis. bola sering gagal melewati net).',
+    strengths:
+      'Melatih bernalar kritis, pemahaman konsep mendalam, dan kemampuan menerapkan PJOK dalam kehidupan sehari-hari.',
+    suitableTopics: 'Kesehatan, P3K, NAPZA, Gizi, Kebugaran Jasmani, Analisis Kesalahan Teknik',
+  },
+  {
+    name: 'Project Based Learning (PjBL)',
+    shortTag: 'Berbasis Proyek',
+    summary:
+      'Pembelajaran jangka pendek/menengah yang mendorong siswa merancang, melatih, dan menghasilkan produk nyata seperti rangkaian koreografi senam irama, program latihan kebugaran, atau kampanye hidup sehat.',
+    syntax: [
+      'Menentukan pertanyaan mendasar / tema proyek',
+      'Mendesain perencanaan proyek & pembagian peran kelompok',
+      'Menyusun jadwal latihan dan tahapan penyelesaian proyek',
+      'Memonitor perkembangan & memberi umpan balik selama proses',
+      'Menguji hasil / penampilan karya proyek di depan kelas',
+      'Evaluasi pengalaman dan refleksi bersama',
+    ],
+    bestFor:
+      'Senam irama/aktivitas ritmik, proyek rangkaian gerak kreatif, penyusunan jadwal latihan kebugaran pribadi, atau poster/video edukasi kesehatan.',
+    strengths:
+      'Menumbuhkan kreativitas, manajemen waktu, tanggung jawab, dan kolaborasi jangka panjang (Profil Pelajar Pancasila).',
+    suitableTopics: 'Senam Irama, Aktivitas Ritmik, Koreografi, Program Latihan, Poster/Video Kesehatan',
+  },
+  {
+    name: 'Discovery / Inquiry Learning',
+    shortTag: 'Penemuan Mandiri',
+    summary:
+      'Siswa diberi rangsangan dan tantangan gerak terbuka untuk menemukan sendiri prinsip, posisi tubuh paling efektif, atau aturan variasi permainan melalui eksplorasi dan pengamatan langsung.',
+    syntax: [
+      'Pemberian rangsangan (stimulasi / tantangan gerak awal)',
+      'Identifikasi masalah / merumuskan pertanyaan eksplorasi',
+      'Pengumpulan data melalui percobaan beberapa variasi gerak',
+      'Pengolahan data & perbandingan teknik mana yang paling efektif',
+      'Pembuktian (verifikasi) melalui praktik bersama teman/guru',
+      'Menarik kesimpulan konsep gerak secara mandiri',
+    ],
+    bestFor:
+      'Pola gerak dasar (lokomotor, non-lokomotor, manipulatif), eksplorasi keseimbangan/koordinasi, modifikasi alat atau lapangan, serta pemahaman konsep biomekanika sederhana.',
+    strengths:
+      'Ingatan gerak bertahan lebih lama karena siswa menemukan sendiri alasan di balik teknik yang benar.',
+    suitableTopics: 'Pola Gerak Dasar, Eksplorasi Gerak, Keseimbangan, Koordinasi, Modifikasi Permainan',
+  },
+  {
+    name: 'Cooperative Learning',
+    shortTag: 'Kerja Sama Tim',
+    summary:
+      'Pembelajaran dalam kelompok kecil yang saling bergantung positif. Setiap siswa punya peran (pelaku, pengamat, pencatat, penyemangat) untuk saling membantu menguasai materi bersama.',
+    syntax: [
+      'Menyampaikan tujuan pembelajaran & memotivasi siswa',
+      'Menyajikan informasi / demonstrasi singkat konsep & aturan tugas',
+      'Mengorganisasikan siswa ke dalam tim/kelompok belajar heterogen',
+      'Membimbing kelompok bekerja, berlatih, dan saling menilai (peer coaching)',
+      'Evaluasi hasil belajar / unjuk kerja antar kelompok',
+      'Memberikan penghargaan atas usaha, kemajuan, dan sportivitas tim',
+    ],
+    bestFor:
+      'Latihan berpasangan/berkelompok (passing, estafet, sirkuit kebugaran), kelas dengan kemampuan siswa beragam, serta penguatan sikap gotong royong dan tutor sebaya.',
+    strengths:
+      'Meningkatkan partisipasi aktif siswa yang pemalu/kurang mahir sekaligus melatih empati dan kepemimpinan.',
+    suitableTopics: 'Estafet, Latihan Berpasangan, Sirkuit Kebugaran, Permainan Tim, Tutor Sebaya',
+  },
+  {
+    name: 'Direct Instruction (Demonstrasi & Praktik)',
+    shortTag: 'Demonstrasi Terstruktur',
+    summary:
+      'Guru menjelaskan dan memperagakan teknik secara bertahap dan terukur, kemudian siswa menirukan melalui latihan terbimbing hingga mandiri dengan koreksi langsung dari guru.',
+    syntax: [
+      'Menyampaikan tujuan, manfaat, dan prosedur keselamatan kerja',
+      'Mendemonstrasikan teknik dasar secara utuh & bertahap (slow motion)',
+      'Latihan terbimbing dengan aba-aba dan koreksi langsung',
+      'Mengecek pemahaman & memberikan umpan balik korektif spesifik',
+      'Latihan lanjutan/mandiri secara berulang dengan target terukur',
+    ],
+    bestFor:
+      'Materi teknis dan berisiko keselamatan tinggi seperti atletik (lari cepat, lompat jauh, tolak peluru, lempar lembing), senam lantai (roll, meroda, kayang), renang, dan jurus dasar bela diri.',
+    strengths:
+      'Paling aman, efisien waktu, dan tepat untuk memastikan siswa menguasai pondasi teknik yang benar sejak awal.',
+    suitableTopics: 'Atletik, Senam Lantai, Renang/Akuatik, Pencak Silat/Bela Diri, Teknik Dasar Murni',
+  },
+  {
+    name: 'Teaching Games for Understanding (TGfU)',
+    shortTag: 'Permainan Taktis',
+    summary:
+      'Pendekatan khas PJOK yang memulai pembelajaran dari permainan modifikasi sederhana agar siswa memahami tujuan taktis ("mengapa" dan "kapan") terlebih dahulu sebelum memperdalam teknik ("bagaimana").',
+    syntax: [
+      'Pengenalan bentuk permainan modifikasi (small-sided game)',
+      'Apresiasi permainan: memahami aturan, sasaran, dan keselamatan',
+      'Kesadaran taktis: diskusi singkat strategi menyerang & bertahan',
+      'Pengambilan keputusan dalam situasi permainan nyata',
+      'Latihan penguatan keterampilan teknis sesuai kebutuhan permainan',
+      'Penerapan kembali dalam permainan utama dengan aturan yang disesuaikan',
+    ],
+    bestFor:
+      'Semua cabang permainan invasi (sepak bola, futsal, bola basket, bola tangan), permainan net (bola voli, bulu tangkis, tenis meja, sepak takraw), dan lapangan (kasti, rounders).',
+    strengths:
+      'Membuat siswa sangat antusias bergerak, cepat paham posisi/strategi permainan, dan tidak bosan dengan drill statis.',
+    suitableTopics: 'Sepak Bola, Futsal, Bola Voli, Basket, Bulu Tangkis, Tenis Meja, Kasti, Rounders',
+  },
+];
+
+export function getLearningModelDetail(modelName: string): LearningModelInfo | undefined {
+  const normalized = modelName.trim().toLowerCase();
+  return LESSON_PLAN_MODEL_DETAILS.find((m) => m.name.toLowerCase() === normalized);
+}
+
+export interface LearningModelRecommendation {
+  primary: (typeof LESSON_PLAN_MODELS)[number];
+  alternatives: (typeof LESSON_PLAN_MODELS)[number][];
+  reason: string;
+}
+
+export function recommendLearningModelForMaterial(
+  materialName: string,
+  materialDescription?: string
+): LearningModelRecommendation {
+  const text = `${materialName} ${materialDescription ?? ''}`.toLowerCase();
+
+  const matches = (keywords: string[]) => keywords.some((kw) => text.includes(kw));
+
+  // 1. Proyek / Ritmik / Senam Irama / Produk Kreatif
+  if (
+    matches([
+      'ritmik',
+      'irama',
+      'aerobik',
+      'koreografi',
+      'kreas',
+      'proyek',
+      'kampanye',
+      'poster',
+      'video',
+      'skj',
+      'senam kreasi',
+    ])
+  ) {
+    return {
+      primary: 'Project Based Learning (PjBL)',
+      alternatives: ['Cooperative Learning', 'Direct Instruction (Demonstrasi & Praktik)'],
+      reason:
+        'Materi ini paling kuat ketika siswa merancang, berlatih, dan menampilkan rangkaian gerak atau karya kelompok secara utuh.',
+    };
+  }
+
+  // 2. Permainan Invasi / Net / Lapangan (Bola Besar & Bola Kecil)
+  if (
+    matches([
+      'sepak bola',
+      'sepakbola',
+      'futsal',
+      'voli',
+      'volley',
+      'basket',
+      'bulu tangkis',
+      'bulutangkis',
+      'badminton',
+      'tenis meja',
+      'ping pong',
+      'pingpong',
+      'takraw',
+      'kasti',
+      'rounders',
+      'sofbol',
+      'softball',
+      'bola tangan',
+      'handball',
+      'permainan bola',
+      'invasi',
+      'permainan net',
+      'lapangan',
+    ])
+  ) {
+    return {
+      primary: 'Teaching Games for Understanding (TGfU)',
+      alternatives: ['Cooperative Learning', 'Problem Based Learning (PBL)'],
+      reason:
+        'Permainan modifikasi membantu siswa memahami taktik ruang, kerja tim, dan waktu yang tepat untuk memakai teknik dasar.',
+    };
+  }
+
+  // 3. Kesehatan, Gizi, P3K, NAPZA, Pergaulan Sehat
+  if (
+    matches([
+      'kesehatan',
+      'sehat',
+      'gizi',
+      'makanan',
+      'nutrisi',
+      'napza',
+      'narkoba',
+      'rokok',
+      'p3k',
+      'cedera',
+      'pertolongan',
+      'pergaulan',
+      'remaja',
+      'penyakit',
+      'hiv',
+      'sanitasi',
+      'pola hidup',
+      'budaya hidup',
+    ])
+  ) {
+    return {
+      primary: 'Problem Based Learning (PBL)',
+      alternatives: ['Discovery / Inquiry Learning', 'Project Based Learning (PjBL)'],
+      reason:
+        'Analisis kasus nyata membuat siswa berpikir kritis dan mampu mengambil keputusan hidup sehat di kehidupan sehari-hari.',
+    };
+  }
+
+  // 4. Senam Lantai, Atletik, Renang / Akuatik, Bela Diri (Fokus Teknik & Keselamatan)
+  if (
+    matches([
+      'atletik',
+      'lari',
+      'sprint',
+      'lompat',
+      'tolak peluru',
+      'peluru',
+      'lempar',
+      'lembing',
+      'cakram',
+      'jalan cepat',
+      'senam lantai',
+      'roll',
+      'guling',
+      'meroda',
+      'kayang',
+      'lilin',
+      'kangkang',
+      'renang',
+      'akuatik',
+      'air',
+      'pencak silat',
+      'silat',
+      'bela diri',
+      'beladiri',
+      'karate',
+      'taekwondo',
+    ])
+  ) {
+    if (matches(['estafet', 'sambung'])) {
+      return {
+        primary: 'Cooperative Learning',
+        alternatives: [
+          'Direct Instruction (Demonstrasi & Praktik)',
+          'Discovery / Inquiry Learning',
+        ],
+        reason:
+          'Nomor estafet menuntut koordinasi, komunikasi, dan sinkronisasi pergantian tongkat antar anggota tim.',
+      };
+    }
+    return {
+      primary: 'Direct Instruction (Demonstrasi & Praktik)',
+      alternatives: ['Cooperative Learning', 'Discovery / Inquiry Learning'],
+      reason:
+        'Teknik bertahap dan peragaan langsung dari guru menjaga keselamatan siswa serta mempercepat penguasaan gerak yang benar.',
+    };
+  }
+
+  // 5. Kebugaran Jasmani / TKJ / Sirkuit
+  if (
+    matches([
+      'kebugaran',
+      'tkj',
+      'sirkuit',
+      'circuit',
+      'daya tahan',
+      'kekuatan',
+      'kelenturan',
+      'kecepatan',
+      'kelincahan',
+      'push up',
+      'sit up',
+      'back up',
+      'shuttle',
+      'vo2',
+    ])
+  ) {
+    return {
+      primary: 'Problem Based Learning (PBL)',
+      alternatives: ['Cooperative Learning', 'Direct Instruction (Demonstrasi & Praktik)'],
+      reason:
+        'Siswa diajak memahami kondisi kebugaran pribadi dan memilih bentuk latihan tepat sasaran, lalu dipantau bersama.',
+    };
+  }
+
+  // 6. Gerak Dasar / Eksplorasi / Permainan Tradisional
+  if (
+    matches([
+      'tradisional',
+      'gerak dasar',
+      'lokomotor',
+      'manipulatif',
+      'keseimbangan',
+      'koordinasi',
+      'eksplorasi',
+      'modifikasi',
+    ])
+  ) {
+    return {
+      primary: 'Discovery / Inquiry Learning',
+      alternatives: ['Cooperative Learning', 'Teaching Games for Understanding (TGfU)'],
+      reason:
+        'Eksplorasi terbimbing memberi ruang siswa menemukan variasi gerak paling efektif dan menyenangkan secara mandiri.',
+    };
+  }
+
+  // Default fallback
+  return {
+    primary: 'Problem Based Learning (PBL)',
+    alternatives: ['Cooperative Learning', 'Teaching Games for Understanding (TGfU)'],
+    reason:
+      'Fleksibel untuk memadukan pemahaman konsep gerak, diskusi kelompok, dan praktik langsung sesuai kondisi kelas.',
+  };
+}
+
 export const LESSON_PLAN_DURATIONS = [
   '2 x 40 Menit (1 Pertemuan)',
   '3 x 40 Menit (1 Pertemuan)',

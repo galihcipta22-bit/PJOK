@@ -1251,5 +1251,82 @@ service cloud.firestore {
         );
       allow delete: if isValidId(shardId) && isAdmin();
     }
+
+    function isValidAchievementMediaDoc(data) {
+      return data.keys().hasAll(['id', 'reportId', 'kind', 'dataUrl', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'reportId', 'kind', 'dataUrl', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.reportId is string &&
+        data.reportId.size() > 0 &&
+        data.reportId.size() <= 128 &&
+        data.kind in ['cert', 'photo'] &&
+        data.dataUrl is string &&
+        data.dataUrl.size() > 20 &&
+        data.dataUrl.size() <= 240000 &&
+        data.dataUrl.matches('^data:image/.*') &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // Collection 27: /achievement_media/{assetId} (Compressed student proof images: certificate/medal/trophy & competition photo)
+    match /achievement_media/{assetId} {
+      allow get: if isValidId(assetId);
+      allow list: if isAdmin();
+      allow create: if isValidId(assetId) &&
+        isValidAchievementMediaDoc(incoming()) &&
+        incoming().id == assetId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(assetId) &&
+        isValidAchievementMediaDoc(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().reportId == existing().reportId &&
+        incoming().kind == existing().kind &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['dataUrl', 'updatedAt']);
+      allow delete: if isValidId(assetId) && isAdmin();
+    }
+
+    function isValidAchievementShardDoc(data) {
+      return data.keys().hasAll(['id', 'entries', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'entries', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidLmsShardId(data.id) &&
+        data.entries is map &&
+        data.entries.size() <= 120 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // Collection 28: /achievement_shards/{shardId} (10-shard achievement metadata keyed by opaque reportId+semesterSlug)
+    match /achievement_shards/{shardId} {
+      allow get: if isValidId(shardId) && isValidLmsShardId(shardId);
+      allow list: if isAdmin() && resource.data.id in [
+        'shard_0', 'shard_1', 'shard_2', 'shard_3', 'shard_4',
+        'shard_5', 'shard_6', 'shard_7', 'shard_8', 'shard_9'
+      ];
+      allow create: if isValidId(shardId) &&
+        isValidLmsShardId(shardId) &&
+        isValidAchievementShardDoc(incoming()) &&
+        incoming().id == shardId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(shardId) &&
+        isValidLmsShardId(shardId) &&
+        isValidAchievementShardDoc(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['entries', 'updatedAt']) &&
+        (
+          isAdmin() ||
+          (
+            incoming().entries.diff(existing().entries).affectedKeys().size() <= 1 &&
+            incoming().entries.size() >= existing().entries.size()
+          )
+        );
+      allow delete: if isValidId(shardId) && isAdmin();
+    }
   }
 }

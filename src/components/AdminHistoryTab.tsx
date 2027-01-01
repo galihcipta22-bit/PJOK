@@ -37,6 +37,7 @@ const SCOPE_BADGE_CLASSES: Record<ChangeHistoryScope, string> = {
   lms: 'bg-violet-50 text-violet-700 border-violet-200',
   exam: 'bg-fuchsia-50 text-fuchsia-700 border-fuchsia-200',
   futsal: 'bg-lime-50 text-lime-800 border-lime-200',
+  achievements: 'bg-amber-50 text-amber-800 border-amber-200',
   full: 'bg-slate-900 text-white border-slate-900',
   restore: 'bg-emerald-600 text-white border-emerald-600',
 };

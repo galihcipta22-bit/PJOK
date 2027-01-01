@@ -469,7 +469,7 @@ export async function exportStudentReportCardPdf(
   drawMetaPair(
     infoX + colW + 4,
     idY + 21.8,
-    'Minat Olahraga',
+    'Wali Kelas',
     student.primarySportInterest || '-',
     colW
   );
