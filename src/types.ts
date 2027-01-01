@@ -2,7 +2,12 @@ export type Gender = 'L' | 'P';
 
 export type AttendanceStatus = 'Hadir' | 'Terlambat' | 'Izin' | 'Sakit' | 'Alpa';
 
-export type AttendanceMethod = 'QR_SCAN' | 'RFID_TAP' | 'NFC_TAP' | 'MANUAL';
+export type AttendanceMethod =
+  | 'QR_SCAN'
+  | 'RFID_TAP'
+  | 'NFC_TAP'
+  | 'FACE_SCAN'
+  | 'MANUAL';
 
 export type MaterialCode = string;
 
@@ -710,4 +715,14 @@ export interface AdminDashboardPayload {
   aiReferenceHistory?: AiReferenceRecord[];
   lessonPlans?: LessonPlanRecord[];
   changeHistory?: ChangeHistoryEntry[];
+}
+
+export interface StudentFaceProfileRecord {
+  reportId: string;
+  studentId: string;
+  descriptor: number[];
+  sampleCount: number;
+  modelVersion: string;
+  enrolledBy: 'student' | 'admin';
+  enrolledAt: string;
 }

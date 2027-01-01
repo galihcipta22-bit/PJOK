@@ -209,7 +209,7 @@
         },
         "method": {
           "type": "string",
-          "enum": ["QR_SCAN", "RFID_TAP", "NFC_TAP", "MANUAL"],
+          "enum": ["QR_SCAN", "RFID_TAP", "NFC_TAP", "FACE_SCAN", "MANUAL"],
           "maxLength": 24
         },
         "whatsappNotified": { "type": "boolean" },
@@ -774,6 +774,18 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "entries", "createdAt", "updatedAt"]
+    },
+    "FaceProfileShard": {
+      "title": "FaceProfileShard",
+      "description": "10-shard non-PII normalized 128-D face descriptor embeddings keyed by opaque SHA-256 reportId hash (no raw photos)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 32, "pattern": "^shard_[0-9]$" },
+        "entries": { "type": "object", "description": "Map of hashed reportId -> compact StudentFaceProfileRecord" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "entries", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -876,6 +888,10 @@
     "/exam_attempt_shards/{shardId}": {
       "schema": { "$ref": "#/entities/ExamAttemptShard" },
       "description": "Sharded non-PII real-time exam attempt progress, scores, and question item analytics keyed by opaque reportId hash"
+    },
+    "/face_profile_shards/{shardId}": {
+      "schema": { "$ref": "#/entities/FaceProfileShard" },
+      "description": "Sharded non-PII 128-D face recognition descriptors (no raw selfie images) keyed by opaque SHA-256 reportId hash"
     }
   }
 }

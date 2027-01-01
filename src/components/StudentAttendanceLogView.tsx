@@ -24,6 +24,7 @@ import {
   resolveBehaviorGrade,
 } from '../utils/behaviorAssessment.ts';
 import { formatIndonesianDateLabel } from '../utils/pjokSchedule.ts';
+import { StudentFaceEnrollCard } from './StudentFaceEnrollCard.tsx';
 import { StudentIdCardModal } from './StudentIdCardModal.tsx';
 
 interface StudentAttendanceLogViewProps {
@@ -184,6 +185,9 @@ export function StudentAttendanceLogView({
           </div>
         </div>
       </section>
+
+      {/* Face Scan Enrollment Card */}
+      <StudentFaceEnrollCard student={student} />
 
       {/* Summary Header: Accumulated Average Behavior Grade + Attendance Totals */}
       <section className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-6">

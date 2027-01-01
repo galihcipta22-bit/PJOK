@@ -283,6 +283,7 @@ import {
   matchesTextColumnFilter,
 } from '../utils/tableFilter.ts';
 import { AdminExamAnalyticsPanel } from './AdminExamAnalyticsPanel.tsx';
+import { AdminFaceScanPanel } from './AdminFaceScanPanel.tsx';
 import { AdminFutsalTab } from './AdminFutsalTab.tsx';
 import { AdminHistoryTab } from './AdminHistoryTab.tsx';
 import { AdminOfflineExamPanel } from './AdminOfflineExamPanel.tsx';
@@ -722,7 +723,7 @@ export function AdminDashboard({
   const [attLogColFilters, setAttLogColFilters] = useState<{
     time: string;
     student: string;
-    method: 'ALL' | 'RFID_TAP' | 'QR_SCAN' | 'MANUAL';
+    method: 'ALL' | 'RFID_TAP' | 'QR_SCAN' | 'FACE_SCAN' | 'MANUAL';
     status: 'ALL' | 'Hadir' | 'Izin' | 'Sakit' | 'Alpa';
   }>({
     time: '',
@@ -8317,7 +8318,11 @@ export function AdminDashboard({
         }
         if (attLogColFilters.method !== 'ALL') {
           if (attLogColFilters.method === 'MANUAL') {
-            if (att.method === 'RFID_TAP' || att.method === 'QR_SCAN') {
+            if (
+              att.method === 'RFID_TAP' ||
+              att.method === 'QR_SCAN' ||
+              att.method === 'FACE_SCAN'
+            ) {
               return false;
             }
           } else if (att.method !== attLogColFilters.method) {
@@ -8827,7 +8832,7 @@ export function AdminDashboard({
       <div
         role="navigation"
         aria-label="Menu Utama Dashboard Admin"
-        className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 items-end gap-1 border-t border-slate-200/90 bg-white/95 px-2 pt-1.5 pb-[calc(0.45rem+env(safe-area-inset-bottom))] shadow-[0_-6px_24px_-6px_rgba(15,23,42,0.12)] backdrop-blur-md md:static md:z-auto md:mt-6 md:flex md:flex-wrap md:items-center md:gap-1 md:rounded-xl md:border md:border-slate-200 md:bg-white md:p-1.5 md:shadow-none md:backdrop-blur-none"
+        className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 items-end gap-1 border-t border-slate-200/90 bg-white/95 px-2 pt-1.5 pb-[calc(0.45rem+env(safe-area-inset-bottom))] shadow-[0_-6px_24px_-6px_rgba(15,23,42,0.12)] backdrop-blur-md md:static md:z-auto md:mt-6 md:flex md:flex-wrap md:items-center md:justify-center md:gap-1.5 md:rounded-2xl md:border md:border-slate-200 md:bg-white md:p-2 md:shadow-xs md:backdrop-blur-none"
       >
         {/* Mobile Order: Analitik | Nilai | [ABSENSI CENTER] | Jadwal | Hamburger */}
         {(
@@ -8975,9 +8980,9 @@ export function AdminDashboard({
                 title={item.label}
                 aria-label={item.label}
                 aria-current={active ? 'page' : undefined}
-                className={`group flex flex-col items-center justify-end whitespace-nowrap shrink-0 md:inline-flex md:h-auto md:w-auto md:flex-row md:gap-2 md:rounded-lg md:px-4 md:py-2 md:text-xs md:font-semibold ${item.mobileOrderClass} ${
+                className={`group flex flex-col items-center justify-end whitespace-nowrap shrink-0 transition-colors md:inline-flex md:h-10 md:w-10 md:flex-row md:items-center md:justify-center md:gap-0 md:rounded-xl md:p-0 lg:h-9 lg:w-auto lg:gap-1.5 lg:px-3.5 lg:py-0 lg:text-xs lg:font-semibold ${item.mobileOrderClass} ${
                   active
-                    ? 'md:bg-slate-900 md:text-white'
+                    ? 'md:bg-slate-900 md:text-white md:shadow-xs'
                     : 'md:text-slate-600 md:hover:bg-slate-100 md:hover:text-slate-900'
                 }`}
               >
@@ -8988,15 +8993,15 @@ export function AdminDashboard({
                       : 'bg-slate-900 text-white md:bg-transparent md:text-current'
                   }`}
                 >
-                  <Icon className="h-6 w-6 md:h-4 md:w-4" />
+                  <Icon className="h-6 w-6 md:h-4 md:w-4 md:shrink-0 lg:h-3.5 lg:w-3.5" />
                 </span>
                 <span
-                  className={`mt-1 text-[10px] font-bold leading-none md:mt-0 md:text-xs md:font-semibold ${
+                  className={`mt-1 text-[10px] font-bold leading-none md:mt-0 md:hidden lg:inline lg:text-xs lg:font-semibold ${
                     active ? 'text-emerald-700 md:text-white' : 'text-slate-700 md:text-current'
                   }`}
                 >
                   <span className="md:hidden">{item.mobileLabel}</span>
-                  <span className="hidden md:inline">{item.label}</span>
+                  <span className="hidden lg:inline">{item.label}</span>
                 </span>
               </button>
             );
@@ -9015,17 +9020,17 @@ export function AdminDashboard({
               aria-current={active ? 'page' : undefined}
               className={`${
                 item.mobilePrimary ? 'flex' : 'hidden'
-              } h-12 w-full flex-col items-center justify-center gap-1 rounded-xl transition-colors whitespace-nowrap shrink-0 md:inline-flex md:h-auto md:w-auto md:flex-row md:gap-2 md:rounded-lg md:px-4 md:py-2 md:text-xs md:font-semibold ${item.mobileOrderClass} ${
+              } h-12 w-full flex-col items-center justify-center gap-1 rounded-xl transition-colors whitespace-nowrap shrink-0 md:inline-flex md:h-10 md:w-10 md:flex-row md:items-center md:justify-center md:gap-0 md:rounded-xl md:p-0 lg:h-9 lg:w-auto lg:gap-1.5 lg:px-3.5 lg:py-0 lg:text-xs lg:font-semibold ${item.mobileOrderClass} ${
                 active
-                  ? 'bg-slate-900 text-white shadow-xs md:shadow-none'
+                  ? 'bg-slate-900 text-white shadow-xs'
                   : 'text-slate-500 hover:bg-slate-100 hover:text-slate-900 md:text-slate-600'
               }`}
             >
-              <Icon className="h-4 w-4" />
+              <Icon className="h-4 w-4 md:shrink-0 lg:h-3.5 lg:w-3.5" />
               <span className="text-[10px] font-semibold leading-none md:hidden">
                 {item.mobileLabel}
               </span>
-              <span className="hidden md:inline">{item.label}</span>
+              <span className="hidden lg:inline">{item.label}</span>
             </button>
           );
         })}
@@ -13939,6 +13944,28 @@ export function AdminDashboard({
                   </div>
                 </div>
               </div>
+
+              {/* Face Scan Camera Attendance Panel */}
+              <AdminFaceScanPanel
+                students={students}
+                classes={activeClasses}
+                defaultClassFilter={
+                  classFilter && classFilter !== 'Semua Kelas'
+                    ? classFilter
+                    : 'ALL'
+                }
+                attendanceDate={attendanceDate}
+                attendanceStatus={attendanceStatus}
+                existingAttendance={attendance}
+                voiceNotifEnabled={voiceNotifEnabled}
+                onToggleVoice={() => {
+                  unlockAttendanceAudio();
+                  setVoiceNotifEnabled((prev) => !prev);
+                }}
+                onMatchStudent={async (stu) => {
+                  await submitAttendanceScan(stu.nis, 'FACE_SCAN');
+                }}
+              />
             </div>
 
             {/* Live Attendance Log & Parent WhatsApp Dispatch Log */}
@@ -14292,6 +14319,7 @@ export function AdminDashboard({
                                     | 'ALL'
                                     | 'RFID_TAP'
                                     | 'QR_SCAN'
+                                    | 'FACE_SCAN'
                                     | 'MANUAL',
                                 }))
                               }
@@ -14301,6 +14329,7 @@ export function AdminDashboard({
                               <option value="ALL">Semua</option>
                               <option value="RFID_TAP">RFID/NFC</option>
                               <option value="QR_SCAN">QR Code</option>
+                              <option value="FACE_SCAN">Face Scan</option>
                               <option value="MANUAL">Manual</option>
                             </select>
                           </th>
@@ -14385,7 +14414,9 @@ export function AdminDashboard({
                                 ? 'RFID/NFC'
                                 : att.method === 'QR_SCAN'
                                   ? 'QR Code'
-                                  : 'Manual'}
+                                  : att.method === 'FACE_SCAN'
+                                    ? 'Face Scan'
+                                    : 'Manual'}
                             </td>
                             <td className="py-2.5 px-2 font-semibold">
                               {(() => {

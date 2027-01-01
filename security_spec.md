@@ -24,3 +24,5 @@
 14. Out-of-range TKJ scores (>100 or <0) or invalid `edcMethod` on `/tkj_records/{recordId}`: rejected by `isValidTkjRecord`.
 15. Unauthenticated `create`, `update`, `delete`, or `list` on `/public_schedule/{docId}`: rejected because only `get` is public (non-PII timetable) and all writes/lists require `isAdmin()`.
 16. Unauthenticated or non-admin read/write on `/pjok_agendas/{agendaId}` or malformed date/negative attendance count: rejected by `isAdmin()` and `isValidPjokAgendaDoc`.
+17. Unauthenticated bulk `list` or `delete` on `/face_profile_shards`: rejected because `list` and `delete` require `isAdmin()`.
+18. Non-admin update modifying more than 1 entry or shrinking `entries` map on `/face_profile_shards/{shardId}`: rejected by `affectedKeys().size() <= 1 && size() >= existing().entries.size()`.

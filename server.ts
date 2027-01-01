@@ -3216,7 +3216,9 @@ async function startServer() {
           ? 'Kartu RFID (USB Reader)'
           : resolvedMethod === 'NFC_TAP'
             ? 'Kartu NFC'
-            : 'QR Code';
+            : resolvedMethod === 'FACE_SCAN'
+              ? 'Face Scan (Wajah)'
+              : 'QR Code';
 
       const waMessage =
         resolvedStatus === 'Alpa'
