@@ -89,6 +89,11 @@ import {
   BEHAVIOR_GRADE_META,
   computeGradeBehaviorAverage,
 } from '../utils/behaviorAssessment.ts';
+import {
+  buildHomeroomWhatsappUrl,
+  resolveHomeroomName,
+  resolveHomeroomWhatsapp,
+} from '../utils/homeroomTeachers.ts';
 
 interface StudentPortalProps {
   token: string;
@@ -1061,11 +1066,35 @@ export function StudentPortal({
           <div>
             <p className="text-[11px] text-slate-500">Wali Kelas</p>
             <p className="mt-0.5 font-semibold text-slate-900 truncate">
-              {student.primarySportInterest || '-'}
+              {resolveHomeroomName(
+                student.className,
+                student.primarySportInterest
+              ) || '-'}
             </p>
-            <p className="font-mono text-[11px] text-slate-500 tabular-nums">
-              WA: {student.nonAcademicActivity || '-'}
-            </p>
+            {(() => {
+              const wa = resolveHomeroomWhatsapp(
+                student.className,
+                student.nonAcademicActivity
+              );
+              const waUrl = buildHomeroomWhatsappUrl(
+                student.className,
+                student.nonAcademicActivity
+              );
+              return wa && waUrl ? (
+                <a
+                  href={waUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-mono text-[11px] text-emerald-700 hover:underline tabular-nums"
+                >
+                  WA: {wa}
+                </a>
+              ) : (
+                <p className="font-mono text-[11px] text-slate-500 tabular-nums">
+                  WA: {wa || '-'}
+                </p>
+              );
+            })()}
           </div>
           <div>
             <p className="text-[11px] text-slate-500">Materi Terbaik</p>

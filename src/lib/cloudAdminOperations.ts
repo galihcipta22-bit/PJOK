@@ -49,6 +49,10 @@ import {
   normalizeExamSettings,
 } from '../utils/examBank.ts';
 import {
+  resolveHomeroomName,
+  resolveHomeroomWhatsapp,
+} from '../utils/homeroomTeachers.ts';
+import {
   DEFAULT_LMS_MODULES,
   MIN_LMS_LK2_QUESTIONS,
   buildLmsProgressEntryFromImportRow,
@@ -1028,8 +1032,14 @@ export function applySaveStudentCloudLocal(
       photoUrl: body.photoUrl || '',
       qrCodeValue: body.qrCodeValue?.trim() || `SMPN2PJOK:${body.nis.trim()}`,
       qrImageUrl: body.qrImageUrl || '',
-      primarySportInterest: body.primarySportInterest || '',
-      nonAcademicActivity: body.nonAcademicActivity || '',
+      primarySportInterest: resolveHomeroomName(
+        body.className,
+        body.primarySportInterest
+      ),
+      nonAcademicActivity: resolveHomeroomWhatsapp(
+        body.className,
+        body.nonAcademicActivity
+      ),
     };
     nextRawStudents = [...payload.students, created];
   }
@@ -1175,8 +1185,14 @@ export function applyImportStudentsCloudLocal(
           parentName: row.parentName?.trim() || `Wali ${name}`,
           parentWhatsapp: normalizePhone(row.parentWhatsapp || '6281200000000'),
           photoUrl: '',
-          primarySportInterest: row.primarySportInterest?.trim() || '',
-          nonAcademicActivity: row.nonAcademicActivity?.trim() || '',
+          primarySportInterest: resolveHomeroomName(
+            row.className || 'VII A',
+            row.primarySportInterest
+          ),
+          nonAcademicActivity: resolveHomeroomWhatsapp(
+            row.className || 'VII A',
+            row.nonAcademicActivity
+          ),
         });
         createdCount += 1;
       }
@@ -1229,8 +1245,14 @@ export function applyImportStudentsCloudLocal(
           parentName: row.parentName?.trim() || `Wali ${name}`,
           parentWhatsapp: normalizePhone(row.parentWhatsapp || '6281200000000'),
           photoUrl: '',
-          primarySportInterest: row.primarySportInterest?.trim() || '',
-          nonAcademicActivity: row.nonAcademicActivity?.trim() || '',
+          primarySportInterest: resolveHomeroomName(
+            row.className || 'VII A',
+            row.primarySportInterest
+          ),
+          nonAcademicActivity: resolveHomeroomWhatsapp(
+            row.className || 'VII A',
+            row.nonAcademicActivity
+          ),
         });
         createdCount += 1;
       }

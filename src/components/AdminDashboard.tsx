@@ -44,6 +44,7 @@ import {
   ScanLine,
   Search,
   Settings,
+  Share2,
   Trash2,
   Trophy,
   Upload,
@@ -199,6 +200,23 @@ import {
   normalizeTkjConfig,
 } from '../utils/tkjAssessment.ts';
 import {
+  buildHomeroomWhatsappUrl,
+  getDefaultHomeroomTeacher,
+  isDefaultHomeroomName,
+  isDefaultHomeroomWhatsapp,
+  isLegacyActivityPlaceholder,
+  isLegacySportPlaceholder,
+  resolveHomeroomName,
+  resolveHomeroomWhatsapp,
+} from '../utils/homeroomTeachers.ts';
+import {
+  buildDailyAttendanceRecapSummary,
+  buildDailyAttendanceWaMessage,
+  buildWhatsappShareUrl,
+  downloadDailyAttendanceRecapJpg,
+  downloadDailyAttendanceRecapPdf,
+} from '../utils/shareDownloadExports.ts';
+import {
   createEmptyVisitorStatsSummary,
   describeStudentPresence,
   isStudentCurrentlyOnline,
@@ -300,6 +318,7 @@ import { AdminHistoryTab } from './AdminHistoryTab.tsx';
 import { AdminOfflineExamPanel } from './AdminOfflineExamPanel.tsx';
 import { AdminResourcesTab } from './AdminResourcesTab.tsx';
 import { AdminScheduleTab } from './AdminScheduleTab.tsx';
+import { AdminShareDownloadTab } from './AdminShareDownloadTab.tsx';
 import { AdminTkjTab } from './AdminTkjTab.tsx';
 import { AdminVisitorStatsTab } from './AdminVisitorStatsTab.tsx';
 import { CloudImage, useResolvedMediaUrl } from './CloudImage.tsx';
@@ -394,6 +413,7 @@ type AdminTab =
   | 'lms'
   | 'futsal'
   | 'achievements'
+  | 'share'
   | 'history'
   | 'settings';
 
@@ -991,10 +1011,13 @@ export function AdminDashboard({
     photoUrl: '',
     qrCodeValue: '',
     qrImageUrl: '',
-    primarySportInterest: '',
-    nonAcademicActivity: '',
+    primarySportInterest:
+      getDefaultHomeroomTeacher(activeClasses[0] || 'VII A')?.name ?? '',
+    nonAcademicActivity:
+      getDefaultHomeroomTeacher(activeClasses[0] || 'VII A')?.whatsapp ?? '',
     pin: '123456',
   });
+  const [syncingHomeroom, setSyncingHomeroom] = useState(false);
   const [savingStudent, setSavingStudent] = useState(false);
   const [studentDirClassFilter, setStudentDirClassFilter] =
     useState<string>('Semua Kelas');
@@ -4921,10 +4944,12 @@ export function AdminDashboard({
         });
       }
 
+      const defaultClass = activeClasses[0] || 'VII A';
+      const defaultTeacher = getDefaultHomeroomTeacher(defaultClass);
       setEditingStudent({
         nis: '',
         name: '',
-        className: activeClasses[0] || 'VII A',
+        className: defaultClass,
         gender: 'L',
         rfidUid: '',
         parentName: '',
@@ -4932,8 +4957,8 @@ export function AdminDashboard({
         photoUrl: '',
         qrCodeValue: '',
         qrImageUrl: '',
-        primarySportInterest: '',
-        nonAcademicActivity: '',
+        primarySportInterest: defaultTeacher?.name ?? '',
+        nonAcademicActivity: defaultTeacher?.whatsapp ?? '',
         pin: '123456',
       });
       if (apiRes.reachable) {
@@ -4984,10 +5009,12 @@ export function AdminDashboard({
       }
 
       if (editingStudent.id === stu.id) {
+        const defaultClass = activeClasses[0] || 'VII A';
+        const defaultTeacher = getDefaultHomeroomTeacher(defaultClass);
         setEditingStudent({
           nis: '',
           name: '',
-          className: activeClasses[0] || 'VII A',
+          className: defaultClass,
           gender: 'L',
           rfidUid: '',
           parentName: '',
@@ -4995,8 +5022,8 @@ export function AdminDashboard({
           photoUrl: '',
           qrCodeValue: '',
           qrImageUrl: '',
-          primarySportInterest: '',
-          nonAcademicActivity: '',
+          primarySportInterest: defaultTeacher?.name ?? '',
+          nonAcademicActivity: defaultTeacher?.whatsapp ?? '',
           pin: '123456',
         });
       }
@@ -9297,6 +9324,15 @@ export function AdminDashboard({
               mobileOrderClass: '',
             },
             {
+              id: 'share',
+              label: 'Share & Download',
+              mobileLabel: 'Share',
+              icon: Share2,
+              mobilePrimary: false,
+              mobileCenter: false,
+              mobileOrderClass: '',
+            },
+            {
               id: 'history',
               label: 'Riwayat Perubahan',
               mobileLabel: 'Riwayat',
@@ -9398,6 +9434,7 @@ export function AdminDashboard({
             activeTab === 'lms' ||
             activeTab === 'futsal' ||
             activeTab === 'achievements' ||
+            activeTab === 'share' ||
             activeTab === 'history' ||
             activeTab === 'settings';
           return (
@@ -9472,6 +9509,7 @@ export function AdminDashboard({
                         : 'Prestasi',
                     icon: Award,
                   },
+                  { id: 'share', label: 'Share & Download', icon: Share2 },
                   { id: 'history', label: 'Riwayat Perubahan', icon: History },
                   { id: 'settings', label: 'Pengaturan & Logo', icon: Settings },
                 ] as const
@@ -13479,6 +13517,178 @@ export function AdminDashboard({
               </div>
             </div>
 
+            {/* Rekap Absensi Harian (PDF / JPEG) & Share WA Wali Kelas */}
+            {(() => {
+              const dailySummary = buildDailyAttendanceRecapSummary({
+                students,
+                attendance,
+                className: manualAttClassFilter,
+                date: attendanceDate,
+                draftStatusByStudentId: manualAttDrafts,
+                draftBehaviorByStudentId: manualAttBehaviorDrafts,
+                draftNoteByStudentId: manualAttNoteDrafts,
+              });
+              const portalUrl =
+                typeof window !== 'undefined' ? window.location.origin : '';
+              const waText = buildDailyAttendanceWaMessage({
+                settings,
+                summary: dailySummary,
+                materialTopic: manualAttMaterialTopic,
+                portalUrl,
+              });
+              const openClassWa = (clsName: string) => {
+                const clsSummary =
+                  clsName === manualAttClassFilter
+                    ? dailySummary
+                    : buildDailyAttendanceRecapSummary({
+                        students,
+                        attendance,
+                        className: clsName,
+                        date: attendanceDate,
+                        draftStatusByStudentId: manualAttDrafts,
+                        draftBehaviorByStudentId: manualAttBehaviorDrafts,
+                        draftNoteByStudentId: manualAttNoteDrafts,
+                      });
+                const text =
+                  clsName === manualAttClassFilter
+                    ? waText
+                    : buildDailyAttendanceWaMessage({
+                        settings,
+                        summary: clsSummary,
+                        materialTopic: manualAttMaterialTopic,
+                        portalUrl,
+                      });
+                const url = buildWhatsappShareUrl({
+                  phone: clsSummary.homeroomWhatsapp,
+                  text,
+                });
+                const a = document.createElement('a');
+                a.href = url;
+                a.target = '_blank';
+                a.rel = 'noopener noreferrer';
+                a.click();
+              };
+
+              return (
+                <div className="mt-3 rounded-xl border border-emerald-200 bg-emerald-50/60 p-3">
+                  <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold text-slate-900">
+                        <FileText className="h-3.5 w-3.5 shrink-0 text-emerald-700" />
+                        <span>
+                          Rekap Absensi Harian ({dailySummary.dateLabel})
+                        </span>
+                        <span className="rounded-md border border-emerald-200 bg-white px-1.5 py-0.5 text-[10px] font-bold text-emerald-800">
+                          {dailySummary.className === 'Semua Kelas'
+                            ? 'Semua Kelas'
+                            : `Kelas ${dailySummary.className}`}
+                        </span>
+                        {dailySummary.hasDraftChanges && (
+                          <span className="rounded-md border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                            Memuat draft
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-slate-700">
+                        <span>
+                          Wali Kelas:{' '}
+                          <strong className="text-slate-900">
+                            {dailySummary.homeroomName || '-'}
+                          </strong>
+                          {dailySummary.homeroomWhatsapp
+                            ? ` (${dailySummary.homeroomWhatsapp})`
+                            : ''}
+                        </span>
+                        <span className="hidden text-slate-300 sm:inline">•</span>
+                        <span className="font-mono text-[10px] font-bold text-emerald-800">
+                          H:{dailySummary.hadir}
+                        </span>
+                        <span className="font-mono text-[10px] font-bold text-amber-700">
+                          T:{dailySummary.terlambat}
+                        </span>
+                        <span className="font-mono text-[10px] font-bold text-blue-700">
+                          I:{dailySummary.izin}
+                        </span>
+                        <span className="font-mono text-[10px] font-bold text-violet-700">
+                          S:{dailySummary.sakit}
+                        </span>
+                        <span className="font-mono text-[10px] font-bold text-rose-700">
+                          A:{dailySummary.alpa}
+                        </span>
+                        <span className="font-mono text-[10px] font-semibold text-slate-500">
+                          Belum:{dailySummary.belum}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={dailySummary.total === 0}
+                        onClick={() =>
+                          downloadDailyAttendanceRecapPdf({
+                            settings,
+                            summary: dailySummary,
+                            materialTopic: manualAttMaterialTopic,
+                          })
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-white px-2.5 py-1.5 text-[11px] font-bold text-rose-700 transition hover:bg-rose-50 disabled:opacity-45 whitespace-nowrap"
+                      >
+                        <FileText className="h-3.5 w-3.5" />
+                        <span>Rekap PDF</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={dailySummary.total === 0}
+                        onClick={() =>
+                          downloadDailyAttendanceRecapJpg({
+                            settings,
+                            summary: dailySummary,
+                            materialTopic: manualAttMaterialTopic,
+                          })
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-sky-200 bg-white px-2.5 py-1.5 text-[11px] font-bold text-sky-700 transition hover:bg-sky-50 disabled:opacity-45 whitespace-nowrap"
+                      >
+                        <ImagePlus className="h-3.5 w-3.5" />
+                        <span>Rekap JPEG</span>
+                      </button>
+                      {dailySummary.className !== 'Semua Kelas' && (
+                        <button
+                          type="button"
+                          disabled={!dailySummary.homeroomWhatsapp}
+                          onClick={() => openClassWa(dailySummary.className)}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-bold text-white transition hover:bg-emerald-700 disabled:opacity-45 whitespace-nowrap"
+                        >
+                          <MessageCircle className="h-3.5 w-3.5" />
+                          <span>WA Wali Kelas {dailySummary.className}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {dailySummary.className === 'Semua Kelas' &&
+                    activeClasses.length > 0 && (
+                      <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-emerald-200/80 pt-2">
+                        <span className="text-[10px] font-bold uppercase tracking-wide text-emerald-800">
+                          Kirim WA Wali Kelas:
+                        </span>
+                        {activeClasses.map((cls) => (
+                          <button
+                            key={cls}
+                            type="button"
+                            onClick={() => openClassWa(cls)}
+                            className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-white px-2 py-1 text-[10px] font-bold text-emerald-800 transition hover:bg-emerald-100"
+                          >
+                            <MessageCircle className="h-3 w-3" />
+                            <span>{cls}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                </div>
+              );
+            })()}
+
             {/* Student Checklist Table (Desktop) & Cards (Mobile) */}
             <div className="mt-4 max-h-[420px] overflow-y-auto rounded-xl border border-slate-200">
               {manualAttStudents.length === 0 ? (
@@ -15024,12 +15234,32 @@ export function AdminDashboard({
                     required
                     list="student-class-options"
                     value={editingStudent.className}
-                    onChange={(e) =>
-                      setEditingStudent((p) => ({
-                        ...p,
-                        className: e.target.value,
-                      }))
-                    }
+                    onChange={(e) => {
+                      const nextClass = e.target.value;
+                      const nextTeacher = getDefaultHomeroomTeacher(nextClass);
+                      setEditingStudent((p) => {
+                        const shouldFillName =
+                          !p.primarySportInterest.trim() ||
+                          isLegacySportPlaceholder(p.primarySportInterest) ||
+                          isDefaultHomeroomName(p.primarySportInterest);
+                        const shouldFillWa =
+                          !p.nonAcademicActivity.trim() ||
+                          isLegacyActivityPlaceholder(p.nonAcademicActivity) ||
+                          isDefaultHomeroomWhatsapp(p.nonAcademicActivity);
+                        return {
+                          ...p,
+                          className: nextClass,
+                          primarySportInterest:
+                            shouldFillName && nextTeacher
+                              ? nextTeacher.name
+                              : p.primarySportInterest,
+                          nonAcademicActivity:
+                            shouldFillWa && nextTeacher
+                              ? nextTeacher.whatsapp
+                              : p.nonAcademicActivity,
+                        };
+                      });
+                    }}
                     placeholder="Contoh: VII A"
                     className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold"
                   />
@@ -15183,11 +15413,13 @@ export function AdminDashboard({
                 {editingStudent.id && (
                   <button
                     type="button"
-                    onClick={() =>
+                    onClick={() => {
+                      const defaultClass = activeClasses[0] || 'VII A';
+                      const defaultTeacher = getDefaultHomeroomTeacher(defaultClass);
                       setEditingStudent({
                         nis: '',
                         name: '',
-                        className: activeClasses[0] || 'VII A',
+                        className: defaultClass,
                         gender: 'L',
                         rfidUid: '',
                         parentName: '',
@@ -15195,11 +15427,11 @@ export function AdminDashboard({
                         photoUrl: '',
                         qrCodeValue: '',
                         qrImageUrl: '',
-                        primarySportInterest: '',
-                        nonAcademicActivity: '',
+                        primarySportInterest: defaultTeacher?.name ?? '',
+                        nonAcademicActivity: defaultTeacher?.whatsapp ?? '',
                         pin: '123456',
-                      })
-                    }
+                      });
+                    }}
                     className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700"
                   >
                     Batal
@@ -15347,6 +15579,79 @@ export function AdminDashboard({
                     className="hidden"
                   />
                 </label>
+                <button
+                  type="button"
+                  disabled={syncingHomeroom || students.length === 0}
+                  onClick={async () => {
+                    setSyncingHomeroom(true);
+                    setFeedbackBanner(null);
+                    try {
+                      let updatedCount = 0;
+                      const nextStudents = payload.students.map((stu) => {
+                        const teacher = getDefaultHomeroomTeacher(stu.className);
+                        if (!teacher) return stu;
+                        const nextName = resolveHomeroomName(
+                          stu.className,
+                          stu.primarySportInterest
+                        );
+                        const nextWa = resolveHomeroomWhatsapp(
+                          stu.className,
+                          stu.nonAcademicActivity
+                        );
+                        const targetName =
+                          isLegacySportPlaceholder(stu.primarySportInterest) ||
+                          isDefaultHomeroomName(stu.primarySportInterest)
+                            ? teacher.name
+                            : nextName;
+                        const targetWa =
+                          isLegacyActivityPlaceholder(stu.nonAcademicActivity) ||
+                          isDefaultHomeroomWhatsapp(stu.nonAcademicActivity)
+                            ? teacher.whatsapp
+                            : nextWa;
+                        if (
+                          targetName !== stu.primarySportInterest ||
+                          targetWa !== stu.nonAcademicActivity
+                        ) {
+                          updatedCount += 1;
+                          return {
+                            ...stu,
+                            primarySportInterest: targetName,
+                            nonAcademicActivity: targetWa,
+                          };
+                        }
+                        return stu;
+                      });
+                      if (onCommitCloudPayload) {
+                        await onCommitCloudPayload(
+                          { ...payload, students: nextStudents },
+                          'students'
+                        );
+                      }
+                      setFeedbackBanner({
+                        type: 'success',
+                        text:
+                          updatedCount > 0
+                            ? `Berhasil menyinkronkan Wali Kelas & No. WA default (VII A–VII G) pada ${updatedCount} data siswa.`
+                            : 'Seluruh data siswa kelas VII A–VII G sudah sinkron dengan Wali Kelas default.',
+                      });
+                    } catch (err) {
+                      setFeedbackBanner({
+                        type: 'error',
+                        text:
+                          err instanceof Error
+                            ? err.message
+                            : 'Gagal menyinkronkan Wali Kelas default.',
+                      });
+                    } finally {
+                      setSyncingHomeroom(false);
+                    }
+                  }}
+                  title="Terapkan & simpan nama Wali Kelas serta No. WA default kelas VII A–VII G ke seluruh siswa"
+                  className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1.5 text-[11px] font-semibold text-sky-800 hover:bg-sky-100 disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${syncingHomeroom ? 'animate-spin' : ''}`} />
+                  <span>{syncingHomeroom ? 'Menyinkronkan...' : 'Sync Wali Kelas VII A–G'}</span>
+                </button>
               </div>
             </div>
 
@@ -15546,6 +15851,23 @@ export function AdminDashboard({
                           >
                             {presenceInfo.detailText}
                           </p>
+                          {(() => {
+                            const wkName = resolveHomeroomName(
+                              stu.className,
+                              stu.primarySportInterest
+                            );
+                            const wkWa = resolveHomeroomWhatsapp(
+                              stu.className,
+                              stu.nonAcademicActivity
+                            );
+                            if (!wkName && !wkWa) return null;
+                            return (
+                              <p className="mt-0.5 text-[11px] text-slate-600 truncate">
+                                Wali Kelas: <span className="font-semibold text-slate-800">{wkName || '-'}</span>
+                                {wkWa ? ` · WA ${wkWa}` : ''}
+                              </p>
+                            );
+                          })()}
                         </div>
                       </div>
                     </div>
@@ -15625,8 +15947,14 @@ export function AdminDashboard({
                               photoUrl: stu.photoUrl,
                               qrCodeValue: stu.qrCodeValue || '',
                               qrImageUrl: stu.qrImageUrl || '',
-                              primarySportInterest: stu.primarySportInterest,
-                              nonAcademicActivity: stu.nonAcademicActivity,
+                              primarySportInterest: resolveHomeroomName(
+                                stu.className,
+                                stu.primarySportInterest
+                              ),
+                              nonAcademicActivity: resolveHomeroomWhatsapp(
+                                stu.className,
+                                stu.nonAcademicActivity
+                              ),
                               pin: '',
                             })
                           }
@@ -19249,6 +19577,38 @@ export function AdminDashboard({
         />
       )}
 
+      {/* Tab: Share & Download */}
+      {activeTab === 'share' && (
+        <AdminShareDownloadTab
+          settings={settings}
+          students={students}
+          grades={payload.grades}
+          attendance={payload.attendance}
+          availableClasses={activeClasses}
+          availableSemesters={availableSemesters}
+          semesterKkm={semesterKkm}
+          classKkm={classKkm}
+          availableMaterials={availableMaterials}
+          semesterMaterials={semesterMaterials}
+          lmsModules={lmsModules}
+          studentLmsProgress={studentLmsProgress}
+          examSettings={examSettings}
+          examQuestions={examQuestions}
+          tkjConfig={tkjConfig}
+          tkjRecords={tkjRecords}
+          pjokAgendas={pjokAgendas}
+          teachingResources={teachingResources}
+          lessonPlans={lessonPlans}
+          getMaterialsForSemester={(sem) =>
+            resolveActiveMaterialsForSemester(
+              availableMaterials,
+              semesterMaterials,
+              sem
+            )
+          }
+        />
+      )}
+
       {/* Tab: (TKJ) - Tes Kebugaran Jasmani */}
       {activeTab === 'tkj' && (
         <AdminTkjTab
@@ -19576,11 +19936,35 @@ export function AdminDashboard({
               <div className="min-w-0">
                 <p className="text-[11px] text-slate-500">Wali Kelas</p>
                 <p className="mt-0.5 truncate font-semibold text-slate-900">
-                  {detailStudent.primarySportInterest || '-'}
+                  {resolveHomeroomName(
+                    detailStudent.className,
+                    detailStudent.primarySportInterest
+                  ) || '-'}
                 </p>
-                <p className="truncate font-mono text-[11px] text-slate-500">
-                  WA: {detailStudent.nonAcademicActivity || '-'}
-                </p>
+                {(() => {
+                  const wa = resolveHomeroomWhatsapp(
+                    detailStudent.className,
+                    detailStudent.nonAcademicActivity
+                  );
+                  const waUrl = buildHomeroomWhatsappUrl(
+                    detailStudent.className,
+                    detailStudent.nonAcademicActivity
+                  );
+                  return wa && waUrl ? (
+                    <a
+                      href={waUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="block truncate font-mono text-[11px] text-emerald-700 hover:underline"
+                    >
+                      WA: {wa}
+                    </a>
+                  ) : (
+                    <p className="truncate font-mono text-[11px] text-slate-500">
+                      WA: {wa || '-'}
+                    </p>
+                  );
+                })()}
               </div>
               <div className="min-w-0">
                 <p className="text-[11px] text-slate-500">RFID &amp; Kode QR</p>
@@ -20833,7 +21217,10 @@ export function AdminDashboard({
                                 <td className="px-3 py-2">{r.className}</td>
                                 <td className="px-3 py-2 font-mono">{r.gender}</td>
                                 <td className="px-3 py-2">
-                                  {r.primarySportInterest || '-'}
+                                  {resolveHomeroomName(
+                                    r.className,
+                                    r.primarySportInterest
+                                  ) || '-'}
                                 </td>
                               </tr>
                             ))}

@@ -70,6 +70,10 @@ import {
   recomputeTkjRecordScores,
 } from '../utils/tkjAssessment.ts';
 import {
+  resolveHomeroomName,
+  resolveHomeroomWhatsapp,
+} from '../utils/homeroomTeachers.ts';
+import {
   STUDENT_PRESENCE_ONLINE_TTL_MS,
   createEmptyVisitorDailyStats,
   createEmptyVisitorStatsSummary,
@@ -1024,8 +1028,14 @@ function buildStudentReportPayload(params: {
       photoUrl: student.photoUrl || '',
       qrCodeValue: student.qrCodeValue || `SMPN2PJOK:${student.nis}`,
       qrImageUrl: student.qrImageUrl || '',
-      primarySportInterest: student.primarySportInterest,
-      nonAcademicActivity: student.nonAcademicActivity,
+      primarySportInterest: resolveHomeroomName(
+        student.className,
+        student.primarySportInterest
+      ),
+      nonAcademicActivity: resolveHomeroomWhatsapp(
+        student.className,
+        student.nonAcademicActivity
+      ),
     },
     settings: buildPublicSettings(settings, false),
     grades: cleanGrades,
@@ -3212,11 +3222,14 @@ export async function syncGradeDeltaToCloud(params: {
               200
             ),
             qrImageUrl: (stu.qrImageUrl || '').slice(0, 500),
-            primarySportInterest: (stu.primarySportInterest || '').slice(
-              0,
-              80
-            ),
-            nonAcademicActivity: (stu.nonAcademicActivity || '').slice(0, 120),
+            primarySportInterest: resolveHomeroomName(
+              stu.className,
+              stu.primarySportInterest
+            ).slice(0, 80),
+            nonAcademicActivity: resolveHomeroomWhatsapp(
+              stu.className,
+              stu.nonAcademicActivity
+            ).slice(0, 120),
           };
           if (existingStuMap.get(sId)) {
             stuBatch.update(ref, { ...stuFields, updatedAt: serverTimestamp() });
@@ -4895,8 +4908,14 @@ export async function syncStudentsDeltaToCloud(
         photoUrl: (stu.photoUrl || '').slice(0, 500),
         qrCodeValue: (stu.qrCodeValue || `SMPN2PJOK:${safeNis}`).slice(0, 200),
         qrImageUrl: (stu.qrImageUrl || '').slice(0, 500),
-        primarySportInterest: (stu.primarySportInterest || '').slice(0, 80),
-        nonAcademicActivity: (stu.nonAcademicActivity || '').slice(0, 120),
+        primarySportInterest: resolveHomeroomName(
+          safeClass,
+          stu.primarySportInterest
+        ).slice(0, 80),
+        nonAcademicActivity: resolveHomeroomWhatsapp(
+          safeClass,
+          stu.nonAcademicActivity
+        ).slice(0, 120),
       };
       const existing = existingStudentMap.get(stu.id);
       if (existing) {
@@ -5414,8 +5433,14 @@ async function syncFullDatabaseToCloudInternal(
       photoUrl: (stu.photoUrl || '').slice(0, 500),
       qrCodeValue: (stu.qrCodeValue || `SMPN2PJOK:${safeNis}`).slice(0, 200),
       qrImageUrl: (stu.qrImageUrl || '').slice(0, 500),
-      primarySportInterest: (stu.primarySportInterest || '').slice(0, 80),
-      nonAcademicActivity: (stu.nonAcademicActivity || '').slice(0, 120),
+      primarySportInterest: resolveHomeroomName(
+        safeClass,
+        stu.primarySportInterest
+      ).slice(0, 80),
+      nonAcademicActivity: resolveHomeroomWhatsapp(
+        safeClass,
+        stu.nonAcademicActivity
+      ).slice(0, 120),
     };
     const existing = existingStudentMap.get(stu.id);
     if (existing) {
@@ -6087,8 +6112,14 @@ export async function loadAdminDashboardFromCloud(
       photoUrl: String(data.photoUrl ?? ''),
       qrCodeValue: String(data.qrCodeValue ?? ''),
       qrImageUrl: String(data.qrImageUrl ?? ''),
-      primarySportInterest: String(data.primarySportInterest ?? ''),
-      nonAcademicActivity: String(data.nonAcademicActivity ?? ''),
+      primarySportInterest: resolveHomeroomName(
+        String(data.className ?? 'VII A'),
+        String(data.primarySportInterest ?? '')
+      ),
+      nonAcademicActivity: resolveHomeroomWhatsapp(
+        String(data.className ?? 'VII A'),
+        String(data.nonAcademicActivity ?? '')
+      ),
     };
   });
 

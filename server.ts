@@ -40,6 +40,10 @@ import {
   saveCustomDefaultSnapshot,
   saveDb,
 } from './src/server/db.ts';
+import {
+  resolveHomeroomName,
+  resolveHomeroomWhatsapp,
+} from './src/utils/homeroomTeachers.ts';
 import type {
   AiReferenceRecord,
   AttendanceMethod,
@@ -2926,8 +2930,14 @@ async function startServer() {
       photoUrl: body.photoUrl || '',
       qrCodeValue: body.qrCodeValue?.trim() || `SMPN2PJOK:${body.nis.trim()}`,
       qrImageUrl: body.qrImageUrl || '',
-      primarySportInterest: body.primarySportInterest || '',
-      nonAcademicActivity: body.nonAcademicActivity || '',
+      primarySportInterest: resolveHomeroomName(
+        body.className,
+        body.primarySportInterest
+      ),
+      nonAcademicActivity: resolveHomeroomWhatsapp(
+        body.className,
+        body.nonAcademicActivity
+      ),
       pinHash: hashSecret(body.pin?.trim() || '123456'),
     };
     db.students.push(created);
@@ -3023,8 +3033,14 @@ async function startServer() {
               row.parentWhatsapp || '6281200000000'
             ),
             photoUrl: '',
-            primarySportInterest: row.primarySportInterest?.trim() || '',
-            nonAcademicActivity: row.nonAcademicActivity?.trim() || '',
+            primarySportInterest: resolveHomeroomName(
+              row.className || 'VII A',
+              row.primarySportInterest
+            ),
+            nonAcademicActivity: resolveHomeroomWhatsapp(
+              row.className || 'VII A',
+              row.nonAcademicActivity
+            ),
             pinHash: hashSecret('123456'),
           });
           createdCount += 1;
@@ -3081,8 +3097,14 @@ async function startServer() {
               row.parentWhatsapp || '6281200000000'
             ),
             photoUrl: '',
-            primarySportInterest: row.primarySportInterest?.trim() || '',
-            nonAcademicActivity: row.nonAcademicActivity?.trim() || '',
+            primarySportInterest: resolveHomeroomName(
+              row.className || 'VII A',
+              row.primarySportInterest
+            ),
+            nonAcademicActivity: resolveHomeroomWhatsapp(
+              row.className || 'VII A',
+              row.nonAcademicActivity
+            ),
             pinHash: hashSecret('123456'),
           });
           createdCount += 1;
@@ -7570,8 +7592,14 @@ async function startServer() {
           photoUrl: String(s.photoUrl ?? ''),
           qrCodeValue: String(s.qrCodeValue ?? ''),
           qrImageUrl: String(s.qrImageUrl ?? ''),
-          primarySportInterest: String(s.primarySportInterest ?? ''),
-          nonAcademicActivity: String(s.nonAcademicActivity ?? ''),
+          primarySportInterest: resolveHomeroomName(
+            String(s.className ?? 'VII A'),
+            String(s.primarySportInterest ?? '')
+          ),
+          nonAcademicActivity: resolveHomeroomWhatsapp(
+            String(s.className ?? 'VII A'),
+            String(s.nonAcademicActivity ?? '')
+          ),
           pinHash: existingPinMap.get(id) || hashSecret('123456'),
         };
       });

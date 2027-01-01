@@ -24,6 +24,7 @@ import {
   getAutoBehaviorDescription,
   resolveBehaviorGrade,
 } from './behaviorAssessment.ts';
+import { resolveHomeroomName } from './homeroomTeachers.ts';
 import {
   getPengetahuanDescription,
   getPraktikDescription,
@@ -470,7 +471,7 @@ export async function exportStudentReportCardPdf(
     infoX + colW + 4,
     idY + 21.8,
     'Wali Kelas',
-    student.primarySportInterest || '-',
+    resolveHomeroomName(student.className, student.primarySportInterest) || '-',
     colW
   );
 

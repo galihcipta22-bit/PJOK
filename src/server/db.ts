@@ -33,6 +33,11 @@ import {
   normalizeLessonPlanList,
 } from '../utils/lessonPlans.ts';
 import {
+  getDefaultHomeroomTeacher,
+  resolveHomeroomName,
+  resolveHomeroomWhatsapp,
+} from '../utils/homeroomTeachers.ts';
+import {
   MAX_CHANGE_HISTORY_ENTRIES,
   normalizeChangeHistoryList,
 } from '../utils/changeHistory.ts';
@@ -827,11 +832,20 @@ function createSeedDatabase(): DatabaseState {
   }
 
   const defaultPinHash = hashSecret('123456');
-  const students: StoredStudent[] = rawStudents.map((s, idx) => ({
-    ...s,
-    id: `stu-${idx + 1}`,
-    pinHash: defaultPinHash,
-  }));
+  const students: StoredStudent[] = rawStudents.map((s, idx) => {
+    const teacher = getDefaultHomeroomTeacher(s.className);
+    return {
+      ...s,
+      primarySportInterest: teacher
+        ? teacher.name
+        : resolveHomeroomName(s.className, s.primarySportInterest),
+      nonAcademicActivity: teacher
+        ? teacher.whatsapp
+        : resolveHomeroomWhatsapp(s.className, s.nonAcademicActivity),
+      id: `stu-${idx + 1}`,
+      pinHash: defaultPinHash,
+    };
+  });
 
   const grades: GradeRecord[] = [];
   const attendance: AttendanceRecord[] = [];

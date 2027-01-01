@@ -21,6 +21,11 @@ import {
 } from './pjokSchedule.ts';
 import { PJOK_MATERIALS } from './athleteAnalytics.ts';
 import {
+  getDefaultHomeroomTeacher,
+  resolveHomeroomName,
+  resolveHomeroomWhatsapp,
+} from './homeroomTeachers.ts';
+import {
   getPengetahuanDescription,
   getPraktikDescription,
   resolveUnifiedPengetahuanScore,
@@ -568,8 +573,11 @@ export function exportStudentsToFile(
     Kode_QR: s.qrCodeValue || `SMPN2PJOK:${s.nis}`,
     Nama_Orang_Tua: s.parentName,
     No_WA_Orang_Tua: s.parentWhatsapp,
-    Nama_Wali_Kelas: s.primarySportInterest,
-    No_WA_Wali_Kelas: s.nonAcademicActivity,
+    Nama_Wali_Kelas: resolveHomeroomName(s.className, s.primarySportInterest),
+    No_WA_Wali_Kelas: resolveHomeroomWhatsapp(
+      s.className,
+      s.nonAcademicActivity
+    ),
   }));
 
   const worksheet = XLSX.utils.json_to_sheet(rows);
@@ -597,8 +605,8 @@ export function downloadStudentImportTemplate() {
       Kode_QR: 'SMPN2PJOK:262707001',
       Nama_Orang_Tua: 'Bpk. Hendra Nugroho',
       No_WA_Orang_Tua: '6281234567801',
-      Nama_Wali_Kelas: 'Ibu Siti Aminah, S.Pd.',
-      No_WA_Wali_Kelas: '6281234567901',
+      Nama_Wali_Kelas: getDefaultHomeroomTeacher('VII A')?.name ?? '',
+      No_WA_Wali_Kelas: getDefaultHomeroomTeacher('VII A')?.whatsapp ?? '',
     },
     {
       NISN: '262707002',
@@ -609,8 +617,8 @@ export function downloadStudentImportTemplate() {
       Kode_QR: 'SMPN2PJOK:262707002',
       Nama_Orang_Tua: 'Ibu Ratna Dewi',
       No_WA_Orang_Tua: '6281234567802',
-      Nama_Wali_Kelas: 'Bpk. Dedi Kurniawan, S.Pd.',
-      No_WA_Wali_Kelas: '6281234567902',
+      Nama_Wali_Kelas: getDefaultHomeroomTeacher('VII B')?.name ?? '',
+      No_WA_Wali_Kelas: getDefaultHomeroomTeacher('VII B')?.whatsapp ?? '',
     },
   ];
   const worksheet = XLSX.utils.json_to_sheet(sampleRows);
@@ -648,10 +656,12 @@ export async function parseStudentSpreadsheetFile(file: File) {
         .trim()
         .toUpperCase();
 
+      const className = String(row.Kelas ?? row.className ?? 'VII A').trim();
+
       return {
         nis,
         name,
-        className: String(row.Kelas ?? row.className ?? 'VII A').trim(),
+        className,
         gender: (rawGender.startsWith('P') ? 'P' : 'L') as 'L' | 'P',
         rfidUid: String(
           row.UID_RFID ?? row.RFID ?? row.rfidUid ?? ''
@@ -669,22 +679,28 @@ export async function parseStudentSpreadsheetFile(file: File) {
             row.parentWhatsapp ??
             ''
         ).trim(),
-        primarySportInterest: String(
-          row.Nama_Wali_Kelas ??
-            row.Wali_Kelas ??
-            row.Minat_Olahraga ??
-            row.Olahraga ??
-            row.primarySportInterest ??
-            ''
-        ).trim(),
-        nonAcademicActivity: String(
-          row.No_WA_Wali_Kelas ??
-            row.WA_Wali_Kelas ??
-            row.Aktivitas_Non_Akademik ??
-            row.Ekstrakurikuler ??
-            row.nonAcademicActivity ??
-            ''
-        ).trim(),
+        primarySportInterest: resolveHomeroomName(
+          className,
+          String(
+            row.Nama_Wali_Kelas ??
+              row.Wali_Kelas ??
+              row.Minat_Olahraga ??
+              row.Olahraga ??
+              row.primarySportInterest ??
+              ''
+          ).trim()
+        ),
+        nonAcademicActivity: resolveHomeroomWhatsapp(
+          className,
+          String(
+            row.No_WA_Wali_Kelas ??
+              row.WA_Wali_Kelas ??
+              row.Aktivitas_Non_Akademik ??
+              row.Ekstrakurikuler ??
+              row.nonAcademicActivity ??
+              ''
+          ).trim()
+        ),
       };
     })
     .filter((r) => r.nis && r.name);
