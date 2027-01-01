@@ -17,6 +17,7 @@ import type {
   StudentRecord,
 } from '../types.ts';
 import {
+  computeStudentFaceReportId,
   deleteStudentFaceProfileCloud,
   subscribeFaceProfilesCloud,
 } from '../lib/faceProfileStore.ts';
@@ -26,11 +27,19 @@ import {
   findBestFaceMatch,
   formatFaceEnrolledAt,
   loadFaceModels,
+  mapBoxToCoverCanvas,
 } from '../utils/faceRecognition.ts';
 import { FaceEnrollModal } from './StudentFaceEnrollCard.tsx';
 
 const CONFIRM_STREAK_REQUIRED = 2;
 const STUDENT_COOLDOWN_MS = 6000;
+
+export interface FaceScanMatchResult {
+  ok: boolean;
+  alreadyAttended?: boolean;
+  status?: AttendanceStatus;
+  message?: string;
+}
 
 interface AdminFaceScanPanelProps {
   students: StudentRecord[];
@@ -41,7 +50,7 @@ interface AdminFaceScanPanelProps {
   existingAttendance: AttendanceRecord[];
   voiceNotifEnabled: boolean;
   onToggleVoice: () => void;
-  onMatchStudent: (student: StudentRecord) => Promise<void> | void;
+  onMatchStudent: (student: StudentRecord) => Promise<FaceScanMatchResult | void>;
 }
 
 export function AdminFaceScanPanel({
@@ -64,12 +73,25 @@ export function AdminFaceScanPanel({
   const cooldownMapRef = useRef<Map<string, number>>(new Map());
   const busyScanRef = useRef<boolean>(false);
 
+  const [profilesByReportId, setProfilesByReportId] = useState<
+    Map<string, StudentFaceProfileRecord>
+  >(new Map());
   const [profilesByStudentId, setProfilesByStudentId] = useState<
     Map<string, StudentFaceProfileRecord>
   >(new Map());
+  const [reportIdByStudentId, setReportIdByStudentId] = useState<
+    Map<string, string>
+  >(new Map());
+  const [studentByReportId, setStudentByReportId] = useState<
+    Map<string, StudentRecord>
+  >(new Map());
+
   const [scanClassFilter, setScanClassFilter] = useState<string>(
     defaultClassFilter || 'ALL'
   );
+  const [cameraDevices, setCameraDevices] = useState<MediaDeviceInfo[]>([]);
+  const [selectedDeviceId, setSelectedDeviceId] = useState<string>('');
+  const [activeStream, setActiveStream] = useState<MediaStream | null>(null);
   const [cameraActive, setCameraActive] = useState<boolean>(false);
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
   const [loadingModel, setLoadingModel] = useState<boolean>(false);
@@ -79,7 +101,8 @@ export function AdminFaceScanPanel({
     name: string;
     className: string;
     similarityPct: number;
-    alreadyAttended: boolean;
+    tone: 'success' | 'info' | 'error';
+    text: string;
   } | null>(null);
 
   const [showRoster, setShowRoster] = useState<boolean>(false);
@@ -94,10 +117,42 @@ export function AdminFaceScanPanel({
     }
   }, [defaultClassFilter]);
 
+  // Precompute SHA-256 reportId lookup for every student so matching survives
+  // cross-device syncs and CSV re-imports even if internal studentId changes.
+  useEffect(() => {
+    let active = true;
+    void Promise.all(
+      students.map(async (s) => ({
+        student: s,
+        reportId: await computeStudentFaceReportId(s.nis),
+      }))
+    ).then((pairs) => {
+      if (!active) return;
+      const rByS = new Map<string, string>();
+      const sByR = new Map<string, StudentRecord>();
+      pairs.forEach(({ student, reportId }) => {
+        rByS.set(student.id, reportId);
+        sByR.set(reportId, student);
+      });
+      setReportIdByStudentId(rByS);
+      setStudentByReportId(sByR);
+    });
+    return () => {
+      active = false;
+    };
+  }, [students]);
+
   // Live Firestore subscription to all 10 face profile shards
   useEffect(() => {
-    const unsub = subscribeFaceProfilesCloud((map) => {
-      setProfilesByStudentId(map);
+    const unsub = subscribeFaceProfilesCloud((byStudentId) => {
+      const byReportId = new Map<string, StudentFaceProfileRecord>();
+      byStudentId.forEach((profile) => {
+        if (profile.reportId) {
+          byReportId.set(profile.reportId, profile);
+        }
+      });
+      setProfilesByStudentId(byStudentId);
+      setProfilesByReportId(byReportId);
     });
     return () => unsub();
   }, []);
@@ -118,6 +173,18 @@ export function AdminFaceScanPanel({
     return map;
   }, [students]);
 
+  const resolveProfileForStudent = useCallback(
+    (stu: StudentRecord): StudentFaceProfileRecord | undefined => {
+      const reportId = reportIdByStudentId.get(stu.id);
+      if (reportId) {
+        const byReport = profilesByReportId.get(reportId);
+        if (byReport) return byReport;
+      }
+      return profilesByStudentId.get(stu.id);
+    },
+    [profilesByReportId, profilesByStudentId, reportIdByStudentId]
+  );
+
   const attendedTodaySet = useMemo(() => {
     const set = new Set<string>();
     existingAttendance.forEach((att) => {
@@ -129,18 +196,21 @@ export function AdminFaceScanPanel({
   }, [attendanceDate, existingAttendance]);
 
   const activeCandidates = useMemo(() => {
-    const allowedIds = new Set(scopedStudents.map((s) => s.id));
     const list: StudentFaceProfileRecord[] = [];
-    profilesByStudentId.forEach((profile, studentId) => {
-      if (allowedIds.has(studentId)) {
+    const seen = new Set<string>();
+    scopedStudents.forEach((stu) => {
+      const profile = resolveProfileForStudent(stu);
+      if (profile && !seen.has(profile.reportId)) {
+        seen.add(profile.reportId);
         list.push(profile);
       }
     });
     return list;
-  }, [profilesByStudentId, scopedStudents]);
+  }, [resolveProfileForStudent, scopedStudents]);
 
   const candidatesRef = useRef<StudentFaceProfileRecord[]>(activeCandidates);
   const studentByIdRef = useRef<Map<string, StudentRecord>>(studentById);
+  const studentByReportIdRef = useRef<Map<string, StudentRecord>>(studentByReportId);
   const attendedTodayRef = useRef<Set<string>>(attendedTodaySet);
   const onMatchStudentRef = useRef(onMatchStudent);
 
@@ -151,17 +221,33 @@ export function AdminFaceScanPanel({
     studentByIdRef.current = studentById;
   }, [studentById]);
   useEffect(() => {
+    studentByReportIdRef.current = studentByReportId;
+  }, [studentByReportId]);
+  useEffect(() => {
     attendedTodayRef.current = attendedTodaySet;
   }, [attendedTodaySet]);
   useEffect(() => {
     onMatchStudentRef.current = onMatchStudent;
   }, [onMatchStudent]);
 
+  // Enumerate cameras cleanly (after permission is granted labels are populated)
+  const refreshCameraList = useCallback(async () => {
+    if (!navigator.mediaDevices?.enumerateDevices) return;
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const videos = devices.filter((d) => d.kind === 'videoinput');
+      setCameraDevices(videos);
+    } catch {
+      // ignore unsupported enumerateDevices
+    }
+  }, []);
+
   const stopCamera = useCallback(() => {
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
     }
+    setActiveStream(null);
     if (videoRef.current) {
       videoRef.current.srcObject = null;
     }
@@ -175,15 +261,34 @@ export function AdminFaceScanPanel({
     setStatusMessage('');
   }, []);
 
+  // Synchronously attach stream to <video> so iOS Safari / Android Chrome / Firefox play reliably
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !activeStream) return;
+    if (video.srcObject !== activeStream) {
+      video.srcObject = activeStream;
+    }
+    video.setAttribute('playsinline', 'true');
+    video.setAttribute('webkit-playsinline', 'true');
+    video.muted = true;
+    const playPromise = video.play();
+    if (playPromise && typeof playPromise.catch === 'function') {
+      playPromise.catch(() => undefined);
+    }
+  }, [activeStream, cameraActive]);
+
   const startCamera = useCallback(
-    async (mode: 'user' | 'environment' = facingMode) => {
+    async (
+      mode: 'user' | 'environment' = facingMode,
+      explicitDeviceId = ''
+    ) => {
       setErrorMessage('');
       setLastMatchBanner(null);
       streakMapRef.current.clear();
 
       if (!navigator.mediaDevices?.getUserMedia) {
         setErrorMessage(
-          'Browser tidak mendukung akses kamera untuk Face Scan.'
+          'Browser tidak mendukung akses kamera untuk Face Scan. Gunakan Chrome, Edge, Safari, atau Firefox terbaru melalui HTTPS.'
         );
         return;
       }
@@ -191,54 +296,92 @@ export function AdminFaceScanPanel({
       if (streamRef.current) {
         streamRef.current.getTracks().forEach((t) => t.stop());
         streamRef.current = null;
+        setActiveStream(null);
       }
 
       setLoadingModel(true);
       setStatusMessage('Memuat model pengenalan wajah & kamera...');
 
+      const isMobileViewport =
+        typeof window !== 'undefined' && window.innerWidth < 640;
+      const idealWidth = isMobileViewport ? 480 : 640;
+      const idealHeight = isMobileViewport ? 640 : 480;
+
+      const acquireStream = async (): Promise<MediaStream> => {
+        if (explicitDeviceId) {
+          try {
+            return await navigator.mediaDevices.getUserMedia({
+              video: {
+                deviceId: { exact: explicitDeviceId },
+                width: { ideal: idealWidth },
+                height: { ideal: idealHeight },
+              },
+              audio: false,
+            });
+          } catch {
+            // fallback to facingMode
+          }
+        }
+        try {
+          return await navigator.mediaDevices.getUserMedia({
+            video: {
+              facingMode: { ideal: mode },
+              width: { ideal: idealWidth },
+              height: { ideal: idealHeight },
+            },
+            audio: false,
+          });
+        } catch {
+          return navigator.mediaDevices.getUserMedia({
+            video: true,
+            audio: false,
+          });
+        }
+      };
+
       try {
         const [, stream] = await Promise.all([
           loadFaceModels((msg) => setStatusMessage(msg)),
-          navigator.mediaDevices
-            .getUserMedia({
-              video: {
-                facingMode: { ideal: mode },
-                width: { ideal: 640 },
-                height: { ideal: 480 },
-              },
-              audio: false,
-            })
-            .catch(() =>
-              navigator.mediaDevices.getUserMedia({ video: true, audio: false })
-            ),
+          acquireStream(),
         ]);
 
+        // Infer whether active track is mirrored front camera vs rear/external webcam
+        const track = stream.getVideoTracks()[0];
+        const settings = track?.getSettings?.();
+        if (settings?.facingMode === 'environment') {
+          setFacingMode('environment');
+        } else if (settings?.facingMode === 'user') {
+          setFacingMode('user');
+        }
+        if (settings?.deviceId) {
+          setSelectedDeviceId(settings.deviceId);
+        }
+
         streamRef.current = stream;
+        setActiveStream(stream);
         setCameraActive(true);
         setLoadingModel(false);
         setStatusMessage(
           'Arahkan wajah siswa ke kamera (konfirmasi otomatis 2 frame).'
         );
-
-        window.setTimeout(() => {
-          if (videoRef.current && streamRef.current === stream) {
-            videoRef.current.srcObject = stream;
-            void videoRef.current.play().catch(() => undefined);
-          }
-        }, 40);
+        void refreshCameraList();
       } catch (err) {
         setLoadingModel(false);
         setCameraActive(false);
         setErrorMessage(
           err instanceof Error && err.name === 'NotAllowedError'
-            ? 'Izin kamera ditolak. Aktifkan izin kamera pada browser Anda.'
-            : err instanceof Error
-              ? err.message
-              : 'Gagal memulai kamera Face Scan.'
+            ? 'Izin kamera ditolak. Aktifkan izin kamera pada browser Anda lalu coba lagi.'
+            : err instanceof Error && err.name === 'NotFoundError'
+              ? 'Kamera tidak ditemukan pada perangkat ini.'
+              : err instanceof Error && err.name === 'NotReadableError'
+                ? 'Kamera sedang dipakai aplikasi lain. Tutup aplikasi tersebut lalu coba lagi.'
+                : err instanceof Error
+                  ? err.message
+                  : 'Gagal memulai kamera Face Scan.'
         );
       }
     },
-    [facingMode]
+    [facingMode, refreshCameraList]
   );
 
   // Stop camera cleanly on unmount
@@ -248,9 +391,9 @@ export function AdminFaceScanPanel({
     };
   }, [stopCamera]);
 
-  // Real-time detection loop while cameraActive
+  // Real-time detection loop with exact object-cover bounding box alignment
   useEffect(() => {
-    if (!cameraActive) return;
+    if (!cameraActive || !activeStream) return;
     let active = true;
     let timerId: number | null = null;
 
@@ -268,29 +411,35 @@ export function AdminFaceScanPanel({
       ) {
         busyScanRef.current = true;
         try {
-          const vw = video.videoWidth;
-          const vh = video.videoHeight;
-          if (canvas.width !== vw || canvas.height !== vh) {
-            canvas.width = vw;
-            canvas.height = vh;
+          const rect = canvas.getBoundingClientRect();
+          const cssW = Math.max(1, Math.round(rect.width));
+          const cssH = Math.max(1, Math.round(rect.height));
+          if (canvas.width !== cssW || canvas.height !== cssH) {
+            canvas.width = cssW;
+            canvas.height = cssH;
           }
           const ctx = canvas.getContext('2d');
-          if (ctx) {
-            ctx.clearRect(0, 0, vw, vh);
-          }
+          ctx?.clearRect(0, 0, cssW, cssH);
 
-          const faces = await detectAllFaceDescriptors(video, 320, 0.5);
+          const faces = await detectAllFaceDescriptors(video, undefined, 0.5);
           if (!active) return;
 
           const now = Date.now();
           const candidates = candidatesRef.current;
           const seenMatchedIds = new Set<string>();
+          const mirrored = facingMode === 'user';
 
           if (ctx) {
             for (const face of faces) {
-              const { x, y, width, height } = face.box;
-              // Mirror box X if video is mirrored (front camera)
-              const drawX = facingMode === 'user' ? vw - x - width : x;
+              const mapped = mapBoxToCoverCanvas(
+                face.box,
+                video.videoWidth,
+                video.videoHeight,
+                cssW,
+                cssH,
+                mirrored
+              );
+              const { x: drawX, y, width, height } = mapped;
               const match = findBestFaceMatch(
                 face.descriptor,
                 candidates,
@@ -303,28 +452,38 @@ export function AdminFaceScanPanel({
                 ctx.setLineDash([6, 4]);
                 ctx.strokeRect(drawX, y, width, height);
                 ctx.setLineDash([]);
-                ctx.fillStyle = 'rgba(239, 68, 68, 0.88)';
-                ctx.fillRect(drawX, Math.max(0, y - 24), Math.min(width + 40, 180), 22);
-                ctx.fillStyle = '#ffffff';
-                ctx.font = 'bold 12px sans-serif';
-                ctx.fillText(
+                const unknownLabel =
                   candidates.length === 0
                     ? 'Belum ada wajah terdaftar'
-                    : 'Tidak dikenali',
-                  drawX + 6,
+                    : 'Tidak dikenali';
+                ctx.font = 'bold 12px sans-serif';
+                const uW = ctx.measureText(unknownLabel).width + 12;
+                ctx.fillStyle = 'rgba(239, 68, 68, 0.9)';
+                ctx.fillRect(
+                  Math.max(0, Math.min(drawX, cssW - uW)),
+                  Math.max(0, y - 24),
+                  uW,
+                  22
+                );
+                ctx.fillStyle = '#ffffff';
+                ctx.fillText(
+                  unknownLabel,
+                  Math.max(6, Math.min(drawX, cssW - uW) + 6),
                   Math.max(15, y - 9)
                 );
                 continue;
               }
 
-              const stu = studentByIdRef.current.get(match.profile.studentId);
+              const stu =
+                studentByReportIdRef.current.get(match.profile.reportId) ??
+                studentByIdRef.current.get(match.profile.studentId);
               if (!stu) continue;
               seenMatchedIds.add(stu.id);
 
               const alreadyAttended = attendedTodayRef.current.has(stu.id);
               const prevStreak = streakMapRef.current.get(stu.id);
               const count =
-                prevStreak && now - prevStreak.lastAt <= 1800
+                prevStreak && now - prevStreak.lastAt <= 2200
                   ? prevStreak.count + 1
                   : 1;
               streakMapRef.current.set(stu.id, { count, lastAt: now });
@@ -344,34 +503,83 @@ export function AdminFaceScanPanel({
               const label = alreadyAttended
                 ? `${shortName} · Sudah Absen`
                 : `${shortName} (${match.similarityPct}%)`;
-              ctx.font = 'bold 13px sans-serif';
-              const textW = ctx.measureText(label).width;
+              ctx.font = 'bold 12px sans-serif';
+              const textW = ctx.measureText(label).width + 14;
+              const labelX = Math.max(0, Math.min(drawX, cssW - textW));
               ctx.fillStyle = color;
-              ctx.fillRect(drawX, Math.max(0, y - 26), textW + 14, 24);
+              ctx.fillRect(labelX, Math.max(0, y - 25), textW, 23);
               ctx.fillStyle = '#ffffff';
-              ctx.fillText(label, drawX + 7, Math.max(16, y - 9));
+              ctx.fillText(label, labelX + 7, Math.max(15, y - 9));
 
               if (count >= CONFIRM_STREAK_REQUIRED) {
                 const lastTriggeredAt = cooldownMapRef.current.get(stu.id) ?? 0;
                 if (now - lastTriggeredAt >= STUDENT_COOLDOWN_MS) {
                   cooldownMapRef.current.set(stu.id, now);
-                  setLastMatchBanner({
-                    name: stu.name,
-                    className: stu.className,
-                    similarityPct: match.similarityPct,
-                    alreadyAttended,
-                  });
-                  if (!alreadyAttended) {
-                    void onMatchStudentRef.current(stu);
+                  if (alreadyAttended) {
+                    setLastMatchBanner({
+                      name: stu.name,
+                      className: stu.className,
+                      similarityPct: match.similarityPct,
+                      tone: 'info',
+                      text: 'Sudah tercatat absen pada tanggal ini',
+                    });
+                  } else {
+                    setLastMatchBanner({
+                      name: stu.name,
+                      className: stu.className,
+                      similarityPct: match.similarityPct,
+                      tone: 'success',
+                      text: 'Mencatat langsung ke log kehadiran...',
+                    });
+                    void Promise.resolve(onMatchStudentRef.current(stu))
+                      .then((res) => {
+                        if (!active) return;
+                        if (!res) {
+                          setLastMatchBanner({
+                            name: stu.name,
+                            className: stu.className,
+                            similarityPct: match.similarityPct,
+                            tone: 'success',
+                            text: 'Tercatat di log kehadiran',
+                          });
+                        } else if (res.ok) {
+                          setLastMatchBanner({
+                            name: stu.name,
+                            className: stu.className,
+                            similarityPct: match.similarityPct,
+                            tone: 'success',
+                            text: `Tercatat langsung di log (${res.status ?? attendanceStatus})`,
+                          });
+                        } else if (res.alreadyAttended) {
+                          setLastMatchBanner({
+                            name: stu.name,
+                            className: stu.className,
+                            similarityPct: match.similarityPct,
+                            tone: 'info',
+                            text: 'Sudah tercatat absen pada tanggal ini',
+                          });
+                        } else {
+                          cooldownMapRef.current.delete(stu.id);
+                          setLastMatchBanner({
+                            name: stu.name,
+                            className: stu.className,
+                            similarityPct: match.similarityPct,
+                            tone: 'error',
+                            text: res.message || 'Gagal mencatat presensi.',
+                          });
+                        }
+                      })
+                      .catch(() => {
+                        cooldownMapRef.current.delete(stu.id);
+                      });
                   }
                 }
               }
             }
           }
 
-          // Decay stale streaks not seen in this frame
           streakMapRef.current.forEach((entry, id) => {
-            if (!seenMatchedIds.has(id) && now - entry.lastAt > 2000) {
+            if (!seenMatchedIds.has(id) && now - entry.lastAt > 2400) {
               streakMapRef.current.delete(id);
             }
           });
@@ -383,7 +591,7 @@ export function AdminFaceScanPanel({
       }
 
       if (active) {
-        timerId = window.setTimeout(() => void runLoop(), 280);
+        timerId = window.setTimeout(() => void runLoop(), 240);
       }
     };
 
@@ -393,13 +601,21 @@ export function AdminFaceScanPanel({
       busyScanRef.current = false;
       if (timerId !== null) window.clearTimeout(timerId);
     };
-  }, [cameraActive, facingMode]);
+  }, [activeStream, attendanceStatus, cameraActive, facingMode]);
 
   const handleFlipCamera = () => {
     const next = facingMode === 'user' ? 'environment' : 'user';
     setFacingMode(next);
+    setSelectedDeviceId('');
     if (cameraActive) {
-      void startCamera(next);
+      void startCamera(next, '');
+    }
+  };
+
+  const handleSelectCameraDevice = (deviceId: string) => {
+    setSelectedDeviceId(deviceId);
+    if (cameraActive) {
+      void startCamera(facingMode, deviceId);
     }
   };
 
@@ -408,11 +624,19 @@ export function AdminFaceScanPanel({
     setErrorMessage('');
     try {
       await deleteStudentFaceProfileCloud(stu.nis);
+      const reportId = reportIdByStudentId.get(stu.id);
       setProfilesByStudentId((prev) => {
         const next = new Map(prev);
         next.delete(stu.id);
         return next;
       });
+      if (reportId) {
+        setProfilesByReportId((prev) => {
+          const next = new Map(prev);
+          next.delete(reportId);
+          return next;
+        });
+      }
       setConfirmDeleteId(null);
     } catch (err) {
       setErrorMessage(
@@ -453,9 +677,9 @@ export function AdminFaceScanPanel({
       </div>
 
       <p className="mt-1 text-xs text-slate-500">
-        Pindai wajah siswa yang sudah merekam wajah di akun masing-masing.
-        Status tercatat otomatis:{' '}
-        <strong className="text-slate-700">{attendanceStatus}</strong> (
+        Dapat digunakan di HP, tablet, laptop, atau browser lain. Setiap wajah
+        cocok langsung tercatat &amp; tersinkronisasi real-time ke log kehadiran
+        (status: <strong className="text-slate-700">{attendanceStatus}</strong> ·{' '}
         {attendanceDate}).
       </p>
 
@@ -489,7 +713,7 @@ export function AdminFaceScanPanel({
           <button
             type="button"
             disabled={loadingModel}
-            onClick={() => void startCamera(facingMode)}
+            onClick={() => void startCamera(facingMode, selectedDeviceId)}
             className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60 whitespace-nowrap shrink-0"
           >
             {loadingModel ? (
@@ -497,9 +721,7 @@ export function AdminFaceScanPanel({
             ) : (
               <Camera className="h-4 w-4" />
             )}
-            <span>
-              {loadingModel ? 'Memuat Model...' : 'Mulai Face Scan'}
-            </span>
+            <span>{loadingModel ? 'Memuat Model...' : 'Mulai Face Scan'}</span>
           </button>
         ) : (
           <button
@@ -517,8 +739,26 @@ export function AdminFaceScanPanel({
           className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 whitespace-nowrap shrink-0"
         >
           <SwitchCamera className="h-3.5 w-3.5" />
-          <span>{facingMode === 'user' ? 'Kamera Depan' : 'Kamera Belakang'}</span>
+          <span>
+            {facingMode === 'user' ? 'Kamera Depan' : 'Kamera Belakang'}
+          </span>
         </button>
+
+        {cameraDevices.length > 1 && (
+          <select
+            value={selectedDeviceId}
+            onChange={(e) => handleSelectCameraDevice(e.target.value)}
+            aria-label="Pilih perangkat kamera"
+            className="max-w-[200px] rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-semibold text-slate-700"
+          >
+            <option value="">Kamera Otomatis</option>
+            {cameraDevices.map((dev, idx) => (
+              <option key={dev.deviceId || idx} value={dev.deviceId}>
+                {dev.label || `Kamera ${idx + 1}`}
+              </option>
+            ))}
+          </select>
+        )}
 
         <button
           type="button"
@@ -544,46 +784,44 @@ export function AdminFaceScanPanel({
         </div>
       )}
 
-      {/* Camera Viewport + Live Canvas Overlay */}
-      {cameraActive && (
-        <div className="mt-3 space-y-2">
-          <div className="relative aspect-[4/3] w-full overflow-hidden rounded-xl border border-slate-200 bg-slate-950">
-            <video
-              ref={videoRef}
-              playsInline
-              muted
-              autoPlay
-              className={`h-full w-full object-cover ${
-                facingMode === 'user' ? 'scale-x-[-1]' : ''
-              }`}
-            />
-            <canvas
-              ref={canvasRef}
-              className="pointer-events-none absolute inset-0 h-full w-full object-cover"
-            />
-          </div>
-
-          {lastMatchBanner && (
-            <div
-              className={`flex items-center justify-between rounded-lg border px-3 py-2 text-xs ${
-                lastMatchBanner.alreadyAttended
-                  ? 'border-sky-200 bg-sky-50 text-sky-900'
-                  : 'border-emerald-200 bg-emerald-50 text-emerald-900'
-              }`}
-            >
-              <span className="font-semibold">
-                {lastMatchBanner.name} ({lastMatchBanner.className}) —{' '}
-                {lastMatchBanner.alreadyAttended
-                  ? 'Sudah tercatat absen hari ini'
-                  : 'Cocok & sedang dicatat hadir'}
-              </span>
-              <span className="font-mono text-[11px] font-bold tabular-nums">
-                {lastMatchBanner.similarityPct}%
-              </span>
-            </div>
-          )}
+      {/* Always-mounted Video Viewport (hidden when inactive) for reliable iOS Safari / cross-browser autoplay */}
+      <div className={cameraActive ? 'mt-3 space-y-2' : 'hidden'}>
+        <div className="relative mx-auto aspect-[3/4] max-h-[68vh] w-full overflow-hidden rounded-xl border border-slate-200 bg-slate-950 sm:aspect-[4/3] sm:max-h-none">
+          <video
+            ref={videoRef}
+            playsInline
+            muted
+            autoPlay
+            className={`h-full w-full object-cover ${
+              facingMode === 'user' ? 'scale-x-[-1]' : ''
+            }`}
+          />
+          <canvas
+            ref={canvasRef}
+            className="pointer-events-none absolute inset-0 h-full w-full"
+          />
         </div>
-      )}
+
+        {lastMatchBanner && (
+          <div
+            className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${
+              lastMatchBanner.tone === 'info'
+                ? 'border-sky-200 bg-sky-50 text-sky-900'
+                : lastMatchBanner.tone === 'error'
+                  ? 'border-red-200 bg-red-50 text-red-800'
+                  : 'border-emerald-200 bg-emerald-50 text-emerald-900'
+            }`}
+          >
+            <span className="font-semibold">
+              {lastMatchBanner.name} ({lastMatchBanner.className}) —{' '}
+              {lastMatchBanner.text}
+            </span>
+            <span className="font-mono text-[11px] font-bold tabular-nums shrink-0">
+              {lastMatchBanner.similarityPct}%
+            </span>
+          </div>
+        )}
+      </div>
 
       {/* Empty enrollment hint */}
       {!showRoster && activeCandidates.length === 0 && (
@@ -604,7 +842,7 @@ export function AdminFaceScanPanel({
             </p>
           ) : (
             scopedStudents.map((stu) => {
-              const profile = profilesByStudentId.get(stu.id);
+              const profile = resolveProfileForStudent(stu);
               const isConfirming = confirmDeleteId === stu.id;
               return (
                 <div
@@ -687,6 +925,11 @@ export function AdminFaceScanPanel({
             setProfilesByStudentId((prev) => {
               const next = new Map(prev);
               next.set(saved.studentId, saved);
+              return next;
+            });
+            setProfilesByReportId((prev) => {
+              const next = new Map(prev);
+              next.set(saved.reportId, saved);
               return next;
             });
           }}

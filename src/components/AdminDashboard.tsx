@@ -118,11 +118,13 @@ import {
   isCloudAdminToken,
   isFirebaseAdminReady,
   saveStudentLmsProgressToCloud,
+  subscribeAdminAttendanceFromCloud,
   subscribeAdminStudentLmsProgressFromCloud,
   subscribePublicLmsShardsFromCloud,
   subscribePublicPresenceShardsFromCloud,
   subscribePublicVisitorStatsFromCloud,
   uploadMediaAssetIfDataUrl,
+  upsertSingleAttendanceToCloud,
 } from '../lib/cloudStore.ts';
 import {
   deleteAiReferenceFromCloud,
@@ -804,6 +806,25 @@ export function AdminDashboard({
   const [pendingScannedAttendance, setPendingScannedAttendance] = useState<
     AttendanceRecord[]
   >([]);
+  const [liveCloudAttendance, setLiveCloudAttendance] = useState<
+    AttendanceRecord[] | null
+  >(null);
+  const latestPayloadRef = useRef<AdminDashboardPayload>(payload);
+  useEffect(() => {
+    latestPayloadRef.current = payload;
+  }, [payload]);
+
+  // Live Firestore listener so Face Scan / QR / RFID logs recorded on another
+  // phone, tablet, or browser show up instantaneously across all devices.
+  useEffect(() => {
+    if (!cloudConnected || !isFirebaseAdminReady()) {
+      return;
+    }
+    const unsub = subscribeAdminAttendanceFromCloud((records) => {
+      setLiveCloudAttendance(records);
+    });
+    return () => unsub();
+  }, [cloudConnected]);
   const [savingAttendanceDefault, setSavingAttendanceDefault] =
     useState<boolean>(false);
   const [restoringAttendanceDefault, setRestoringAttendanceDefault] =
@@ -854,12 +875,14 @@ export function AdminDashboard({
   >(async () => {});
 
   const attendance = useMemo(() => {
-    if (pendingScannedAttendance.length === 0) return payloadAttendance;
-    const seenIds = new Set(payloadAttendance.map((a) => a.id));
-    const seenKeys = new Set(
-      payloadAttendance.map((a) => `${a.studentId}::${a.date}`)
-    );
-    const merged = [...payloadAttendance];
+    // Prefer live Firestore snapshot when active so scans from other devices
+    // appear immediately in Log Kehadiran Real-Time; overlay pending local scans.
+    const baseList =
+      liveCloudAttendance !== null ? liveCloudAttendance : payloadAttendance;
+    if (pendingScannedAttendance.length === 0) return baseList;
+    const seenIds = new Set(baseList.map((a) => a.id));
+    const seenKeys = new Set(baseList.map((a) => `${a.studentId}::${a.date}`));
+    const merged = [...baseList];
     pendingScannedAttendance.forEach((p) => {
       const key = `${p.studentId}::${p.date}`;
       if (!seenIds.has(p.id) && !seenKeys.has(key)) {
@@ -869,13 +892,15 @@ export function AdminDashboard({
       }
     });
     return merged;
-  }, [payloadAttendance, pendingScannedAttendance]);
+  }, [liveCloudAttendance, payloadAttendance, pendingScannedAttendance]);
 
   useEffect(() => {
     if (pendingScannedAttendance.length === 0) return;
-    const payloadIds = new Set(payloadAttendance.map((a) => a.id));
+    const syncedList =
+      liveCloudAttendance !== null ? liveCloudAttendance : payloadAttendance;
+    const payloadIds = new Set(syncedList.map((a) => a.id));
     const payloadKeys = new Set(
-      payloadAttendance.map((a) => `${a.studentId}::${a.date}`)
+      syncedList.map((a) => `${a.studentId}::${a.date}`)
     );
     setPendingScannedAttendance((prev) => {
       const remaining = prev.filter(
@@ -884,7 +909,7 @@ export function AdminDashboard({
       );
       return remaining.length === prev.length ? prev : remaining;
     });
-  }, [payloadAttendance, pendingScannedAttendance.length]);
+  }, [liveCloudAttendance, payloadAttendance, pendingScannedAttendance.length]);
 
   useEffect(() => {
     if (!defaultSnapshotInfo?.exists || !defaultSnapshotInfo.updatedAt) return;
@@ -3257,12 +3282,25 @@ export function AdminDashboard({
     method: AttendanceMethod,
     statusOverride?: AttendanceStatus,
     payloadOverride?: AdminDashboardPayload
-  ) {
+  ): Promise<{
+    ok: boolean;
+    alreadyAttended?: boolean;
+    status?: AttendanceStatus;
+    message?: string;
+  }> {
     const normalizedCode = code.trim();
-    if (!normalizedCode) return;
+    if (!normalizedCode) {
+      return { ok: false, message: 'Kode presensi kosong.' };
+    }
     unlockAttendanceAudio();
     setUnregisteredUid('');
-    const currentPayload = payloadOverride ?? payload;
+    const basePayload = payloadOverride ?? latestPayloadRef.current;
+    const currentPayload: AdminDashboardPayload = payloadOverride
+      ? payloadOverride
+      : {
+          ...basePayload,
+          attendance,
+        };
 
     const extractedNis = normalizedCode.startsWith('SMPN2PJOK:')
       ? normalizedCode.replace('SMPN2PJOK:', '').trim()
@@ -3304,13 +3342,17 @@ export function AdminDashboard({
           voiceNotifEnabledRef.current
         );
         setRfidInput('');
-        return;
+        return {
+          ok: false,
+          alreadyAttended: true,
+          message: `${matchedStudent.name} (${matchedStudent.className}) sudah absen pada ${attendanceDate}.`,
+        };
       }
     }
 
     const inFlightKey = `${attendanceDate}::${matchedStudent?.id ?? targetUid}`;
     if (scanInFlightKeyRef.current.has(inFlightKey)) {
-      return;
+      return { ok: false, message: 'Sedang memproses presensi...' };
     }
     scanInFlightKeyRef.current.add(inFlightKey);
     setFeedbackBanner(null);
@@ -3372,7 +3414,13 @@ export function AdminDashboard({
               voiceNotifEnabledRef.current
             );
             setRfidInput('');
-            return;
+            return {
+              ok: false,
+              alreadyAttended: true,
+              message:
+                apiRes.data.error ||
+                `${stuName}${stuClass ? ` (${stuClass})` : ''} sudah absen pada ${attendanceDate}.`,
+            };
           }
           if (apiRes.data.unregisteredCode) {
             setUnregisteredUid(apiRes.data.unregisteredCode);
@@ -3387,7 +3435,10 @@ export function AdminDashboard({
               : 'Presensi gagal dicatat',
             voiceNotifEnabledRef.current
           );
-          return;
+          return {
+            ok: false,
+            message: apiRes.data.error || 'Gagal mencatat presensi.',
+          };
         }
         const recordedStuId = apiRes.data.student?.id ?? matchedStudent?.id;
         const recordedStatus =
@@ -3424,7 +3475,11 @@ export function AdminDashboard({
         });
         setRfidInput('');
         triggerAttendanceSyncRefresh();
-        return;
+        return {
+          ok: true,
+          status: recordedStatus,
+          message: `Presensi tercatat: ${apiRes.data.student?.name ?? 'Peserta'} (${recordedStatus}).`,
+        };
       }
 
       const localRes = applyAttendanceScanCloudLocal(currentPayload, {
@@ -3457,7 +3512,11 @@ export function AdminDashboard({
             voiceNotifEnabledRef.current
           );
           setRfidInput('');
-          return;
+          return {
+            ok: false,
+            alreadyAttended: true,
+            message: localRes.error,
+          };
         }
         if (localRes.unregisteredCode) {
           setUnregisteredUid(localRes.unregisteredCode);
@@ -3469,8 +3528,10 @@ export function AdminDashboard({
             : 'Presensi gagal dicatat',
           voiceNotifEnabledRef.current
         );
-        return;
+        return { ok: false, message: localRes.error };
       }
+      // Advance ref immediately so rapid back-to-back Face Scans never clobber each other
+      latestPayloadRef.current = localRes.nextPayload;
       recentAttendanceSessionRef.current.set(
         `${attendanceDate}::${localRes.student.id}`,
         {
@@ -3498,11 +3559,30 @@ export function AdminDashboard({
         enabled: voiceNotifEnabledRef.current,
       });
       setRfidInput('');
-      if (onCommitCloudPayload) {
+
+      // Use single-document Firestore upsert when online as Admin so scans from
+      // multiple devices/browsers merge atomically without deleting each other.
+      if (isFirebaseAdminReady()) {
+        const latestNotif =
+          localRes.nextPayload.notifications.length >
+          currentPayload.notifications.length
+            ? localRes.nextPayload.notifications[0]
+            : null;
+        await upsertSingleAttendanceToCloud(localRes.record, latestNotif).catch(
+          (err) => {
+            console.warn('Single attendance cloud write warning:', err);
+          }
+        );
+      } else if (onCommitCloudPayload) {
         void onCommitCloudPayload(localRes.nextPayload, 'attendance').catch(
           () => {}
         );
       }
+      return {
+        ok: true,
+        status: localRes.record.status,
+        message: `Presensi tercatat: ${localRes.student.name} (${localRes.record.status}).`,
+      };
     } catch {
       setFeedbackBanner({
         type: 'error',
@@ -3512,6 +3592,7 @@ export function AdminDashboard({
         'Presensi gagal dicatat',
         voiceNotifEnabledRef.current
       );
+      return { ok: false, message: 'Gagal mencatat presensi.' };
     } finally {
       scanInFlightKeyRef.current.delete(inFlightKey);
     }
@@ -13963,7 +14044,7 @@ export function AdminDashboard({
                   setVoiceNotifEnabled((prev) => !prev);
                 }}
                 onMatchStudent={async (stu) => {
-                  await submitAttendanceScan(stu.nis, 'FACE_SCAN');
+                  return await submitAttendanceScan(stu.nis, 'FACE_SCAN');
                 }}
               />
             </div>

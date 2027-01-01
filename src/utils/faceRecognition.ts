@@ -40,9 +40,60 @@ export interface FaceMatchResult {
   similarityPct: number;
 }
 
+async function isModelManifestReachable(baseUrl: string): Promise<boolean> {
+  if (!baseUrl.startsWith('/')) {
+    return true;
+  }
+  try {
+    const res = await fetch(
+      `${baseUrl}/tiny_face_detector_model-weights_manifest.json`,
+      { method: 'GET', cache: 'force-cache' }
+    );
+    if (!res.ok) return false;
+    const ct = (res.headers.get('content-type') || '').toLowerCase();
+    if (ct.includes('text/html')) return false;
+    const text = await res.text();
+    const trimmed = text.trimStart();
+    return trimmed.startsWith('[') || trimmed.startsWith('{');
+  } catch {
+    return false;
+  }
+}
+
+async function ensureTfBackend(faceapi: FaceApiModule): Promise<void> {
+  const tf = (faceapi as unknown as {
+    tf?: {
+      setBackend?: (name: string) => Promise<boolean>;
+      getBackend?: () => string;
+      ready?: () => Promise<void>;
+    };
+  }).tf;
+  if (!tf?.setBackend || !tf?.ready) return;
+  try {
+    const current = tf.getBackend?.();
+    if (current === 'webgl' || current === 'cpu') {
+      await tf.ready();
+      return;
+    }
+    const okWebgl = await tf.setBackend('webgl').catch(() => false);
+    if (!okWebgl) {
+      await tf.setBackend('cpu').catch(() => false);
+    }
+    await tf.ready();
+  } catch {
+    try {
+      await tf.setBackend('cpu');
+      await tf.ready();
+    } catch {
+      // keep whatever default backend initialized
+    }
+  }
+}
+
 /**
  * Lazily loads @vladmandic/face-api and the 3 lightweight models
- * (tinyFaceDetector, faceLandmark68TinyNet, faceRecognitionNet).
+ * (tinyFaceDetector, faceLandmark68TinyNet, faceRecognitionNet),
+ * with MIME validation for /models, automatic CDN fallback, and WebGL->CPU fallback.
  */
 export async function loadFaceModels(
   onStatus?: (message: string) => void
@@ -57,6 +108,8 @@ export async function loadFaceModels(
       const faceapi = cachedFaceApi ?? (await import('@vladmandic/face-api'));
       cachedFaceApi = faceapi;
 
+      await ensureTfBackend(faceapi);
+
       const alreadyLoaded =
         faceapi.nets.tinyFaceDetector.isLoaded &&
         faceapi.nets.faceLandmark68TinyNet.isLoaded &&
@@ -67,8 +120,10 @@ export async function loadFaceModels(
 
       let lastErr: unknown = null;
       for (const baseUrl of MODEL_BASE_URLS) {
+        const reachable = await isModelManifestReachable(baseUrl);
+        if (!reachable) continue;
         try {
-          onStatus?.('Mengunduh model pengenalan wajah...');
+          onStatus?.('Menyiapkan model pengenalan wajah...');
           await Promise.all([
             faceapi.nets.tinyFaceDetector.loadFromUri(baseUrl),
             faceapi.nets.faceLandmark68TinyNet.loadFromUri(baseUrl),
@@ -87,6 +142,48 @@ export async function loadFaceModels(
   })();
 
   return loadedModelsPromise;
+}
+
+/**
+ * Picks fast input resolution for mobile phones (224) and sharper resolution for desktop (320).
+ */
+export function pickAdaptiveInputSize(video?: HTMLVideoElement | null): number {
+  const isSmallScreen =
+    typeof window !== 'undefined' &&
+    Math.min(window.innerWidth, window.innerHeight) < 640;
+  const isPortraitVideo =
+    video && video.videoWidth > 0 && video.videoHeight > video.videoWidth;
+  return isSmallScreen || isPortraitVideo ? 224 : 320;
+}
+
+/**
+ * Maps a raw video-space face box to exact CSS-rendered canvas pixels when the
+ * `<video>` uses `object-cover`, handling portrait/landscape aspect mismatch and mirroring.
+ */
+export function mapBoxToCoverCanvas(
+  box: FaceBox,
+  videoWidth: number,
+  videoHeight: number,
+  canvasWidth: number,
+  canvasHeight: number,
+  mirrored: boolean
+): FaceBox {
+  if (videoWidth <= 0 || videoHeight <= 0 || canvasWidth <= 0 || canvasHeight <= 0) {
+    return box;
+  }
+  const scale = Math.max(canvasWidth / videoWidth, canvasHeight / videoHeight);
+  const renderedWidth = videoWidth * scale;
+  const renderedHeight = videoHeight * scale;
+  const offsetX = (canvasWidth - renderedWidth) / 2;
+  const offsetY = (canvasHeight - renderedHeight) / 2;
+
+  const rawX = box.x * scale + offsetX;
+  const w = box.width * scale;
+  const h = box.height * scale;
+  const y = box.y * scale + offsetY;
+  const x = mirrored ? canvasWidth - rawX - w : rawX;
+
+  return { x, y, width: w, height: h };
 }
 
 /**
@@ -161,13 +258,11 @@ export function euclideanDistance(a: number[], b: number[]): number {
 
 /**
  * Converts L2 distance on normalized 128-D descriptors into an intuitive 0–100% similarity score.
- * (Typical same-person distance ~0.22–0.45, different person ~0.55–0.90.)
  */
 export function distanceToSimilarityPct(distance: number): number {
   if (!Number.isFinite(distance)) return 0;
   const clamped = Math.max(0, Math.min(1.2, distance));
-  const pct = Math.round(Math.max(0, Math.min(100, (1 - clamped / 1.0) * 100)));
-  return pct;
+  return Math.round(Math.max(0, Math.min(100, (1 - clamped / 1.0) * 100)));
 }
 
 /**
@@ -202,8 +297,6 @@ export function findBestFaceMatch(
     return null;
   }
 
-  // If there are multiple enrolled students and the runner-up is dangerously close,
-  // skip auto-confirm on this frame unless the match is very confident.
   if (
     candidates.length >= 2 &&
     Number.isFinite(secondBestDist) &&
@@ -225,7 +318,7 @@ export function findBestFaceMatch(
  */
 export async function detectSingleFaceDescriptor(
   video: HTMLVideoElement,
-  inputSize = 320,
+  inputSize?: number,
   scoreThreshold = 0.55
 ): Promise<DetectedFaceSample | null> {
   if (!video || video.readyState < 2 || video.videoWidth === 0 || video.videoHeight === 0) {
@@ -233,7 +326,7 @@ export async function detectSingleFaceDescriptor(
   }
   const faceapi = await loadFaceModels();
   const options = new faceapi.TinyFaceDetectorOptions({
-    inputSize,
+    inputSize: inputSize ?? pickAdaptiveInputSize(video),
     scoreThreshold,
   });
 
@@ -261,7 +354,7 @@ export async function detectSingleFaceDescriptor(
  */
 export async function detectAllFaceDescriptors(
   video: HTMLVideoElement,
-  inputSize = 320,
+  inputSize?: number,
   scoreThreshold = 0.5
 ): Promise<DetectedFaceSample[]> {
   if (!video || video.readyState < 2 || video.videoWidth === 0 || video.videoHeight === 0) {
@@ -269,7 +362,7 @@ export async function detectAllFaceDescriptors(
   }
   const faceapi = await loadFaceModels();
   const options = new faceapi.TinyFaceDetectorOptions({
-    inputSize,
+    inputSize: inputSize ?? pickAdaptiveInputSize(video),
     scoreThreshold,
   });
 
@@ -307,13 +400,13 @@ export function checkFaceCentering(
   const centerX = (box.x + box.width / 2) / frameWidth;
   const centerY = (box.y + box.height / 2) / frameHeight;
 
-  if (ratioW < 0.18 || ratioH < 0.22) {
+  if (ratioW < 0.16 || ratioH < 0.2) {
     return { ok: false, hint: 'Dekatkan wajah ke kamera' };
   }
-  if (ratioW > 0.78 || ratioH > 0.85) {
+  if (ratioW > 0.8 || ratioH > 0.88) {
     return { ok: false, hint: 'Jauhkan sedikit wajah dari kamera' };
   }
-  if (Math.abs(centerX - 0.5) > 0.22 || Math.abs(centerY - 0.48) > 0.24) {
+  if (Math.abs(centerX - 0.5) > 0.24 || Math.abs(centerY - 0.48) > 0.26) {
     return { ok: false, hint: 'Posisikan wajah di tengah bingkai oval' };
   }
   return { ok: true, hint: 'Posisi pas! Tahan sebentar...' };

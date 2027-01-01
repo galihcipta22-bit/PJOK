@@ -4431,6 +4431,165 @@ export function subscribeAdminStudentLmsProgressFromCloud(
   };
 }
 
+/**
+ * Writes a single scanned attendance record directly to Firestore without
+ * reading/deleting unrelated records from other devices. Safe for concurrent
+ * cross-device Face Scan / QR / RFID logging.
+ */
+export async function upsertSingleAttendanceToCloud(
+  record: AttendanceRecord,
+  notification?: NotificationRecord | null
+): Promise<boolean> {
+  const user = auth.currentUser;
+  if (!user || !isFirebaseAdminReady()) return false;
+  const ownerUid = user.uid;
+  const attId = sanitizeFirestoreId(record.id, 'att');
+  const stuId = sanitizeFirestoreId(record.studentId, 'stu');
+  const ref = doc(db, 'attendance', attId);
+  const cleanWaUrl = (record.whatsappUrl || '').slice(0, 1180);
+  const cleanNotifiedAt = (record.notifiedAt || '').slice(0, 64);
+  const cleanBehaviorGrade =
+    record.behaviorGrade === 'A' ||
+    record.behaviorGrade === 'B' ||
+    record.behaviorGrade === 'C' ||
+    record.behaviorGrade === 'D'
+      ? record.behaviorGrade
+      : undefined;
+
+  const docData: Record<string, unknown> = {
+    id: attId,
+    studentId: stuId,
+    date: record.date,
+    time: record.time,
+    status: record.status,
+    method: record.method,
+    whatsappNotified: Boolean(record.whatsappNotified),
+    whatsappMessage: (record.whatsappMessage || '').slice(0, 780),
+    ...(cleanWaUrl ? { whatsappUrl: cleanWaUrl } : {}),
+    ...(cleanNotifiedAt ? { notifiedAt: cleanNotifiedAt } : {}),
+    ...(cleanBehaviorGrade ? { behaviorGrade: cleanBehaviorGrade } : {}),
+    ...(record.behaviorNote
+      ? { behaviorNote: record.behaviorNote.slice(0, 400) }
+      : {}),
+    ...(record.materialTopic
+      ? { materialTopic: record.materialTopic.slice(0, 160) }
+      : {}),
+    ownerUid,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  await setDoc(ref, docData).catch((err) =>
+    handleFirestoreError(err, OperationType.WRITE, `attendance/${attId}`)
+  );
+
+  if (notification) {
+    const notifId = sanitizeFirestoreId(notification.id, 'notif');
+    const notifRef = doc(db, 'notifications', notifId);
+    const cleanNotifWaUrl = (notification.whatsappUrl || '').slice(0, 1180);
+    await setDoc(notifRef, {
+      id: notifId,
+      studentId: stuId,
+      targetRole: notification.targetRole,
+      type: notification.type,
+      title: notification.title.slice(0, 180),
+      message: notification.message.slice(0, 780),
+      isRead: Boolean(notification.isRead),
+      whatsappSent: Boolean(notification.whatsappSent),
+      ...(cleanNotifWaUrl ? { whatsappUrl: cleanNotifWaUrl } : {}),
+      clientCreatedAt: (notification.createdAt || new Date().toISOString()).slice(
+        0,
+        64
+      ),
+      ownerUid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    }).catch((err) =>
+      handleFirestoreError(err, OperationType.WRITE, `notifications/${notifId}`)
+    );
+  }
+
+  return true;
+}
+
+/**
+ * Live Firestore listener on the Admin's attendance collection so Face Scans,
+ * QR scans, or RFID taps performed on any other phone/tablet/browser appear
+ * instantly in Log Kehadiran Real-Time on all open devices.
+ */
+export function subscribeAdminAttendanceFromCloud(
+  onUpdate: (records: AttendanceRecord[]) => void
+): Unsubscribe {
+  const user = auth.currentUser;
+  if (!user || !isFirebaseAdminReady()) {
+    return () => {};
+  }
+  const q = query(
+    collection(db, 'attendance'),
+    where('ownerUid', '==', user.uid)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const records: AttendanceRecord[] = [];
+      snap.docs.forEach((docSnap) => {
+        const d = docSnap.data() as Record<string, unknown>;
+        const studentId = typeof d.studentId === 'string' ? d.studentId : '';
+        const date = typeof d.date === 'string' ? d.date : '';
+        const time = typeof d.time === 'string' ? d.time : '';
+        if (!studentId || !date || !time) return;
+        const status =
+          d.status === 'Hadir' ||
+          d.status === 'Terlambat' ||
+          d.status === 'Izin' ||
+          d.status === 'Sakit' ||
+          d.status === 'Alpa'
+            ? d.status
+            : 'Hadir';
+        const method =
+          d.method === 'QR_SCAN' ||
+          d.method === 'RFID_TAP' ||
+          d.method === 'NFC_TAP' ||
+          d.method === 'FACE_SCAN' ||
+          d.method === 'MANUAL'
+            ? d.method
+            : 'MANUAL';
+        const behaviorGrade =
+          d.behaviorGrade === 'A' ||
+          d.behaviorGrade === 'B' ||
+          d.behaviorGrade === 'C' ||
+          d.behaviorGrade === 'D'
+            ? d.behaviorGrade
+            : undefined;
+        records.push({
+          id: typeof d.id === 'string' ? d.id : docSnap.id,
+          studentId,
+          date,
+          time,
+          status,
+          method,
+          whatsappNotified: Boolean(d.whatsappNotified),
+          whatsappMessage:
+            typeof d.whatsappMessage === 'string' ? d.whatsappMessage : '',
+          whatsappUrl:
+            typeof d.whatsappUrl === 'string' ? d.whatsappUrl : undefined,
+          notifiedAt:
+            typeof d.notifiedAt === 'string' ? d.notifiedAt : undefined,
+          behaviorGrade,
+          behaviorNote:
+            typeof d.behaviorNote === 'string' ? d.behaviorNote : undefined,
+          materialTopic:
+            typeof d.materialTopic === 'string' ? d.materialTopic : undefined,
+        });
+      });
+      onUpdate(records);
+    },
+    (err) => {
+      console.warn('Live attendance listener warning:', err);
+    }
+  );
+}
+
 export async function syncAttendanceDeltaToCloud(
   payload: AdminDashboardPayload
 ): Promise<AdminDashboardPayload> {

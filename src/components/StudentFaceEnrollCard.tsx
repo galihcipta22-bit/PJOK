@@ -131,8 +131,18 @@ export function FaceEnrollModal({
             .getUserMedia({
               video: {
                 facingMode: { ideal: facingMode },
-                width: { ideal: 640 },
-                height: { ideal: 480 },
+                width: {
+                  ideal:
+                    typeof window !== 'undefined' && window.innerWidth < 640
+                      ? 480
+                      : 640,
+                },
+                height: {
+                  ideal:
+                    typeof window !== 'undefined' && window.innerWidth < 640
+                      ? 640
+                      : 480,
+                },
               },
               audio: false,
             })
@@ -149,6 +159,9 @@ export function FaceEnrollModal({
         streamRef.current = stream;
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
+          videoRef.current.setAttribute('playsinline', 'true');
+          videoRef.current.setAttribute('webkit-playsinline', 'true');
+          videoRef.current.muted = true;
           await videoRef.current.play().catch(() => undefined);
         }
         setPhase('capturing');
@@ -158,9 +171,13 @@ export function FaceEnrollModal({
         const msg =
           err instanceof Error && err.name === 'NotAllowedError'
             ? 'Izin kamera ditolak. Aktifkan izin kamera pada browser lalu coba lagi.'
-            : err instanceof Error
-              ? err.message
-              : 'Gagal membuka kamera atau memuat model wajah.';
+            : err instanceof Error && err.name === 'NotFoundError'
+              ? 'Kamera tidak ditemukan pada perangkat ini.'
+              : err instanceof Error && err.name === 'NotReadableError'
+                ? 'Kamera sedang digunakan aplikasi lain. Tutup aplikasi tersebut lalu coba lagi.'
+                : err instanceof Error
+                  ? err.message
+                  : 'Gagal membuka kamera atau memuat model wajah.';
         setPhase('error');
         setErrorMsg(msg);
       }
@@ -185,7 +202,7 @@ export function FaceEnrollModal({
       const video = videoRef.current;
       if (video && video.readyState >= 2 && video.videoWidth > 0) {
         try {
-          const sample = await detectSingleFaceDescriptor(video, 320, 0.55);
+          const sample = await detectSingleFaceDescriptor(video, undefined, 0.55);
           if (!active || savingRef.current) return;
 
           if (!sample) {
@@ -237,7 +254,7 @@ export function FaceEnrollModal({
     const video = videoRef.current;
     if (!video || savingRef.current) return;
     try {
-      const sample = await detectSingleFaceDescriptor(video, 320, 0.45);
+      const sample = await detectSingleFaceDescriptor(video, undefined, 0.45);
       if (!sample) {
         setStatusText('Wajah belum terdeteksi. Coba arahkan wajah ke kamera.');
         return;
@@ -298,8 +315,8 @@ export function FaceEnrollModal({
         </div>
 
         <div className="p-4 sm:p-5 space-y-3.5">
-          {/* Camera preview */}
-          <div className="relative aspect-[4/3] w-full overflow-hidden rounded-xl bg-slate-950">
+          {/* Camera preview: portrait 3:4 on mobile, landscape 4:3 on tablet/desktop */}
+          <div className="relative mx-auto aspect-[3/4] max-h-[58vh] w-full overflow-hidden rounded-xl bg-slate-950 sm:aspect-[4/3] sm:max-h-none">
             <video
               ref={videoRef}
               playsInline
@@ -314,7 +331,7 @@ export function FaceEnrollModal({
             {(phase === 'capturing' || phase === 'ready' || phase === 'saving') && (
               <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
                 <div
-                  className={`h-[70%] w-[52%] rounded-full border-[3px] transition-colors duration-200 shadow-[0_0_0_9999px_rgba(2,6,23,0.45)] ${
+                  className={`h-[64%] w-[68%] rounded-full border-[3px] transition-colors duration-200 shadow-[0_0_0_9999px_rgba(2,6,23,0.45)] sm:h-[70%] sm:w-[52%] ${
                     faceReady || phase === 'saving'
                       ? 'border-emerald-400'
                       : 'border-white/75 border-dashed'
